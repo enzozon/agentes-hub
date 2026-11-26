@@ -24,7 +24,9 @@ jobs:
           python3 -m py_compile bin/agents-dash.py bin/claude-statusline
       - name: tmux carrega a config
         run: tmux -L ci -f tmux/agentes-hub.conf new-session -d -s ci 'sleep 2' && tmux -L ci list-keys -T root | grep -c 'M-[0-4]'
-      - name: gitleaks
-        uses: gitleaks/gitleaks-action@v2
+      - name: gitleaks (histórico completo)
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_VERSION: 8.30.1
+        run: |
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" | tar -xz gitleaks
+          ./gitleaks git --redact --no-banner -v .
