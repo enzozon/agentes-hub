@@ -7,7 +7,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$HOME/.local/bin"
 for f in "$ROOT"/bin/*; do
-  n="$(basename "$f")"; [[ "$n" == *.py ]] && continue
+  n="$(basename "$f")"; [ -f "$f" ] && [[ "$n" != *.py ]] || continue
   ln -sfn "$f" "$HOME/.local/bin/$n"; echo "link: ~/.local/bin/$n -> $f"
 done
 
