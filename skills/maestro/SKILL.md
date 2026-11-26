@@ -92,6 +92,7 @@ Depois da validação (passo 6) e da revisão cruzada (passo 7) verdes, **não p
 5. A revisão do Codex na nuvem comenta o PR. Leia os comentários (`gh pr view <n> --comments`), corrija o que for **corrigir** com novo commit na branch, registre os **rejeitados (com motivo)** num comentário do PR. No máximo 2 rodadas.
 6. Merge:
    - **Pequena e média:** `gh pr merge <n> --auto --squash --delete-branch` (o GitHub faz o merge quando o `ci` passa).
+     Se o repositório não tiver auto-merge (privado sem GitHub Pro: `gh api repos/{owner}/{repo} -q .allow_auto_merge` é `false`), espere `gh pr checks <n> --watch` terminar com tudo verde e rode `gh pr merge <n> --squash --delete-branch`.
    - **Crítica — PORTÃO 2:** não faça merge. Avise o usuário com o link do PR e o resumo, e espere o ok explícito; só então rode o comando acima.
    - Nunca use `--admin` nem desligue a proteção da `main` para forçar o merge.
 7. Limpeza: `git worktree remove` e `wt-db drop` de cada tarefa, `.tasks/<Tn>.*` apagados, `git switch main && git pull`.
