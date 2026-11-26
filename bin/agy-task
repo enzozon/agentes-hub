@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# agy-task <Tn> — envia a tarefa .tasks/<Tn>.md ao painel "agy" da sessão tmux (padrão: crm-dev).
+# O agy responde criando .tasks/<Tn>.done com o resumo. Espere com: agy-wait <Tn> [timeout].
+#   AGY_SESSION   sessão tmux (padrão crm-dev)
+#   TASKS_DIR     pasta das tarefas (padrão: <raiz do repo git>/.tasks)
+set -euo pipefail
+T="${1:?uso: agy-task <Tn>}"
+[[ "$T" =~ ^[A-Za-z0-9_-]{1,40}$ ]] || { echo "agy-task: id inválido '$T'" >&2; exit 2; }
+SESSION="${AGY_SESSION:-crm-dev}"
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+DIR="${TASKS_DIR:-$ROOT/.tasks}"
+[ -f "$DIR/$T.md" ] || { echo "agy-task: $DIR/$T.md não existe" >&2; exit 1; }
+rm -f "$DIR/$T.done"
+
+PANE="$(tmux list-panes -s -t "$SESSION" -F '#{pane_id} #{@role}' 2>/dev/null | awk '$2=="agy"{print $1; exit}')"
+[ -n "$PANE" ] || { echo "agy-task: painel 'agy' não encontrado na sessão '$SESSION' (rode crm-dev)" >&2; exit 1; }
+
+MSG="execute $DIR/$T.md; ao terminar crie $DIR/$T.done com o resumo"
+tmux send-keys -t "$PANE" -l "$MSG"
+sleep 0.5
+tmux send-keys -t "$PANE" Enter
+echo "agy-task: $T enviado ao painel agy ($SESSION $PANE)"

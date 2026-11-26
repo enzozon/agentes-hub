@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# agy-wait <Tn> [timeout_s=1800] — espera .tasks/<Tn>.done aparecer e imprime o resumo.
+# Sai 0 quando o .done existe; 124 em timeout.
+set -euo pipefail
+T="${1:?uso: agy-wait <Tn> [timeout]}"
+[[ "$T" =~ ^[A-Za-z0-9_-]{1,40}$ ]] || { echo "agy-wait: id inválido '$T'" >&2; exit 2; }
+TIMEOUT="${2:-1800}"
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+F="${TASKS_DIR:-$ROOT/.tasks}/$T.done"
+end=$(( $(date +%s) + TIMEOUT ))
+while [ ! -s "$F" ]; do
+  [ "$(date +%s)" -ge "$end" ] && { echo "agy-wait: timeout (${TIMEOUT}s) esperando $F" >&2; exit 124; }
+  sleep 5
+done
+sleep 1   # deixa o agy terminar de escrever
+echo "== $T.done =="; cat "$F"

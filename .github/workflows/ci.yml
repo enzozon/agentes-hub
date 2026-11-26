@@ -1,0 +1,30 @@
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  ci:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: shellcheck
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck tmux >/dev/null
+          files=$(grep -lE '^#!.*(bash|sh)' bin/* scripts/*.sh install.sh .githooks/*)
+          shellcheck -S warning $files
+      - uses: astral-sh/setup-uv@v6
+      - name: ruff + compila python
+        run: |
+          uvx ruff check bin/agents-dash.py bin/claude-statusline  # regras em ruff.toml
+          python3 -m py_compile bin/agents-dash.py bin/claude-statusline
+      - name: tmux carrega a config
+        run: tmux -L ci -f tmux/agentes-hub.conf new-session -d -s ci 'sleep 2' && tmux -L ci list-keys -T root | grep -c 'M-[0-4]'
+      - name: gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Statusline do Claude Code: mostra modelo, contexto e limites do plano, e grava um
+snapshot em ~/.cache/agents-dash/claude/<session_id>.json para o agents-dash.
+
+Configurado em settings.json -> statusLine.command. Lê o JSON documentado em
+https://code.claude.com/docs/en/statusline (stdin). Não lê credenciais.
+"""
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+
+def cor(pct):
+    if pct is None:
+        return "\033[90m"
+    return "\033[32m" if pct < 60 else "\033[33m" if pct < 85 else "\033[31m"
+
+
+def barra(pct, w=8):
+    if pct is None:
+        return "\033[90m" + "·" * w + "\033[0m"
+    n = max(0, min(w, round(pct / 100 * w)))
+    return f"{cor(pct)}{'█' * n}{'░' * (w - n)}\033[0m"
+
+
+def reset_em(ts):
+    if not ts:
+        return ""
+    s = int(ts - time.time())
+    if s <= 0:
+        return ""
+    h, m = divmod(s // 60, 60)
+    return f" ↻{h}h{m:02d}" if h < 48 else f" ↻{h // 24}d"
+
+
+def main():
+    try:
+        d = json.load(sys.stdin)
+    except Exception:
+        print("claude")
+        return
+    sid = d.get("session_id") or "sem-sessao"
+    conta = os.environ.get("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude")
+    d["_account_dir"] = conta
+    d["_written_at"] = time.time()
+    out = Path.home() / ".cache/agents-dash/claude"
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+        tmp = out / f".{sid}.tmp"
+        tmp.write_text(json.dumps(d))
+        tmp.replace(out / f"{sid}.json")
+    except OSError:
+        pass
+
+    modelo = (d.get("model") or {}).get("display_name") or "?"
+    ctx = (d.get("context_window") or {}).get("used_percentage")
+    rl = d.get("rate_limits") or {}
+    h5 = (rl.get("five_hour") or {})
+    d7 = (rl.get("seven_day") or {})
+    cwd = (d.get("workspace") or {}).get("current_dir") or d.get("cwd") or ""
+    nome_conta = "conta2" if conta.rstrip("/").endswith(".claude-conta2") else "conta1"
+    partes = [
+        f"\033[1;38;5;208m◆ {modelo}\033[0m \033[90m{nome_conta}\033[0m",
+        f"ctx {barra(ctx)} {'' if ctx is None else f'{ctx:.0f}%'}",
+        f"5h {barra(h5.get('used_percentage'))} {'' if h5.get('used_percentage') is None else f'{h5['used_percentage']:.0f}%'}{reset_em(h5.get('resets_at'))}",
+        f"7d {barra(d7.get('used_percentage'))} {'' if d7.get('used_percentage') is None else f'{d7['used_percentage']:.0f}%'}",
+        f"\033[90m{os.path.basename(cwd)}\033[0m",
+    ]
+    print("  ".join(partes))
+
+
+if __name__ == "__main__":
+    main()

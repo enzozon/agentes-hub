@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# agentes-limpar [--tudo] — encerra processos órfãos dos agentes.
+#   padrão: brokers do plugin do Codex cujo --cwd não existe mais (ex.: worktree apagado)
+#   --tudo: também o daemon "codex app-server" quando não há nenhum claude/codex interativo aberto
+set -uo pipefail
+mortos=0
+while read -r pid args; do
+  cwd="$(sed -n 's/.*--cwd \([^ ]*\).*/\1/p' <<<"$args")"
+  if [ -n "$cwd" ] && [ ! -d "$cwd" ]; then
+    pkill -TERM -P "$pid" 2>/dev/null; kill "$pid" 2>/dev/null && { echo "broker órfão encerrado: $pid ($cwd)"; mortos=$((mortos+1)); }
+  fi
+done < <(pgrep -af 'app-server-broker.mjs serve' | grep -v pgrep)
+if [ "${1:-}" = --tudo ]; then
+  if pgrep -x claude >/dev/null || pgrep -fx 'codex' >/dev/null; then
+    echo "há claude/codex abertos: mantendo o daemon do Codex"
+  else
+    for pid in $(pgrep -f 'codex app-server'); do kill "$pid" 2>/dev/null && mortos=$((mortos+1)); done
+    pkill -f 'app-server-broker.mjs' 2>/dev/null || true
+  fi
+fi
+echo "agentes-limpar: $mortos processo(s) encerrado(s)"

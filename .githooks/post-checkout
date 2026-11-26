@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# espelha o repositório no Windows após post-checkout (não bloqueia o git se falhar)
+"$(git rev-parse --show-toplevel)/scripts/espelho-windows.sh" >/dev/null 2>&1 || true
