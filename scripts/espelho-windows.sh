@@ -15,5 +15,7 @@ if [ -z "$DEST" ]; then
   echo "$DEST" > "$CACHE"
 fi
 mkdir -p "$DEST"
-rsync -a --delete --exclude '.git/' --exclude '__pycache__/' --exclude '.ruff_cache/' "$ROOT/" "$DEST/"
+# rsync não respeita .gitignore: exclui worktrees de tarefa, tarefas do agy e config local
+rsync -a --delete --exclude '.git/' --exclude '__pycache__/' --exclude '.ruff_cache/' \
+  --exclude '/.worktrees/' --exclude '/.tasks/' --exclude 'mise.local.toml' "$ROOT/" "$DEST/"
 echo "espelho: $DEST atualizado"
