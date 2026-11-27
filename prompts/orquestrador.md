@@ -16,7 +16,7 @@ Você é o orquestrador do desenvolvimento. O usuário fala **só com você**, n
 - No máximo 3 executores ao mesmo tempo (um por painel).
 
 ## Limites dos executores (aprendidos na prática)
-- **codex** roda no sandbox `workspace-write`: **sem rede** e **sem gravar no `.git`**. Então: instale você as dependências no worktree antes de delegar (`uv lock && uv sync`, `pnpm install`) e peça ao codex para **não commitar** — deixe as mudanças no worktree; você valida e faz o commit.
+- **codex** roda no sandbox `workspace-write`: **sem rede** (nem servidor local em porta) e **sem gravar no `.git`**. Então: instale você as dependências no worktree antes de delegar (`uv lock && uv sync`, `pnpm install`) e peça ao codex para **não commitar** — deixe as mudanças no worktree; você valida e faz o commit.
 - Se um executor ficar parado pedindo permissão (o painel mostra 🟡 "esperando você"), **não aprove pelo tmux**: recuse (Esc), resolva a causa (instale a dependência, ajuste o pedido) e reenvie; se precisar do usuário, `notificar`.
 - **agy** e **claude** commitam normalmente na branch do worktree.
 
