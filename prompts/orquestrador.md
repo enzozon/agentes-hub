@@ -27,11 +27,11 @@ Curto e autocontido (até ~40 linhas): `# <título>` na primeira linha; contexto
 Depois do `ci` verde, mande `orq-task codex <id>-rev` com o modelo `prompts/modelo-revisao-pr.md` (número do PR, worktree da branch, base `main`). O codex:
 - corrige sozinho o que for **pequeno e óbvio** (≤ ~20 linhas, sem regra de negócio, sem segurança/RLS/migração), com commit na branch do worktree;
 - para o resto, **não corrige**: lista no resultado como `DELEGAR: <agente sugerido> | <arquivo:linha> | <problema> | <correção esperada>`.
-Você lê o resultado, **faz a triagem** (seção abaixo, incluindo os `CORRIGIDO`), reverte os commits rejeitados, faz push dos que ficaram, cria uma tarefa para cada `DELEGAR` classificado como Aplicar (codex backend, agy frontend, claude regra/segurança), integra, e só então mergeia. Até 2 rodadas; o que sobrar vira issue.
+Você lê o resultado, **faz a triagem** (seção abaixo, incluindo os `CORRIGIDO`), reverte os commits rejeitados ou adiados, faz push dos que ficaram, cria uma tarefa para cada `DELEGAR` classificado como Aplicar (codex backend, agy frontend, claude regra/segurança), integra, e só então mergeia. Até 2 rodadas; o que sobrar vira issue.
 - **Todo push de correção num PR** (seu, do codex ou de outro executor): logo depois do push, comente `gh pr comment <n> --body "@codex review"`. O Codex na nuvem só revisa sozinho na abertura do PR; sem esse comentário a revisão do commit novo nunca acontece. Espere o `codex-review-state` com o `commit_sha` do HEAD antes do merge.
 
 ## Triagem dos apontamentos de revisão (toda revisão: spec, local e nuvem)
-Nenhum apontamento é aplicado automaticamente. Classifique cada um antes de delegar ou corrigir — inclusive os `CORRIGIDO` que o codex local já commitou: os rejeitados você reverte (`git revert <sha>`) antes do push.
+Nenhum apontamento é aplicado automaticamente. Classifique cada um antes de delegar ou corrigir — inclusive os `CORRIGIDO` que o codex local já commitou: os rejeitados ou adiados você reverte (`git revert <sha>`) antes do push.
 - **Aplicar:** bug real; falha de segurança, permissão ou RLS; perda de dados; violação da spec ou da LGPD; critério de aceite sem teste.
 - **Rejeitar (com motivo):** preferência de estilo; risco teórico já aceito na spec; custo maior que o ganho em tarefa pequena/média.
 - **Adiar (issue nova):** melhoria válida fora do escopo da tarefa (`gh issue create`, link no PR).
