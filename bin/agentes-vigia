@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# agentes-vigia — mantém o ambiente de pé (rodado a cada 1 min pelo timer do 80-sempre-ligado.sh).
+#  - sessões orq/crm-dev sumiram → recria sem abrir janelas (último projeto do dev)
+#  - agente caiu para o shell por 2 verificações seguidas → relança e avisa
+set -uo pipefail
+HUB="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+EST="$HOME/.config/agentes-hub"; mkdir -p "$EST"
+EXEC="${ORQ_SESSION:-crm-dev}"
+DIR="$(cat "$EST/ultimo-dev" 2>/dev/null || true)"
+[ -n "$DIR" ] && [ -d "$DIR" ] || exit 0          # nunca rodou dev: nada a vigiar
+if ! tmux has-session -t orq 2>/dev/null || ! tmux has-session -t "$EXEC" 2>/dev/null; then
+  DEV_SEM_JANELAS=1 DEV_SEM_PULL=1 "$HUB/bin/dev" "$DIR" >/dev/null 2>&1 && "$HUB/bin/notificar" "Ambiente recriado" "sessões orq/$EXEC estavam fechadas; abra com: dev" >/dev/null 2>&1
+  exit 0
+fi
+relanca() { # relanca <sessão> <papel> <comando>
+  local p cmd n f
+  p="$(tmux list-panes -s -t "$1" -F '#{pane_id} #{@role}' | awk -v r="$2" '$2==r{print $1; exit}')"; [ -n "$p" ] || return 0
+  cmd="$(tmux display-message -p -t "$p" '#{pane_current_command}')"; f="$EST/caido-$2"
+  case "$cmd" in bash|zsh|sh)
+    n=$(( $(cat "$f" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$f"
+    if [ "$n" -ge 2 ]; then
+      tmux send-keys -t "$p" "$3" Enter; rm -f "$f"
+      "$HUB/bin/notificar" "Agente reiniciado" "$2 tinha caído; relancei" >/dev/null 2>&1 || true
+    fi ;;
+  *) rm -f "$f" ;;
+  esac
+}
+relanca orq orquestrador "claude --append-system-prompt-file $HUB/prompts/orquestrador.md --autocompact 300000 -n orquestrador"
+relanca "$EXEC" claude "claude --append-system-prompt-file $HUB/prompts/executor.md --autocompact 200000 -n executor"
+relanca "$EXEC" codex codex
+relanca "$EXEC" agy agy

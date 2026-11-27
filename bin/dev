@@ -12,6 +12,16 @@ HUB="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 EXEC="${ORQ_SESSION:-crm-dev}"; ORQ=orq
 DISTRO="${WSL_DISTRO_NAME:-Ubuntu-24.04}"
 
+# atualiza ferramentas e configuração (só avança se não houver mudanças locais); reinstala se o hub mudou
+if [ "${DEV_SEM_PULL:-0}" != 1 ]; then
+  antes="$(git -C "$HUB" rev-parse HEAD 2>/dev/null)"
+  for r in "$HUB" "$HOME/claude-config"; do
+    [ -d "$r/.git" ] && [ -z "$(git -C "$r" status --porcelain)" ] && [ "$(git -C "$r" branch --show-current)" = main ] \
+      && timeout 30 git -C "$r" pull -q --ff-only 2>/dev/null || true
+  done
+  [ "$(git -C "$HUB" rev-parse HEAD 2>/dev/null)" != "$antes" ] && "$HUB/install.sh" >/dev/null 2>&1 && echo "dev: agentes-hub atualizado"
+fi
+mkdir -p "$HOME/.config/agentes-hub"; echo "$D" > "$HOME/.config/agentes-hub/ultimo-dev"   # o agentes-vigia recria a partir daqui
 TMUX_DEV_NOATTACH=1 "$HUB/bin/tmux-dev" "$EXEC" "$D"
 if tmux has-session -t "$ORQ" 2>/dev/null; then
   ATUAL="$(tmux show-option -qv -t "$ORQ" @dev_dir)"
