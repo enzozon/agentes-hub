@@ -29,15 +29,26 @@ espera_pronto() { # até 20 s pelo prompt vazio do agente
     tmux capture-pane -p -t "$P" | tail -8 | grep -qE "$(pronto_re)" && return 0; sleep 0.5
   done; return 1
 }
-envia() { # envia o texto e confirma que saiu do campo de digitação (senão, Enter de novo)
-  local marca="$2" _
+ocupado_re() { case "$AG" in codex) echo 'esc to interrupt|Working \(' ;; claude) echo 'esc to interrupt' ;; agy) echo 'esc to cancel' ;; esac; }
+envia() { # envia o texto e confirma que o agente começou; senão, Enter de novo
+  local marca="$2" _ tela
   tmux send-keys -t "$P" -l "$1"; sleep 0.8; tmux send-keys -t "$P" Enter
   [ -z "$marca" ] && return 0
-  for _ in 1 2 3; do
+  # prompt longo quebra em várias linhas: a marca pode ficar acima das últimas linhas do painel,
+  # por isso a prova de envio é o indicador de "trabalhando", não a ausência da marca
+  for _ in 1 2 3 4 5 6; do
     sleep 2
-    tmux capture-pane -p -t "$P" | tail -4 | grep -qF "$marca" || return 0
-    tmux send-keys -t "$P" Enter
+    tela="$(tmux capture-pane -p -t "$P" | { grep -v '^[[:space:]]*$' || true; } | tail -15)"
+    grep -qE "$(ocupado_re)" <<<"$tela" && return 0
+    # Enter de novo só se o texto ainda está no campo de entrada (nas últimas linhas, junto do rodapé).
+    # Qualquer outra tela (ex.: pedido de permissão) não recebe tecla: nunca aprovar pelo tmux.
+    if grep -qF "$marca" <<<"$(tail -6 <<<"$tela")"; then
+      tmux send-keys -t "$P" Enter
+    else
+      return 0
+    fi
   done
+  echo "orq-task: aviso — não confirmei que o $AG começou; confira o painel $P" >&2
 }
 if [ "${3:-}" != --manter-contexto ]; then
   tmux send-keys -t "$P" Escape; sleep 0.3
