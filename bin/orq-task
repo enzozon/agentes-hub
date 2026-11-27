@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# orq-task <claude|codex|agy> <id> [--manter-contexto]
+#   Envia .orq/tarefas/<id>.md ao painel do agente na sessão tmux (ORQ_SESSION, padrão crm-dev).
+#   Antes, zera o contexto do agente (claude/agy: /clear · codex: /new), a menos que --manter-contexto.
+#   O agente responde em .orq/tarefas/<id>.resultado.md. Espere com: orq-wait <id> [timeout].
+set -euo pipefail
+. "$(dirname "$(readlink -f "$0")")/orq-lib.sh"
+AG="${1:?uso: orq-task <claude|codex|agy> <id> [--manter-contexto]}"; ID="${2:?id}"; orq_valida_id "$ID"
+case "$AG" in claude|codex|agy) ;; *) echo "agente inválido: $AG" >&2; exit 2 ;; esac
+D="$(orq_dir)"; T="$D/tarefas/$ID.md"; R="$D/tarefas/$ID.resultado.md"
+[ -f "$T" ] || { echo "orq-task: $T não existe" >&2; exit 1; }
+P="$(orq_painel "$AG")"; [ -n "$P" ] || { echo "orq-task: painel '$AG' não encontrado na sessão $ORQ_SESSION (rode dev)" >&2; exit 1; }
+rm -f "$R"; echo "$AG" > "$D/tarefas/$ID.agente"; date +%s > "$D/tarefas/$ID.inicio"
+envia() { tmux send-keys -t "$P" -l "$1"; sleep 0.6; tmux send-keys -t "$P" Enter; }
+if [ "${3:-}" != --manter-contexto ]; then
+  tmux send-keys -t "$P" Escape; sleep 0.3
+  case "$AG" in codex) envia "/new" ;; *) envia "/clear" ;; esac
+  sleep 2.5
+fi
+envia "Tarefa $ID do orquestrador. Leia e execute $T . Ao terminar (ou se travar), escreva $R com no máximo 30 linhas: o que mudou, arquivos, testes e resultado, problemas. Não fale com outros agentes: responda só nesse arquivo."
+TITULO="$(grep -m1 -E '^# ' "$T" | sed 's/^# //' || true)"
+orq_evento "$D" orquestrador "$AG" "$ID" envio "${TITULO:-tarefa $ID}"
+echo "orq-task: $ID → $AG ($P)"

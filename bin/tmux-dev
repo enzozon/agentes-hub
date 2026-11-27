@@ -1,26 +1,30 @@
 #!/usr/bin/env bash
-# tmux-dev <sessão> <diretório> — janela main com 4 painéis (claude | codex | agy | logs) + janela painel (agents-dash).
-# Se a sessão já existe, só reconecta. Papéis ficam em @role (o agy-task procura @role=agy).
-#   TMUX_DEV_NOSTART=1  cria os painéis sem iniciar os agentes
+# tmux-dev <sessão> <diretório> — sessão de EXECUÇÃO:
+#   janela "main":  painel ao vivo (60%, em cima) + claude (executor) | codex | agy (embaixo)
+#   janela "logs":  API, worker, testes
+# Se a sessão já existe, só reconecta. Papéis em @role (painel, claude, codex, agy, logs).
+#   TMUX_DEV_NOSTART=1   cria os painéis sem iniciar os agentes
+#   TMUX_DEV_NOATTACH=1  não conecta (usado pelo dev)
 set -euo pipefail
 S="${1:?uso: tmux-dev <sessão> <dir>}"; D="${2:?uso: tmux-dev <sessão> <dir>}"
 [ -d "$D" ] || { echo "tmux-dev: $D não existe" >&2; exit 1; }
+HUB="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 if ! tmux has-session -t "$S" 2>/dev/null; then
-  p1=$(tmux new-session -d -s "$S" -n main -c "$D" -x 240 -y 60 -P -F '#{pane_id}')
-  p2=$(tmux split-window -h -t "$p1" -c "$D" -P -F '#{pane_id}')
-  p3=$(tmux split-window -v -t "$p1" -c "$D" -P -F '#{pane_id}')
-  p4=$(tmux split-window -v -t "$p2" -c "$D" -P -F '#{pane_id}')
-  i=0; for p in "$p1" "$p2" "$p3" "$p4"; do
-    r=(claude codex agy logs); tmux set-option -p -t "$p" @role "${r[$i]}"; i=$((i+1))
-  done
+  pd=$(tmux new-session -d -s "$S" -n main -c "$D" -x 220 -y 60 -P -F '#{pane_id}' -e "ORQ_SESSION=$S")
+  pc=$(tmux split-window -v -l 40% -t "$pd" -c "$D" -P -F '#{pane_id}' -e "ORQ_SESSION=$S")
+  px=$(tmux split-window -h -l 66% -t "$pc" -c "$D" -P -F '#{pane_id}' -e "ORQ_SESSION=$S")
+  pa=$(tmux split-window -h -l 50% -t "$px" -c "$D" -P -F '#{pane_id}' -e "ORQ_SESSION=$S")
+  pl=$(tmux new-window -d -t "$S:" -n logs -c "$D" -P -F '#{pane_id}' -e "ORQ_SESSION=$S")
+  tmux set-option -p -t "$pd" @role painel; tmux set-option -p -t "$pc" @role claude
+  tmux set-option -p -t "$px" @role codex;  tmux set-option -p -t "$pa" @role agy
+  tmux set-option -p -t "$pl" @role logs
+  tmux send-keys -t "$pd" "$HUB/bin/agents-dash $S" Enter
   if [ "${TMUX_DEV_NOSTART:-0}" != 1 ]; then
-    tmux send-keys -t "$p1" 'claude' Enter
-    tmux send-keys -t "$p2" 'codex' Enter
-    tmux send-keys -t "$p3" 'agy' Enter
+    tmux send-keys -t "$pc" "claude --append-system-prompt-file $HUB/prompts/executor.md --autocompact 200000 -n executor" Enter
+    tmux send-keys -t "$px" 'codex' Enter
+    tmux send-keys -t "$pa" 'agy' Enter
   fi
-  # janela 2: painel de controle ao vivo (Alt+0)
-  tmux new-window -d -t "$S:" -n painel -c "$D" "$HOME/.local/bin/agents-dash $S"
-  tmux select-window -t "$S:main"
-  tmux select-pane -t "$p1"
+  tmux select-pane -t "$pc"
 fi
+[ "${TMUX_DEV_NOATTACH:-0}" = 1 ] && exit 0
 if [ -n "${TMUX:-}" ]; then tmux switch-client -t "$S"; elif [ -t 1 ]; then tmux attach -t "$S"; else echo "tmux-dev: sessão '$S' pronta (tmux attach -t $S)"; fi

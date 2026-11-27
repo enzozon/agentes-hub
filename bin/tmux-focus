@@ -1,13 +1,9 @@
 #!/usr/bin/env bash
 # tmux-focus <papel|painel> — foca o painel com @role=<papel> na sessão atual e alterna o zoom.
-#   papel: claude | codex | agy | logs ; "painel" abre a janela do agents-dash.
+#   papel: painel | claude | codex | agy | logs | orquestrador
 set -euo pipefail
 R="${1:?uso: tmux-focus <claude|codex|agy|logs|painel>}"
 S="$(tmux display-message -p '#S')"
-if [ "$R" = painel ]; then
-  tmux select-window -t "$S:painel" 2>/dev/null || tmux display-message "sem janela 'painel' nesta sessão"
-  exit 0
-fi
 P="$(tmux list-panes -s -t "$S" -F '#{pane_id} #{@role}' | awk -v r="$R" '$2==r{print $1; exit}')"
 [ -n "$P" ] || { tmux display-message "painel '$R' não existe em $S"; exit 0; }
 W="$(tmux display-message -p -t "$P" '#{window_id}')"

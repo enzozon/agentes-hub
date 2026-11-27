@@ -7,9 +7,19 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$HOME/.local/bin"
 for f in "$ROOT"/bin/*; do
-  n="$(basename "$f")"; [ -f "$f" ] && [[ "$n" != *.py ]] || continue
+  n="$(basename "$f")"; [ -f "$f" ] && [[ "$n" != *.py ]] && [[ "$n" != *-lib.sh ]] || continue
   ln -sfn "$f" "$HOME/.local/bin/$n"; echo "link: ~/.local/bin/$n -> $f"
 done
+
+# skill /orq (global: o orquestrador usa em qualquer projeto)
+mkdir -p "$HOME/.claude/skills"
+ln -sfn "$ROOT/skills/orq" "$HOME/.claude/skills/orq"; echo "link: ~/.claude/skills/orq"
+# nota de comandos no DevVault (se o vault existir)
+WINUSER="$(cd /mnt/c 2>/dev/null && cmd.exe /c 'echo %USERNAME%' 2>/dev/null | tr -d '\r' || true)"
+VAULT="${DEVVAULT:-/mnt/c/Users/${WINUSER:-x}/Documents/DevVault}"
+if [ -d "$VAULT/01-Arquitetura-e-Stack" ]; then
+  cp "$ROOT/docs/comandos-orquestrador.md" "$VAULT/01-Arquitetura-e-Stack/comandos-orquestrador.md"; echo "nota: DevVault/01-Arquitetura-e-Stack/comandos-orquestrador.md"
+fi
 
 CONF="$HOME/.tmux.conf"; B="# >>> agentes-hub >>>"; E="# <<< agentes-hub <<<"
 touch "$CONF"

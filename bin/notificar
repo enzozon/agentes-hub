@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# notificar "<título>" "<mensagem>" — aviso do Windows (canto da tela, com som). Sem módulos extras.
+set -uo pipefail
+T="${1:-Orquestrador}"; M="${2:-precisa de você}"
+esc() { printf '%s' "$1" | sed "s/'/''/g; s/</\&lt;/g; s/>/\&gt;/g"; }
+PS="[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime] > \$null;
+[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType=WindowsRuntime] > \$null;
+\$x = New-Object Windows.Data.Xml.Dom.XmlDocument;
+\$x.LoadXml('<toast><visual><binding template=\"ToastGeneric\"><text>$(esc "$T")</text><text>$(esc "$M")</text></binding></visual><audio src=\"ms-winsoundevent:Notification.Reminder\"/></toast>');
+\$app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe';
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier(\$app).Show([Windows.UI.Notifications.ToastNotification]::new(\$x))"
+(cd /mnt/c && powershell.exe -NoProfile -Command "$PS" >/dev/null 2>&1) || printf '\a%s: %s\n' "$T" "$M"
+# registra também na linha do tempo, se estiver num repositório com .orq
+if git rev-parse --git-dir >/dev/null 2>&1; then "$(dirname "$(readlink -f "$0")")/orq-evento" aviso "$T — $M" 2>/dev/null || true; fi
