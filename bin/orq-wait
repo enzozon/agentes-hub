@@ -12,5 +12,9 @@ while [ ! -s "$R" ]; do
   sleep 5
 done
 sleep 2
-orq_evento "$D" "$AG" orquestrador "$ID" resultado "$(grep -v '^\s*$' "$R" | head -3 | tr '\n' ' ')"
+# registra o resultado na linha do tempo uma única vez (orq-wait pode ser chamado de novo para reler)
+if [ ! -e "$D/tarefas/$ID.registrado" ]; then
+  orq_evento "$D" "$AG" orquestrador "$ID" resultado "$(grep -v '^\s*$' "$R" | head -3 | tr '\n' ' ')"
+  : > "$D/tarefas/$ID.registrado"
+fi
 echo "== $ID ($AG) =="; cat "$R"
