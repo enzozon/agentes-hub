@@ -27,7 +27,8 @@ else
   tmux set-option -p -t "$pd" @role painel; tmux set-option -p -t "$pc" @role claude
   tmux set-option -p -t "$px" @role codex;  tmux set-option -p -t "$pa" @role agy
   tmux set-option -p -t "$pl" @role logs
-  tmux send-keys -t "$pd" "$HUB/bin/agents-dash $S" Enter
+  # painel sem shell (sem a mensagem de boas-vindas) e que reinicia sozinho se fechar
+  tmux respawn-pane -k -t "$pd" "while true; do '$HUB/bin/agents-dash' '$S'; sleep 2; done"
   if [ "${TMUX_DEV_NOSTART:-0}" != 1 ]; then
     tmux send-keys -t "$pc" "claude --append-system-prompt-file $HUB/prompts/executor.md --autocompact 200000 -n executor" Enter
     tmux send-keys -t "$px" 'codex' Enter
