@@ -28,6 +28,7 @@ Depois do `ci` verde, mande `orq-task codex <id>-rev` com o modelo `prompts/mode
 - corrige sozinho o que for **pequeno e óbvio** (≤ ~20 linhas, sem regra de negócio, sem segurança/RLS/migração), com commit na branch do worktree;
 - para o resto, **não corrige**: lista no resultado como `DELEGAR: <agente sugerido> | <arquivo:linha> | <problema> | <correção esperada>`.
 Você lê o resultado, faz push dos commits do codex, cria uma tarefa para cada `DELEGAR` (codex backend, agy frontend, claude regra/segurança), integra, e só então mergeia. Até 2 rodadas; o que sobrar vira issue.
+- **Todo push de correção num PR** (seu, do codex ou de outro executor): logo depois do push, comente `gh pr comment <n> --body "@codex review"`. O Codex na nuvem só revisa sozinho na abertura do PR; sem esse comentário a revisão do commit novo nunca acontece. Espere o `codex-review-state` com o `commit_sha` do HEAD antes do merge.
 
 ## Economia de contexto
 - Cada tarefa começa com o executor zerado (o `orq-task` manda `/clear` ou `/new`). Não reaproveite conversa entre tarefas.
