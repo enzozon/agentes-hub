@@ -34,7 +34,7 @@ A statusline é ligada no `settings.json` do Claude (no claude-config):
 
 ## Espelho no Windows
 
-Cada commit, merge, checkout ou rebase copia o repositório (sem `.git`) para `C:\Users\<usuário>\ferramentas\agentes-hub`. Para outro destino: `AGENTES_HUB_WIN_DIR=/mnt/c/...`. A cópia é só para consulta e backup: edite sempre no WSL (`~/code/agentes-hub`).
+O [claude-config](https://github.com/enzozon/claude-config) espelha todos os repositórios (inclusive este) em `C:\Users\<usuário>\Dev` a cada 20 s (`bootstrap/75-espelho-windows.sh`). O espelho próprio por git hooks (`scripts/espelho-windows.sh`, para `C:\Users\<usuário>\ferramentas`) ficou opcional: `AGENTES_HUB_ESPELHO=1 ./install.sh`. Em qualquer caso a cópia é só leitura: edite no WSL.
 
 ## Fluxo de mudanças
 

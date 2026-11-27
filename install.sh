@@ -2,7 +2,7 @@
 # install.sh — instala o agentes-hub neste usuário. Idempotente. Sem sudo.
 #  1) symlinks de bin/* em ~/.local/bin
 #  2) ~/.tmux.conf carrega tmux/agentes-hub.conf
-#  3) git hooks do repositório (espelho no Windows) e primeira cópia
+#  3) (opcional, AGENTES_HUB_ESPELHO=1) git hooks com espelho próprio no Windows
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$HOME/.local/bin"
@@ -17,7 +17,13 @@ awk -v b="$B" -v e="$E" '$0==b{skip=1;next} skip&&$0==e{skip=0;next} !skip' "$CO
 printf '%s\nsource-file %s/tmux/agentes-hub.conf\n%s\n' "$B" "$ROOT" "$E" >> "$CONF"
 tmux info >/dev/null 2>&1 && tmux source-file "$CONF" && echo "tmux: config recarregada"
 
-git -C "$ROOT" config core.hooksPath .githooks
 chmod +x "$ROOT"/bin/* "$ROOT"/scripts/*.sh "$ROOT"/.githooks/*
-"$ROOT/scripts/espelho-windows.sh" || true
+# espelho próprio no Windows (git hooks) é opcional: o claude-config já espelha todos os repositórios
+# em C:\Users\<usuário>\Dev a cada 20 s (bootstrap/75-espelho-windows.sh). Para usar este: AGENTES_HUB_ESPELHO=1
+if [ "${AGENTES_HUB_ESPELHO:-0}" = 1 ]; then
+  git -C "$ROOT" config core.hooksPath .githooks
+  "$ROOT/scripts/espelho-windows.sh" || true
+else
+  git -C "$ROOT" config --unset core.hooksPath 2>/dev/null || true
+fi
 echo "agentes-hub instalado."
