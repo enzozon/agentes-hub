@@ -38,7 +38,7 @@ envia() { # envia o texto e confirma que o agente começou; senão, Enter de nov
   # por isso a prova de envio é o indicador de "trabalhando", não a ausência da marca
   for _ in 1 2 3 4 5 6; do
     sleep 2
-    tela="$(tmux capture-pane -p -t "$P" | grep -v '^[[:space:]]*$' | tail -15)"
+    tela="$(tmux capture-pane -p -t "$P" | { grep -v '^[[:space:]]*$' || true; } | tail -15)"
     grep -qE "$(ocupado_re)" <<<"$tela" && return 0
     # Enter de novo só se o texto ainda está no campo de entrada (nas últimas linhas, junto do rodapé).
     # Qualquer outra tela (ex.: pedido de permissão) não recebe tecla: nunca aprovar pelo tmux.
