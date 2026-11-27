@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# orq-wait <id> [timeout_s=2700] — espera .orq/tarefas/<id>.resultado.md e imprime. 0 = pronto · 124 = timeout.
+set -euo pipefail
+. "$(dirname "$(readlink -f "$0")")/orq-lib.sh"
+ID="${1:?uso: orq-wait <id> [timeout]}"; orq_valida_id "$ID"; TO="${2:-2700}"
+D="$(orq_dir)"; R="$D/tarefas/$ID.resultado.md"; AG="$(cat "$D/tarefas/$ID.agente" 2>/dev/null || echo '?')"
+fim=$(( $(date +%s) + TO ))
+while [ ! -s "$R" ]; do
+  if [ "$(date +%s)" -ge "$fim" ]; then
+    orq_evento "$D" "$AG" orquestrador "$ID" timeout "sem resultado em ${TO}s"; echo "orq-wait: timeout ($ID, $AG)" >&2; exit 124
+  fi
+  sleep 5
+done
+sleep 2
+orq_evento "$D" "$AG" orquestrador "$ID" resultado "$(grep -v '^\s*$' "$R" | head -3 | tr '\n' ' ')"
+echo "== $ID ($AG) =="; cat "$R"

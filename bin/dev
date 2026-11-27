@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# dev [diretório] — abre o ambiente de desenvolvimento em DUAS janelas do Windows Terminal, lado a lado:
+#   esquerda (~40%): ORQUESTRADOR — sessão tmux "orq", o Claude onde você digita
+#   direita  (~60%): crm-dev     — painel ao vivo + executores (claude, codex, agy); só para olhar
+# Já abertas? Não duplica. Diretório padrão: $CRM_DIR ou ~/code/crm-schmid.
+#   DEV_SEM_JANELAS=1  só cria as sessões tmux (sem abrir janelas)
+#   DEV_COLS_ORQ / DEV_COLS_EXEC / DEV_ROWS  ajustam o tamanho (em caracteres) das janelas
+set -euo pipefail
+D="$(realpath "${1:-${CRM_DIR:-$HOME/code/crm-schmid}}")"
+[ -d "$D" ] || { echo "dev: $D não existe" >&2; exit 1; }
+HUB="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+EXEC="${ORQ_SESSION:-crm-dev}"; ORQ=orq
+DISTRO="${WSL_DISTRO_NAME:-Ubuntu-24.04}"
+
+TMUX_DEV_NOATTACH=1 "$HUB/bin/tmux-dev" "$EXEC" "$D"
+if tmux has-session -t "$ORQ" 2>/dev/null; then
+  ATUAL="$(tmux show-option -qv -t "$ORQ" @dev_dir)"
+  if [ -n "$ATUAL" ] && [ "$ATUAL" != "$D" ]; then
+    echo "dev: o orquestrador está aberto em $ATUAL, não em $D. Feche com: tmux kill-session -t $ORQ; tmux kill-session -t $EXEC" >&2; exit 1
+  fi
+else
+  po=$(tmux new-session -d -s "$ORQ" -n orquestrador -c "$D" -x 160 -y 50 -P -F '#{pane_id}' -e "ORQ_SESSION=$EXEC")
+  tmux set-option -p -t "$po" @role orquestrador
+  tmux set-option -t "$ORQ" @dev_dir "$D"
+  tmux set-option -t "$ORQ" status-left "#[fg=colour16,bg=colour208,bold] ORQUESTRADOR #[default] "
+  tmux send-keys -t "$po" "claude --append-system-prompt-file $HUB/prompts/orquestrador.md --autocompact 300000 -n orquestrador" Enter
+fi
+[ "${DEV_SEM_JANELAS:-0}" = 1 ] && { echo "dev: sessões '$ORQ' e '$EXEC' prontas"; exit 0; }
+command -v wt.exe >/dev/null || { echo "dev: wt.exe não encontrado; conecte com: tmux attach -t $ORQ  e  tmux attach -t $EXEC"; exit 0; }
+
+# área útil do monitor principal (pixels) → posições; tamanho em caracteres (ajustável)
+read -r W H < <(cd /mnt/c && powershell.exe -NoProfile -Command "Add-Type -AssemblyName System.Windows.Forms; \$a=[System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea; \"\$(\$a.Width) \$(\$a.Height)\"" 2>/dev/null | tr -d '\r' || echo "1920 1040")
+XL=$(( W * 40 / 100 ))
+COLS_ORQ="${DEV_COLS_ORQ:-$(( XL / 9 ))}"; COLS_EXEC="${DEV_COLS_EXEC:-$(( (W - XL) / 9 ))}"; ROWS="${DEV_ROWS:-$(( H / 20 ))}"
+abre() { # abre <nome-janela> <x> <cols> <sessão>
+  if [ -n "$(tmux list-clients -t "$4" 2>/dev/null)" ]; then echo "dev: janela de '$4' já está aberta"; return; fi
+  (cd /mnt/c && cmd.exe /c wt.exe -w "$1" --pos "$2,0" --size "$3,$ROWS" new-tab --title "$1" wsl.exe -d "$DISTRO" -- tmux attach -t "$4" >/dev/null 2>&1) || true
+}
+abre Orquestrador 0 "$COLS_ORQ" "$ORQ"
+abre crm-dev "$XL" "$COLS_EXEC" "$EXEC"
+echo "dev: Orquestrador (esquerda) e $EXEC (direita) abertos — digite só no Orquestrador"

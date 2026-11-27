@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# orq-evento <tipo> <texto> [tarefa] — registra uma decisão/nota do orquestrador na linha do tempo (.orq/eventos.jsonl)
+set -euo pipefail
+. "$(dirname "$(readlink -f "$0")")/orq-lib.sh"
+orq_evento "$(orq_dir)" orquestrador "${4:-todos}" "${3:--}" "${1:?tipo}" "${2:?texto}"

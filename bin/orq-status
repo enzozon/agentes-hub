@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# orq-status [n=15] — tarefas (fila/andamento/prontas) e últimos eventos do .orq/
+set -euo pipefail
+. "$(dirname "$(readlink -f "$0")")/orq-lib.sh"
+D="$(orq_dir)"; N="${1:-15}"
+echo "== tarefas"
+for t in "$D"/tarefas/*.md; do
+  [ -e "$t" ] || continue; case "$t" in *.resultado.md) continue ;; esac
+  id="$(basename "$t" .md)"; ag="$(cat "$D/tarefas/$id.agente" 2>/dev/null || echo '-')"
+  if [ -s "$D/tarefas/$id.resultado.md" ]; then st="pronta"; elif [ -e "$D/tarefas/$id.cancelada" ]; then st="cancelada"; elif [ -f "$D/tarefas/$id.agente" ]; then st="em andamento"; else st="na fila"; fi
+  printf '%-10s %-7s %-13s %s\n' "$id" "$ag" "$st" "$(grep -m1 -E '^# ' "$t" | sed 's/^# //')"
+done
+echo "== últimos eventos"
+tail -n "$N" "$D/eventos.jsonl" 2>/dev/null | python3 -I -c '
+import json, sys, time
+for linha in sys.stdin:
+    e = json.loads(linha)
+    hora = time.strftime("%H:%M:%S", time.localtime(e["ts"]))
+    print(hora, e["de"].rjust(12), "->", e["para"].ljust(12), "[" + e["tarefa"] + "]", e["tipo"] + ":", e["resumo"][:90])
+' || true

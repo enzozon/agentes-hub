@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# orq-task <claude|codex|agy> <id> [--manter-contexto]
+#   Envia .orq/tarefas/<id>.md ao painel do agente na sessão tmux (ORQ_SESSION, padrão crm-dev).
+#   Antes, zera o contexto do agente (/clear em todos), a menos que --manter-contexto.
+#   O agente responde em .orq/tarefas/<id>.resultado.md. Espere com: orq-wait <id> [timeout].
+set -euo pipefail
+. "$(dirname "$(readlink -f "$0")")/orq-lib.sh"
+AG="${1:?uso: orq-task <claude|codex|agy> <id> [--manter-contexto]}"; ID="${2:?id}"; orq_valida_id "$ID"
+case "$AG" in claude|codex|agy) ;; *) echo "agente inválido: $AG" >&2; exit 2 ;; esac
+D="$(orq_dir)"; T="$D/tarefas/$ID.md"; R="$D/tarefas/$ID.resultado.md"
+[ -f "$T" ] || { echo "orq-task: $T não existe" >&2; exit 1; }
+P="$(orq_painel "$AG")"; [ -n "$P" ] || { echo "orq-task: painel '$AG' não encontrado na sessão $ORQ_SESSION (rode dev)" >&2; exit 1; }
+# o painel precisa estar rodando o agente (não um shell) e o agente não pode ter outra tarefa aberta
+CMD="$(tmux display-message -p -t "$P" '#{pane_current_command}')"
+case "$AG:$CMD" in claude:claude|claude:node|codex:codex|codex:node|agy:agy) ;; *)
+  echo "orq-task: o painel '$AG' está rodando '$CMD', não o agente. Use /orq reinicia $AG" >&2; exit 1 ;; esac
+if [ "${3:-}" != --manter-contexto ]; then
+  for a in "$D"/tarefas/*.agente; do
+    [ -e "$a" ] || continue; o="$(basename "$a" .agente)"
+    if [ "$o" != "$ID" ] && [ "$(cat "$a")" = "$AG" ] && [ ! -s "$D/tarefas/$o.resultado.md" ] && [ ! -e "$D/tarefas/$o.cancelada" ]; then
+      echo "orq-task: $AG ainda está com a tarefa $o (sem resultado). Espere (orq-wait $o), cancele, ou retome com --manter-contexto" >&2; exit 1
+    fi
+  done
+fi
+rm -f "$R"; echo "$AG" > "$D/tarefas/$ID.agente"; date +%s > "$D/tarefas/$ID.inicio"
+pronto_re() { case "$AG" in codex) echo 'Ask Codex|^› ' ;; claude) echo '^❯ |Try "' ;; agy) echo '^> |for shortcuts' ;; esac; }
+espera_pronto() { # até 20 s pelo prompt vazio do agente
+  local _; for _ in $(seq 1 40); do
+    tmux capture-pane -p -t "$P" | tail -8 | grep -qE "$(pronto_re)" && return 0; sleep 0.5
+  done; return 1
+}
+envia() { # envia o texto e confirma que saiu do campo de digitação (senão, Enter de novo)
+  local marca="$2" _
+  tmux send-keys -t "$P" -l "$1"; sleep 0.8; tmux send-keys -t "$P" Enter
+  [ -z "$marca" ] && return 0
+  for _ in 1 2 3; do
+    sleep 2
+    tmux capture-pane -p -t "$P" | tail -4 | grep -qF "$marca" || return 0
+    tmux send-keys -t "$P" Enter
+  done
+}
+if [ "${3:-}" != --manter-contexto ]; then
+  tmux send-keys -t "$P" Escape; sleep 0.3
+  # todos com /clear: no Codex o /new abre a conversa num worktree próprio (~/.codex/worktrees), fora do repo
+  envia "/clear" ""
+  sleep 1.5
+fi
+espera_pronto || echo "orq-task: aviso — não vi o prompt do $AG pronto; enviando mesmo assim" >&2
+envia "Tarefa $ID do orquestrador. Leia e execute $T . Ao terminar (ou se travar), escreva $R com no máximo 30 linhas: o que mudou, arquivos, testes e resultado, problemas. Não fale com outros agentes: responda só nesse arquivo." "Tarefa $ID do orquestrador"
+TITULO="$(grep -m1 -E '^# ' "$T" | sed 's/^# //' || true)"
+orq_evento "$D" orquestrador "$AG" "$ID" envio "${TITULO:-tarefa $ID}"
+echo "orq-task: $ID → $AG ($P)"

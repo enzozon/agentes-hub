@@ -1,0 +1,54 @@
+---
+date: 2026-11-27
+type: referencia
+tags: [orquestrador, comandos, agentes]
+ai-first: true
+fonte: ~/code/agentes-hub/docs/comandos-orquestrador.md (copiado pelo install.sh — edite lá)
+---
+
+# Comandos do Orquestrador
+
+Você digita **só na janela do Orquestrador** (esquerda). A janela `crm-dev` (direita) é para olhar: painel ao vivo em cima, executores embaixo. Voltar: [[Home]] · [[guia-rapido]] · [[agentes-hub]]
+
+## Abrir e fechar
+| Comando (terminal Ubuntu) | O que faz |
+|---|---|
+| `dev` | Abre as duas janelas lado a lado (Orquestrador + crm-dev). Já abertas? Não duplica |
+| `dev ~/code/<projeto>` | Mesmo, para outro projeto |
+| `tmux kill-session -t orq; tmux kill-session -t crm-dev` | Fecha tudo |
+
+## Falando com o Orquestrador (em português, no terminal dele)
+| Você diz | Ele faz |
+|---|---|
+| *"implemente a issue #11"* | Planeja, divide em tarefas, delega (claude/codex/agy), valida, abre PR e faz o merge (críticas pedem seu ok) |
+| `status` | Quem está fazendo o quê, o que travou, próximo passo |
+| `fila` | Tarefas esperando e a ordem |
+| `mensagens T3` | Pedido, resultado e eventos da tarefa T3 |
+| `pausa codex` · `pausa agy` · `pausa claude` | Interrompe o agente e segura a fila |
+| `retoma codex` | Volta a delegar (reenvia a tarefa interrompida) |
+| `cancela T3` | Cancela: para o agente, remove o worktree/branch/banco da tarefa |
+| `reinicia agy` | Fecha e abre o agente com contexto zerado |
+
+## Atalhos na janela crm-dev
+`Alt+0` painel · `Alt+1` claude (executor) · `Alt+2` codex · `Alt+3` agy · `Alt+4` logs. Repetir volta à grade. Emergência: dá para digitar direto num executor, mas o normal é só o Orquestrador.
+
+## O que o painel mostra
+- **Semáforo** de cada agente: 🟢 trabalhando · 🟡 esperando você (pedido de permissão na tela) · ⚪ ocioso · 🔴 erro · ✕ ausente.
+- **Contexto** de cada agente (amarelo 70%, vermelho 85%) e a **tarefa atual**.
+- **Fila de tarefas** e **mensagens** orquestrador ⇄ agentes (linha do tempo do `.orq/eventos.jsonl`).
+- **Cota** das contas (Claude 5h/7d, Codex 5h/7d) com a **idade do dado** — a cota só atualiza quando algum agente fala com a API; depois do horário de reset, zera sozinha.
+- **PRs/CI** abertos e **cards do Project** em andamento.
+
+## Limites de contexto
+| Agente | Limite |
+|---|---|
+| Orquestrador | compacta a 300 mil tokens; `/compact` quando passar de ~60% |
+| Claude executor | compacta a 200 mil; `/clear` antes de cada tarefa |
+| Codex | compacta a 200 mil (`model_auto_compact_token_limit`); `/new` antes de cada tarefa |
+| agy | sem opção de compactação; `/clear` antes de cada tarefa |
+
+## Avisos
+Quando precisar de você (spec/merge de tarefa crítica, permissão fora do worktree, teste falhando 3 vezes, cota acabando), o Orquestrador manda um **aviso do Windows** (`notificar`) e registra na linha do tempo.
+
+## Arquivos (`<repo>/.orq/`, fora do git)
+`tarefas/<id>.md` (pedido) · `tarefas/<id>.resultado.md` (resposta ≤ 30 linhas) · `eventos.jsonl` (linha do tempo).
