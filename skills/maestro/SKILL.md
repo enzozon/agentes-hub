@@ -15,7 +15,7 @@ Esta skill é versionada no repositório do projeto (`.claude/skills/maestro/SKI
 - `agy --version` responde e existe a sessão tmux com o painel `agy` (`tmux list-panes -s -t "${AGY_SESSION:-crm-dev}" -F '#{@role}'` mostra `agy`). Se não existir, peça ao usuário para rodar `crm-dev` (ou `tmux-dev <sessão> <dir>`).
 - `agy-task` e `agy-wait` estão no PATH (instalados pelo agentes-hub em `~/.local/bin`).
 - `gh auth status` ok e o repositório tem remoto no GitHub (para PR e merge automático).
-- `.tasks/` e `.worktrees/` estão no `.gitignore` (se faltar, acrescente no primeiro commit da tarefa).
+- `.tasks/` e `.worktrees/` estão ignorados **no checkout principal antes de criar qualquer worktree**: confira com `git check-ignore -q .worktrees/x && git check-ignore -q .tasks/x`. Se faltar, acrescente as regras em `.git/info/exclude` (vale na hora, sem commit) e inclua-as no `.gitignore` no PR da tarefa.
 - Se algo faltar, avise em uma linha e siga só com o que existe. Nunca instale nada sem pedir.
 
 ## 1. Classificar a tarefa
