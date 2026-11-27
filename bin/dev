@@ -13,9 +13,15 @@ EXEC="${ORQ_SESSION:-crm-dev}"; ORQ=orq
 DISTRO="${WSL_DISTRO_NAME:-Ubuntu-24.04}"
 
 TMUX_DEV_NOATTACH=1 "$HUB/bin/tmux-dev" "$EXEC" "$D"
-if ! tmux has-session -t "$ORQ" 2>/dev/null; then
+if tmux has-session -t "$ORQ" 2>/dev/null; then
+  ATUAL="$(tmux show-option -qv -t "$ORQ" @dev_dir)"
+  if [ -n "$ATUAL" ] && [ "$ATUAL" != "$D" ]; then
+    echo "dev: o orquestrador está aberto em $ATUAL, não em $D. Feche com: tmux kill-session -t $ORQ; tmux kill-session -t $EXEC" >&2; exit 1
+  fi
+else
   po=$(tmux new-session -d -s "$ORQ" -n orquestrador -c "$D" -x 160 -y 50 -P -F '#{pane_id}' -e "ORQ_SESSION=$EXEC")
   tmux set-option -p -t "$po" @role orquestrador
+  tmux set-option -t "$ORQ" @dev_dir "$D"
   tmux set-option -t "$ORQ" status-left "#[fg=colour16,bg=colour208,bold] ORQUESTRADOR #[default] "
   tmux send-keys -t "$po" "claude --append-system-prompt-file $HUB/prompts/orquestrador.md --autocompact 300000 -n orquestrador" Enter
 fi

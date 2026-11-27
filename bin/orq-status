@@ -7,10 +7,14 @@ echo "== tarefas"
 for t in "$D"/tarefas/*.md; do
   [ -e "$t" ] || continue; case "$t" in *.resultado.md) continue ;; esac
   id="$(basename "$t" .md)"; ag="$(cat "$D/tarefas/$id.agente" 2>/dev/null || echo '-')"
-  if [ -s "$D/tarefas/$id.resultado.md" ]; then st="pronta"; elif [ -f "$D/tarefas/$id.agente" ]; then st="em andamento"; else st="na fila"; fi
+  if [ -s "$D/tarefas/$id.resultado.md" ]; then st="pronta"; elif [ -e "$D/tarefas/$id.cancelada" ]; then st="cancelada"; elif [ -f "$D/tarefas/$id.agente" ]; then st="em andamento"; else st="na fila"; fi
   printf '%-10s %-7s %-13s %s\n' "$id" "$ag" "$st" "$(grep -m1 -E '^# ' "$t" | sed 's/^# //')"
 done
 echo "== últimos eventos"
-tail -n "$N" "$D/eventos.jsonl" 2>/dev/null | python3 -I -c 'import json,sys,time
-for l in sys.stdin:
-    e=json.loads(l); print(time.strftime("%H:%M:%S",time.localtime(e["ts"])), f"{e[\"de\"]:>12} → {e[\"para\"]:<12}", f"[{e[\"tarefa\"]}] {e[\"tipo\"]}:", e["resumo"][:90])' || true
+tail -n "$N" "$D/eventos.jsonl" 2>/dev/null | python3 -I -c '
+import json, sys, time
+for linha in sys.stdin:
+    e = json.loads(linha)
+    hora = time.strftime("%H:%M:%S", time.localtime(e["ts"]))
+    print(hora, e["de"].rjust(12), "->", e["para"].ljust(12), "[" + e["tarefa"] + "]", e["tipo"] + ":", e["resumo"][:90])
+' || true

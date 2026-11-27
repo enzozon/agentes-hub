@@ -9,7 +9,16 @@ set -euo pipefail
 S="${1:?uso: tmux-dev <sessão> <dir>}"; D="${2:?uso: tmux-dev <sessão> <dir>}"
 [ -d "$D" ] || { echo "tmux-dev: $D não existe" >&2; exit 1; }
 HUB="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
-if ! tmux has-session -t "$S" 2>/dev/null; then
+D="$(realpath "$D")"
+if tmux has-session -t "$S" 2>/dev/null; then
+  if [ -z "$(tmux list-panes -s -t "$S" -F '#{@role}' | grep -x painel)" ]; then
+    echo "tmux-dev: a sessão '$S' é do layout antigo. Feche com: tmux kill-session -t $S   e rode de novo." >&2; exit 1
+  fi
+  ATUAL="$(tmux show-option -qv -t "$S" @dev_dir)"
+  if [ -n "$ATUAL" ] && [ "$ATUAL" != "$D" ]; then
+    echo "tmux-dev: a sessão '$S' está em $ATUAL, não em $D. Feche-a (tmux kill-session -t $S) ou use outro ORQ_SESSION." >&2; exit 1
+  fi
+else
   pd=$(tmux new-session -d -s "$S" -n main -c "$D" -x 220 -y 60 -P -F '#{pane_id}' -e "ORQ_SESSION=$S")
   pc=$(tmux split-window -v -l 40% -t "$pd" -c "$D" -P -F '#{pane_id}' -e "ORQ_SESSION=$S")
   px=$(tmux split-window -h -l 66% -t "$pc" -c "$D" -P -F '#{pane_id}' -e "ORQ_SESSION=$S")
@@ -24,6 +33,7 @@ if ! tmux has-session -t "$S" 2>/dev/null; then
     tmux send-keys -t "$px" 'codex' Enter
     tmux send-keys -t "$pa" 'agy' Enter
   fi
+  tmux set-option -t "$S" @dev_dir "$D"
   tmux select-pane -t "$pc"
 fi
 [ "${TMUX_DEV_NOATTACH:-0}" = 1 ] && exit 0

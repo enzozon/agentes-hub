@@ -107,7 +107,7 @@ def corta(s: object, n: int) -> str:
 # ---------------------------------------------------------------- cache em segundo plano (gh é lento)
 class Cache:
     def __init__(self, ttl: float, fn):
-        self.ttl, self.fn, self.valor, self.ts, self.rodando = ttl, fn, None, 0.0, False
+        self.ttl, self.fn, self.valor, self.ts, self.rodando, self.erro = ttl, fn, None, 0.0, False, None
 
     def get(self):
         if not self.rodando and time.time() - self.ts > self.ttl:
@@ -115,7 +115,9 @@ class Cache:
 
             def run():
                 try:
-                    self.valor = self.fn()
+                    self.valor, self.erro = self.fn(), None
+                except Exception as e:  # mantém o último valor bom e marca como desatualizado
+                    self.erro = str(e)[:80]
                 finally:
                     self.ts, self.rodando = time.time(), False
 
@@ -162,12 +164,12 @@ def snapshots() -> list[dict]:
     return sorted(out, key=lambda d: d.get("_written_at") or d["_mtime"], reverse=True)
 
 
-def cota_claude(snaps: list[dict]) -> dict:
-    # a cota é da CONTA: vale o dado mais novo de qualquer sessão (corrige números congelados)
+def cota_claude(snaps: list[dict], conta: str | None) -> dict:
+    # a cota é da CONTA: vale o dado mais novo de qualquer sessão DESSA conta (corrige números congelados)
     for d in snaps:
         rl = d.get("rate_limits") or {}
-        if rl:
-            return {"rl": rl, "ts": d.get("_written_at") or d["_mtime"]}
+        if rl and (conta is None or d.get("_account_dir") == conta):
+            return {"rl": rl, "ts": d.get("_written_at") or d["_mtime"], "conta": d.get("_account_dir")}
     return {}
 
 
@@ -210,6 +212,16 @@ def dados_claude(snap: dict | None) -> dict:
 
 
 # ---------------------------------------------------------------- codex
+def _ts(iso: str | None) -> float | None:
+    if not iso:
+        return None
+    try:
+        from datetime import datetime
+        return datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
 CMD_RE = re.compile(r"""cmd:\s*[`"']([^`"']{3,200})""")
 
 
@@ -219,6 +231,13 @@ def dados_codex(raiz: Path) -> dict:
     r: dict = {}
     for f in arqs[:8]:
         s: dict = {"mtime": f.stat().st_mtime, "cmds": [], "ocupado": False}
+        try:  # session_meta é a 1ª linha: lida à parte (o tail pode não alcançá-la em sessões longas)
+            with f.open(encoding="utf-8", errors="replace") as fh:
+                m = json.loads(fh.readline())
+            if m.get("type") == "session_meta":
+                s["cwd"], s["origem"] = (m.get("payload") or {}).get("cwd") or "", (m.get("payload") or {}).get("originator")
+        except Exception:
+            pass
         for e in tail_json(f, 600_000):
             p = e.get("payload") or {}
             t, pt = e.get("type"), p.get("type")
@@ -228,7 +247,7 @@ def dados_codex(raiz: Path) -> dict:
                 s["modelo"] = p.get("model")
             elif pt == "token_count":
                 if p.get("rate_limits"):
-                    s["rl"], s["rl_ts"] = p["rate_limits"], s["mtime"]
+                    s["rl"], s["rl_ts"] = p["rate_limits"], _ts(e.get("timestamp")) or s["mtime"]
                 info = p.get("info") or {}
                 if info.get("model_context_window") and (info.get("last_token_usage") or {}).get("input_tokens"):
                     s["ctx"] = 100 * info["last_token_usage"]["input_tokens"] / info["model_context_window"]
@@ -239,7 +258,7 @@ def dados_codex(raiz: Path) -> dict:
             elif pt in ("custom_tool_call", "function_call"):
                 achados = CMD_RE.findall(str(p.get("input") or p.get("arguments") or ""))
                 s["cmds"].append(achados[0] if achados else p.get("name", "?"))
-        if "rl" in s and "rl" not in r:
+        if "rl" in s and s["rl_ts"] > r.get("rl_ts", 0):
             r["rl"], r["rl_ts"] = s["rl"], s["rl_ts"]
         # sessão do painel = interativa (não veio do plugin) neste repositório ou num worktree dele
         if "painel" not in r and s.get("origem") != "Claude Code" and str(s.get("cwd", "")).startswith(str(raiz)):
@@ -254,17 +273,26 @@ def dados_orq(raiz: Path) -> dict:
     for t in sorted((d / "tarefas").glob("*.md"), key=lambda p: p.stat().st_mtime) if (d / "tarefas").is_dir() else []:
         if t.name.endswith(".resultado.md"):
             continue
+        try:
+            tarefas.append(_tarefa(d, t))
+        except (OSError, ValueError):
+            continue  # arquivo sendo escrito ou movido agora: aparece na próxima atualização
+    eventos = tail_json(d / "eventos.jsonl", 200_000)[-40:]
+    return {"tarefas": tarefas, "eventos": eventos}
+
+
+def _tarefa(d: Path, t: Path) -> dict:
+    if True:
         ide = t.stem
         ag = (d / "tarefas" / f"{ide}.agente")
         res = (d / "tarefas" / f"{ide}.resultado.md")
         ini = (d / "tarefas" / f"{ide}.inicio")
         titulo = next((ln[2:].strip() for ln in t.read_text(errors="replace").splitlines() if ln.startswith("# ")), ide)
-        st = "pronta" if res.exists() and res.stat().st_size else "andamento" if ag.exists() else "fila"
-        tarefas.append({"id": ide, "agente": ag.read_text().strip() if ag.exists() else "-", "status": st, "titulo": titulo,
-                        "inicio": float(ini.read_text().strip()) if ini.exists() else None,
-                        "fim": res.stat().st_mtime if st == "pronta" else None})
-    eventos = tail_json(d / "eventos.jsonl", 200_000)[-40:]
-    return {"tarefas": tarefas[-12:], "eventos": eventos}
+        st = "pronta" if res.exists() and res.stat().st_size else "cancelada" if (d / "tarefas" / f"{ide}.cancelada").exists() else "andamento" if ag.exists() else "fila"
+        txt_ini = ini.read_text().strip() if ini.exists() else ""
+        return {"id": ide, "agente": ag.read_text().strip() if ag.exists() else "-", "status": st, "titulo": titulo,
+                "inicio": float(txt_ini) if txt_ini else None,
+                "fim": res.stat().st_mtime if st == "pronta" else None}
 
 
 def tarefa_atual(orq: dict, agente: str) -> dict | None:
@@ -276,11 +304,14 @@ def tarefa_atual(orq: dict, agente: str) -> dict | None:
 
 # ---------------------------------------------------------------- GitHub (cache)
 def gh_prs(raiz: str):
-    out = sh("gh", "pr", "list", "--state", "open", "--limit", "6", "--json", "number,title,headRefName,statusCheckRollup,isDraft", cwd=raiz, timeout=15)
     try:
-        return json.loads(out or "[]")
-    except Exception:
-        return []
+        r = subprocess.run(["gh", "pr", "list", "--state", "open", "--limit", "6", "--json", "number,title,headRefName,statusCheckRollup,isDraft"],
+                           capture_output=True, text=True, timeout=15, cwd=raiz)
+        if r.returncode != 0:
+            raise RuntimeError(r.stderr.strip()[:80] or "gh falhou")
+        return json.loads(r.stdout or "[]")
+    except Exception as e:
+        raise RuntimeError(str(e)) from e
 
 
 def gh_project(raiz: str):
@@ -356,8 +387,10 @@ def render(sessao: str, caches: dict) -> Layout:
     orq = dados_orq(raiz)
     cx = dados_codex(raiz)
     si = dados_sistema()
-    cc = cota_claude(snaps)
-    prs = caches.setdefault("prs", Cache(60, lambda: gh_prs(str(raiz)))).get()
+    conta_orq = (por_nome.get("orquestrador") or {}).get("_account_dir")
+    cc = cota_claude(snaps, conta_orq)
+    c_prs = caches.setdefault("prs", Cache(60, lambda: gh_prs(str(raiz))))
+    prs = c_prs.get()
     proj = caches.setdefault("proj", Cache(120, lambda: gh_project(str(raiz)))).get()
 
     cards = []
@@ -386,7 +419,7 @@ def render(sessao: str, caches: dict) -> Layout:
     pane = pn.get("agy")
     hist = [e for e in tail_json(HOME / ".gemini/antigravity-cli/history.jsonl", 200_000) if str(e.get("workspace", "")).startswith(str(raiz))]
     ult_agy = hist[-1].get("timestamp", 0) / 1000 if hist else None
-    cards.append(card("AGY", "agy", semaforo(pane, False, ult_agy), [
+    cards.append(card("AGY", "agy", semaforo(pane, tarefa_atual(orq, "agy") is not None, ult_agy), [
         Text.assemble(("tarefa  ", "grey58"), linha_tarefa(tarefa_atual(orq, "agy"))),
         Text.assemble(("contexto ", "grey58"), Text("n/d (agy não expõe) · /clear a cada tarefa", style="grey50")),
         Text("› " + corta(hist[-1].get("display") if hist else "—", 44), style="grey62"),
@@ -405,6 +438,8 @@ def render(sessao: str, caches: dict) -> Layout:
             pct = 0.0
         cota.add_row(rotulo, barra(pct, 12), f"{ate(reset)} · dado de {idade(ts)} atrás" if ts else "sem dado")
 
+    rot = "conta2" if str(cc.get("conta") or "").rstrip("/").endswith(".claude-conta2") else "conta1"
+    cota.add_row(Text(f"Claude ({rot})", style="bold"), Text(""), "")
     linha_cota("Claude 5h", (rl.get("five_hour") or {}).get("used_percentage"), (rl.get("five_hour") or {}).get("resets_at"), cc.get("ts"))
     linha_cota("Claude 7d", (rl.get("seven_day") or {}).get("used_percentage"), (rl.get("seven_day") or {}).get("resets_at"), cc.get("ts"))
     linha_cota("Codex 5h", (cxrl.get("primary") or {}).get("used_percent"), (cxrl.get("primary") or {}).get("resets_at"), cx.get("rl_ts"))
@@ -416,7 +451,7 @@ def render(sessao: str, caches: dict) -> Layout:
     for col in ("id", "agente", "status", "tarefa", "tempo"):
         fila.add_column(col)
     for t in orq["tarefas"][-8:]:
-        cor_st = {"pronta": "green3", "andamento": "yellow3", "fila": "grey58"}[t["status"]]
+        cor_st = {"pronta": "green3", "andamento": "yellow3", "fila": "grey58", "cancelada": "red3"}[t["status"]]
         dur = idade(t["inicio"]) if t["status"] == "andamento" else (f"{int((t['fim'] - t['inicio']) // 60)}min" if t["fim"] and t["inicio"] else "")
         fila.add_row(t["id"], Text(t["agente"], style=COR.get(t["agente"], "grey70")), Text(t["status"], style=cor_st), corta(t["titulo"], 38), dur)
     if not orq["tarefas"]:
@@ -445,8 +480,10 @@ def render(sessao: str, caches: dict) -> Layout:
         else:
             ci = Text("… ci", style="yellow3")
         pr_t.add_row(Text(f"#{pr['number']}", style="bold"), ci, Text(corta(pr["title"], 40), style="grey74"))
+    if c_prs.erro:
+        pr_t.add_row(Text(f"⚠ gh: {c_prs.erro}" + (" (lista abaixo desatualizada)" if prs else ""), style="yellow3"))
     if prs is None:
-        pr_t.add_row(Text("carregando…", style="grey50"))
+        pr_t.add_row(Text("carregando…" if not c_prs.erro else "sem dados ainda", style="grey50"))
     elif not prs:
         pr_t.add_row(Text("nenhum PR aberto", style="grey50"))
 
