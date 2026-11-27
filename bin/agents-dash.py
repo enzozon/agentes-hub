@@ -164,20 +164,24 @@ def snapshots() -> list[dict]:
     return sorted(out, key=lambda d: d.get("_written_at") or d["_mtime"], reverse=True)
 
 
-def cota_claude(snaps: list[dict], conta: str | None) -> dict:
-    """Cota da CONTA: para cada janela (5h, 7d) vale o dado mais novo de QUALQUER sessão dessa conta
-    que traga aquela janela (uma resposta pode vir sem five_hour logo após o reset)."""
-    out: dict = {"rl": {}, "ts": {}}
-    for d in snaps:  # já ordenados do mais novo para o mais antigo
-        if conta is not None and d.get("_account_dir") != conta:
-            continue
-        rl = d.get("rate_limits") or {}
+def cotas_claude(snaps: list[dict]) -> dict[str, dict]:
+    """Por conta (CLAUDE_CONFIG_DIR) e por janela (5h/7d): o MAIOR uso visto nos 2 min mais recentes
+    daquela janela (sessões diferentes podem responder com números ligeiramente diferentes)."""
+    por_conta: dict[str, dict] = {}
+    for d in snaps:  # do mais novo para o mais antigo
+        conta = d.get("_account_dir") or str(HOME / ".claude")
+        ts = d.get("_written_at") or d["_mtime"]
+        c = por_conta.setdefault(conta, {})
         for janela in ("five_hour", "seven_day"):
-            if janela not in out["rl"] and rl.get(janela):
-                out["rl"][janela] = rl[janela]
-                out["ts"][janela] = d.get("_written_at") or d["_mtime"]
-                out["conta"] = d.get("_account_dir")
-    return out if out["rl"] else {}
+            w = (d.get("rate_limits") or {}).get(janela)
+            if not w or w.get("used_percentage") is None:
+                continue
+            atual = c.get(janela)
+            if atual is None:
+                c[janela] = {"pct": w["used_percentage"], "reset": w.get("resets_at"), "ts": ts}
+            elif atual["ts"] - ts <= 120:
+                atual["pct"] = max(atual["pct"], w["used_percentage"])
+    return por_conta
 
 
 def ferramenta(c: dict) -> str:
@@ -394,8 +398,6 @@ def render(sessao: str, caches: dict) -> Layout:
     orq = dados_orq(raiz)
     cx = dados_codex(raiz)
     si = dados_sistema()
-    conta_orq = (por_nome.get("orquestrador") or {}).get("_account_dir")
-    cc = cota_claude(snaps, conta_orq)
     c_prs = caches.setdefault("prs", Cache(60, lambda: gh_prs(str(raiz))))
     prs = c_prs.get()
     proj = caches.setdefault("proj", Cache(120, lambda: gh_project(str(raiz)))).get()
@@ -432,26 +434,45 @@ def render(sessao: str, caches: dict) -> Layout:
         Text("› " + corta(hist[-1].get("display") if hist else "—", 44), style="grey62"),
     ], pane, "tecla 3"))
 
-    # cotas
-    rl = cc.get("rl") or {}
-    cxrl = cx.get("rl") or {}
-    cota = Table.grid(padding=(0, 1))
-    cota.add_column(style="grey70")
-    cota.add_column()
-    cota.add_column(style="grey50")
+    # cotas (faixa no topo: um plano por linha)
+    cota = Table.grid(padding=(0, 1), expand=True)
+    for col, w in (("plano", 22), ("5h", 30), ("semana", 30), ("idade", 14)):
+        cota.add_column(col, width=w, no_wrap=True)
 
-    def linha_cota(rotulo, pct, reset, ts):
+    def cel(rotulo: str, pct, reset, renova: str | None = None) -> Text:
         if reset and reset < time.time():
             pct = 0.0
-        cota.add_row(rotulo, barra(pct, 12), f"{ate(reset)} · dado de {idade(ts)} atrás" if ts else "sem dado")
+        t2 = Text(f"{rotulo} ", style="grey58")
+        t2.append_text(barra(pct, 10))
+        quando = renova or (ate(reset) if reset else "")
+        if quando:
+            t2.append(f" ↻{quando.replace('reinicia em ', '')}", style="grey50")
+        return t2
 
-    rot = "conta2" if str(cc.get("conta") or "").rstrip("/").endswith(".claude-conta2") else "conta1"
-    cota.add_row(Text(f"Claude ({rot})", style="bold"), Text(""), "")
-    linha_cota("Claude 5h", (rl.get("five_hour") or {}).get("used_percentage"), (rl.get("five_hour") or {}).get("resets_at"), (cc.get("ts") or {}).get("five_hour"))
-    linha_cota("Claude 7d", (rl.get("seven_day") or {}).get("used_percentage"), (rl.get("seven_day") or {}).get("resets_at"), (cc.get("ts") or {}).get("seven_day"))
-    linha_cota("Codex 5h", (cxrl.get("primary") or {}).get("used_percent"), (cxrl.get("primary") or {}).get("resets_at"), cx.get("rl_ts"))
-    linha_cota("Codex 7d", (cxrl.get("secondary") or {}).get("used_percent"), (cxrl.get("secondary") or {}).get("resets_at"), cx.get("rl_ts"))
-    cota.add_row("agy", Text("n/d", style="grey50"), "/usage no painel agy")
+    for conta, c in sorted(cotas_claude(snaps).items()):
+        nome = "conta2" if conta.rstrip("/").endswith(".claude-conta2") else "conta1"
+        f5, f7 = c.get("five_hour") or {}, c.get("seven_day") or {}
+        ts = max(f5.get("ts", 0), f7.get("ts", 0)) or None
+        cota.add_row(Text(f"Claude {nome}", style="bold dark_orange"), cel("5h", f5.get("pct"), f5.get("reset")),
+                     cel("7d", f7.get("pct"), f7.get("reset")), Text(f"dado de {idade(ts)}", style="grey50"))
+    if not any(c for c in cotas_claude(snaps).values()):
+        cota.add_row(Text("Claude", style="bold dark_orange"), Text("sem dado ainda", style="grey50"), Text(""), Text(""))
+    cxrl = cx.get("rl") or {}
+    cota.add_row(Text(f"ChatGPT {cxrl.get('plan_type') or ''} (codex)", style="bold green3"),
+                 cel("5h", (cxrl.get("primary") or {}).get("used_percent"), (cxrl.get("primary") or {}).get("resets_at")),
+                 cel("7d", (cxrl.get("secondary") or {}).get("used_percent"), (cxrl.get("secondary") or {}).get("resets_at")),
+                 Text(f"dado de {idade(cx.get('rl_ts'))}" if cx.get("rl_ts") else "sem dado", style="grey50"))
+    try:
+        ag_c = json.loads((HOME / ".cache/agents-dash/agy-cota.json").read_text())
+    except Exception:
+        ag_c = {}
+    for chave, rot in (("gemini", "Google agy · Gemini"), ("claude_gpt", "Google agy · Claude/GPT")):
+        g = (ag_c.get("grupos") or {}).get(chave) or {}
+        u5 = 100 - g["5h"]["restante"] if "5h" in g else None
+        u7 = 100 - g["semana"]["restante"] if "semana" in g else None
+        cota.add_row(Text(rot, style="bold steel_blue1"), cel("5h", u5, None, (g.get("5h") or {}).get("renova")),
+                     cel("7d", u7, None, (g.get("semana") or {}).get("renova")),
+                     Text(f"dado de {idade(ag_c.get('ts'))}" if ag_c else "sem dado", style="grey50"))
 
     # fila
     fila = Table(expand=True, box=None, header_style="bold grey70", pad_edge=False)
@@ -517,12 +538,13 @@ def render(sessao: str, caches: dict) -> Layout:
     rod = Text(" 1 claude · 2 codex · 3 agy · 4 logs (foca/amplia) · q sai   — controle tudo pelo ORQUESTRADOR", style="grey58")
 
     lay = Layout()
-    lay.split_column(Layout(cab, size=1), Layout(name="cards", size=7), Layout(name="meio", ratio=1), Layout(name="baixo", size=9), Layout(rod, size=1))
+    n_cotas = len(cota.rows) + 2
+    lay.split_column(Layout(cab, size=1), Layout(Panel(cota, title="[bold]cota de todos os planos (% usado)[/]", border_style="yellow3", padding=(0, 1)), size=n_cotas),
+                     Layout(name="cards", size=7), Layout(name="meio", ratio=1), Layout(name="baixo", size=7), Layout(rod, size=1))
     lay["cards"].split_row(*[Layout(c) for c in cards])
     lay["meio"].split_row(Layout(Panel(fila, title="[bold]fila de tarefas[/]", border_style="grey42"), ratio=5),
                           Layout(Panel(tl, title="[bold]mensagens (orquestrador ⇄ agentes)[/]", border_style="grey42"), ratio=6))
-    lay["baixo"].split_row(Layout(Panel(cota, title="[bold]cota das contas[/]", border_style="grey42"), ratio=5),
-                           Layout(Panel(pr_t, title="[bold]PRs / CI[/]", border_style="grey42"), ratio=4),
+    lay["baixo"].split_row(Layout(Panel(pr_t, title="[bold]PRs / CI[/]", border_style="grey42"), ratio=4),
                            Layout(Panel(pj, title=f"[bold]Project #{(proj or {}).get('num', '?')}[/]", border_style="grey42"), ratio=4))
     return lay
 

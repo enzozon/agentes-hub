@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# agy-cota — lê a cota do Antigravity pelo /usage do painel agy (o agy não grava a cota em arquivo).
+# Só age se o agy estiver OCIOSO e SEM tarefa aberta no .orq/. Grava ~/.cache/agents-dash/agy-cota.json.
+# Rodado a cada 10 min pelo timer (bootstrap/80-sempre-ligado.sh do claude-config). Pode rodar à mão.
+set -euo pipefail
+. "$(dirname "$(readlink -f "$0")")/orq-lib.sh"
+OUT="$HOME/.cache/agents-dash/agy-cota.json"; mkdir -p "$(dirname "$OUT")"
+P="$(orq_painel agy)"; [ -n "$P" ] || exit 0
+[ "$(tmux display-message -p -t "$P" '#{pane_current_command}')" = agy ] || exit 0
+DIR="$(tmux show-option -qv -t "$ORQ_SESSION" @dev_dir)"; [ -n "$DIR" ] || exit 0
+D="$DIR/.orq"
+for a in "$D"/tarefas/*.agente; do   # agy com tarefa aberta? não mexe
+  [ -e "$a" ] || continue; id="$(basename "$a" .agente)"
+  if [ "$(cat "$a")" = agy ] && [ ! -s "$D/tarefas/$id.resultado.md" ] && [ ! -e "$D/tarefas/$id.cancelada" ]; then exit 0; fi
+done
+TELA="$(tmux capture-pane -p -t "$P" | tail -6)"
+grep -qE '^>' <<<"$TELA" || exit 0                 # prompt vazio à vista
+grep -qiE 'esc to cancel|Thinking|Working' <<<"$TELA" && exit 0
+# painel estreito corta o número no fim da barra: amplia por alguns segundos durante a leitura
+# lembra o painel ampliado (se houver), amplia o agy e depois devolve a tela como estava
+W="$(tmux display-message -p -t "$P" '#{window_id}')"
+ATIVO="$(tmux display-message -p -t "$W" '#{pane_id}')"; ZOOM="$(tmux display-message -p -t "$W" '#{window_zoomed_flag}')"
+[ "$ZOOM" = 1 ] && tmux resize-pane -Z -t "$ATIVO"
+tmux resize-pane -Z -t "$P"
+tmux send-keys -t "$P" -l '/usage'; sleep 0.8; tmux send-keys -t "$P" Enter; sleep 4
+tmux send-keys -t "$P" C-Home; sleep 0.4
+TXT="$(for _ in 1 2 3 4 5 6 7 8; do tmux capture-pane -p -J -t "$P"; tmux send-keys -t "$P" PageDown; sleep 0.3; done)"
+tmux send-keys -t "$P" Escape; sleep 0.3
+tmux resize-pane -Z -t "$P"                       # desfaz o zoom do agy
+tmux select-pane -t "$ATIVO"
+[ "$ZOOM" = 1 ] && tmux resize-pane -Z -t "$ATIVO"  # devolve o zoom original
+TMP="$(mktemp)"; printf '%s\n' "$TXT" > "$TMP"
+python3 -I - "$OUT" "$TMP" <<'PY' || true
+import json, re, sys, time
+linhas, grupos, g, campo = open(sys.argv[2], encoding="utf-8", errors="replace").read().splitlines(), {}, None, None
+for ln in linhas:
+    s = ln.strip()
+    if s in ("GEMINI MODELS", "CLAUDE AND GPT MODELS"):
+        g = "gemini" if s.startswith("GEMINI") else "claude_gpt"; grupos.setdefault(g, {}); continue
+    if g is None:
+        continue
+    if s.startswith("Weekly Limit Remaining"): campo = "semana"; continue
+    if s.startswith("Five Hour Limit Remaining"): campo = "5h"; continue
+    m = re.search(r"\]\s*([\d.]+)\s*%?\s*$", s)
+    if m and campo and campo not in grupos[g]:
+        grupos[g][campo] = {"restante": float(m.group(1))}; continue
+    m = re.match(r"Refreshes in (.+)$", s)
+    if m and campo and campo in grupos[g]:
+        grupos[g][campo]["renova"] = m.group(1)
+if grupos:
+    json.dump({"ts": time.time(), "grupos": grupos}, open(sys.argv[1], "w"), ensure_ascii=False)
+    print(json.dumps(grupos, ensure_ascii=False))
+PY
+rm -f -- "$TMP"
