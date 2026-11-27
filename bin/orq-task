@@ -34,8 +34,8 @@ envia() { # envia o texto e confirma que o agente começou; senão, Enter de nov
   local marca="$2" _ tela
   tmux send-keys -t "$P" -l "$1"; sleep 0.8; tmux send-keys -t "$P" Enter
   [ -z "$marca" ] && return 0
-  # prompt longo quebra em várias linhas: a marca pode ficar acima das últimas linhas do painel,
-  # por isso a prova de envio é o indicador de "trabalhando", não a ausência da marca
+  # prompt longo quebra em várias linhas (e painel pequeno esconde o rodapé): a marca é o FIM do texto,
+  # que fica sempre nas últimas linhas do campo de entrada; a prova de envio é o indicador de "trabalhando".
   for _ in 1 2 3 4 5 6; do
     sleep 2
     tela="$(tmux capture-pane -p -t "$P" | { grep -v '^[[:space:]]*$' || true; } | tail -15)"
@@ -57,7 +57,7 @@ if [ "${3:-}" != --manter-contexto ]; then
   sleep 1.5
 fi
 espera_pronto || echo "orq-task: aviso — não vi o prompt do $AG pronto; enviando mesmo assim" >&2
-envia "Tarefa $ID do orquestrador. Leia e execute $T . Ao terminar (ou se travar), escreva $R com no máximo 30 linhas: o que mudou, arquivos, testes e resultado, problemas. Não fale com outros agentes: responda só nesse arquivo." "Tarefa $ID do orquestrador"
+envia "Tarefa $ID do orquestrador. Leia e execute $T . Ao terminar (ou se travar), escreva $R com no máximo 30 linhas: o que mudou, arquivos, testes e resultado, problemas. Não fale com outros agentes: responda só nesse arquivo. [fim:$ID]" "[fim:$ID]"
 TITULO="$(grep -m1 -E '^# ' "$T" | sed 's/^# //' || true)"
 orq_evento "$D" orquestrador "$AG" "$ID" envio "${TITULO:-tarefa $ID}"
 echo "orq-task: $ID → $AG ($P)"
