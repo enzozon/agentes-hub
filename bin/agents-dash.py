@@ -165,12 +165,19 @@ def snapshots() -> list[dict]:
 
 
 def cota_claude(snaps: list[dict], conta: str | None) -> dict:
-    # a cota é da CONTA: vale o dado mais novo de qualquer sessão DESSA conta (corrige números congelados)
-    for d in snaps:
+    """Cota da CONTA: para cada janela (5h, 7d) vale o dado mais novo de QUALQUER sessão dessa conta
+    que traga aquela janela (uma resposta pode vir sem five_hour logo após o reset)."""
+    out: dict = {"rl": {}, "ts": {}}
+    for d in snaps:  # já ordenados do mais novo para o mais antigo
+        if conta is not None and d.get("_account_dir") != conta:
+            continue
         rl = d.get("rate_limits") or {}
-        if rl and (conta is None or d.get("_account_dir") == conta):
-            return {"rl": rl, "ts": d.get("_written_at") or d["_mtime"], "conta": d.get("_account_dir")}
-    return {}
+        for janela in ("five_hour", "seven_day"):
+            if janela not in out["rl"] and rl.get(janela):
+                out["rl"][janela] = rl[janela]
+                out["ts"][janela] = d.get("_written_at") or d["_mtime"]
+                out["conta"] = d.get("_account_dir")
+    return out if out["rl"] else {}
 
 
 def ferramenta(c: dict) -> str:
@@ -440,8 +447,8 @@ def render(sessao: str, caches: dict) -> Layout:
 
     rot = "conta2" if str(cc.get("conta") or "").rstrip("/").endswith(".claude-conta2") else "conta1"
     cota.add_row(Text(f"Claude ({rot})", style="bold"), Text(""), "")
-    linha_cota("Claude 5h", (rl.get("five_hour") or {}).get("used_percentage"), (rl.get("five_hour") or {}).get("resets_at"), cc.get("ts"))
-    linha_cota("Claude 7d", (rl.get("seven_day") or {}).get("used_percentage"), (rl.get("seven_day") or {}).get("resets_at"), cc.get("ts"))
+    linha_cota("Claude 5h", (rl.get("five_hour") or {}).get("used_percentage"), (rl.get("five_hour") or {}).get("resets_at"), (cc.get("ts") or {}).get("five_hour"))
+    linha_cota("Claude 7d", (rl.get("seven_day") or {}).get("used_percentage"), (rl.get("seven_day") or {}).get("resets_at"), (cc.get("ts") or {}).get("seven_day"))
     linha_cota("Codex 5h", (cxrl.get("primary") or {}).get("used_percent"), (cxrl.get("primary") or {}).get("resets_at"), cx.get("rl_ts"))
     linha_cota("Codex 7d", (cxrl.get("secondary") or {}).get("used_percent"), (cxrl.get("secondary") or {}).get("resets_at"), cx.get("rl_ts"))
     cota.add_row("agy", Text("n/d", style="grey50"), "/usage no painel agy")
