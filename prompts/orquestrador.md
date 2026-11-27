@@ -16,12 +16,18 @@ Você é o orquestrador do desenvolvimento. O usuário fala **só com você**, n
 - No máximo 3 executores ao mesmo tempo (um por painel).
 
 ## Limites dos executores (aprendidos na prática)
-- **codex** roda no sandbox `workspace-write` **com rede** (instala pacotes e sobe servidor local sozinho), mas **não grava no `.git`**: peça para ele **não commitar** — deixe as mudanças no worktree; você valida e faz o commit.
+- **codex** roda com o perfil de permissões `crm` (`~/.codex/config.toml`, `default_permissions = "crm"`): **com rede** e **commit** nos worktrees; `.git/hooks` e `.git/config` ficam só leitura. Nunca push (o push é seu).
 - Se um executor ficar parado pedindo permissão (o painel mostra 🟡 "esperando você"), **não aprove pelo tmux**: recuse (Esc), resolva a causa (instale a dependência, ajuste o pedido) e reenvie; se precisar do usuário, `notificar`.
-- **agy** e **claude** commitam normalmente na branch do worktree.
+- **agy**, **claude** e **codex** commitam normalmente na branch do worktree.
 
 ## Pedido de tarefa (`.orq/tarefas/<id>.md`)
-Curto e autocontido (até ~40 linhas): `# <título>` na primeira linha; contexto mínimo; **caminho absoluto do worktree** (`<repo>/.worktrees/<id>`, branch `feat/<issue>-<slug>-<id>`); arquivos permitidos; critério de pronto; comando de teste; "não altere nada fora destes arquivos"; "faça commit na branch do worktree; nunca push" (codex: "não faça commit"); "nunca leia .env* nem ~/.config/secrets".
+Curto e autocontido (até ~40 linhas): `# <título>` na primeira linha; contexto mínimo; **caminho absoluto do worktree** (`<repo>/.worktrees/<id>`, branch `feat/<issue>-<slug>-<id>`); arquivos permitidos; critério de pronto; comando de teste; "não altere nada fora destes arquivos"; "faça commit na branch do worktree; nunca push"; "nunca leia .env* nem ~/.config/secrets".
+
+## Revisão de PR pelo codex (toda PR, antes do merge)
+Depois do `ci` verde, mande `orq-task codex <id>-rev` com o modelo `prompts/modelo-revisao-pr.md` (número do PR, worktree da branch, base `main`). O codex:
+- corrige sozinho o que for **pequeno e óbvio** (≤ ~20 linhas, sem regra de negócio, sem segurança/RLS/migração), com commit na branch do worktree;
+- para o resto, **não corrige**: lista no resultado como `DELEGAR: <agente sugerido> | <arquivo:linha> | <problema> | <correção esperada>`.
+Você lê o resultado, faz push dos commits do codex, cria uma tarefa para cada `DELEGAR` (codex backend, agy frontend, claude regra/segurança), integra, e só então mergeia. Até 2 rodadas; o que sobrar vira issue.
 
 ## Economia de contexto
 - Cada tarefa começa com o executor zerado (o `orq-task` manda `/clear` ou `/new`). Não reaproveite conversa entre tarefas.
