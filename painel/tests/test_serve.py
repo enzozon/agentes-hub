@@ -1,7 +1,8 @@
+import contextlib
 import json
 import sys
 import threading
-import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -48,53 +49,104 @@ def test_orq_to_event_maps_provider():
     assert serve.orq_to_event({"de": ""}) is None
 
 
-def _start(tmp_path, with_orq=False):
+@contextlib.contextmanager
+def _running(tmp_path, with_orq=False):
     events = tmp_path / "events.jsonl"
-    orq = tmp_path / "orq" if with_orq else None
-    srv = serve.serve(tmp_path, events, orq, 0)
+    srv = serve.serve(tmp_path, events, tmp_path / "orq" if with_orq else None, 0)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return srv, events
+    try:
+        yield srv, events
+    finally:
+        srv.shutdown()
+        srv.server_close()
 
 
-def _read_data(srv, trigger, timeout=3):
-    url = f"http://127.0.0.1:{srv.server_address[1]}/api/events"
-    resp = urllib.request.urlopen(url, timeout=timeout)
-    threading.Timer(0.5, trigger).start()
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+def _sse(srv):
+    resp = urllib.request.urlopen(f"http://127.0.0.1:{srv.server_address[1]}/api/events", timeout=3)
+    assert resp.readline().startswith(b": conectado")  # pronto: estado inicial dos arquivos já decidido
+    return resp
+
+
+def _next_data(resp):
+    for _ in range(50):
         line = resp.readline().decode()
         if line.startswith("data:"):
             return json.loads(line[5:])
-    raise AssertionError("sem data: em 3 s")
+    raise AssertionError("sem data:")
 
 
 def test_sse_delivers_appended_line(tmp_path):
-    srv, events = _start(tmp_path)
-    events.write_text("", encoding="utf-8")
-    try:
-        e = _read_data(srv, lambda: events.open("a").write(json.dumps({"agent": "claude", "action": "read", "path": "a.md"}) + "\n"))
-        assert e["path"] == "a.md"
-    finally:
-        srv.shutdown()
+    with _running(tmp_path) as (srv, events):
+        events.write_text("", encoding="utf-8")
+        with contextlib.closing(_sse(srv)) as r:
+            with events.open("a") as f:
+                f.write(json.dumps({"agent": "claude", "action": "read", "path": "a.md"}) + "\n")
+            assert _next_data(r)["path"] == "a.md"
 
 
 def test_sse_waits_for_file(tmp_path):
-    srv, events = _start(tmp_path)
-    assert not events.exists()
-    try:
-        e = _read_data(srv, lambda: events.write_text(json.dumps({"agent": "codex", "action": "write", "path": "b.md"}) + "\n", encoding="utf-8"))
-        assert e["path"] == "b.md"
-    finally:
-        srv.shutdown()
+    with _running(tmp_path) as (srv, events):
+        with contextlib.closing(_sse(srv)) as r:
+            assert not events.exists()
+            events.write_text(json.dumps({"agent": "codex", "action": "write", "path": "b.md"}) + "\n", encoding="utf-8")
+            assert _next_data(r)["path"] == "b.md"
 
 
 def test_sse_merges_orq(tmp_path):
-    srv, _ = _start(tmp_path, with_orq=True)
-    orq = tmp_path / "orq"
-    orq.mkdir()
+    with _running(tmp_path, with_orq=True) as (srv, _):
+        orq = tmp_path / "orq"
+        orq.mkdir()
+        with contextlib.closing(_sse(srv)) as r:
+            line = json.dumps({"ts": 1.0, "de": "agy", "para": "o", "tarefa": "t", "tipo": "m", "resumo": "oi joao@x.com"})
+            (orq / "eventos.jsonl").write_text(line + "\n", encoding="utf-8")
+            e = _next_data(r)
+            assert (e["agent"], e["provider"], e["text"]) == ("agy", "google", "oi [EMAIL]")
+
+
+def test_sse_survives_poison_orq_line(tmp_path):
+    with _running(tmp_path, with_orq=True) as (srv, _):
+        orq = tmp_path / "orq"
+        orq.mkdir()
+        with contextlib.closing(_sse(srv)) as r:
+            bad = ['{"ts": 1e30, "de": "agy"}', '{"ts": NaN, "de": "agy"}', '{"ts": Infinity, "de": "agy"}', "[1]"]
+            good = json.dumps({"ts": 1.0, "de": "codex", "resumo": "ok"})
+            (orq / "eventos.jsonl").write_text("\n".join([*bad, good]) + "\n", encoding="utf-8")
+            assert _next_data(r)["text"] == "ok"
+
+
+def test_sanitize_non_scalar_dropped_or_masked():
+    ev = serve.orq_to_event({"ts": 1.0, "de": "claude", "resumo": {"x": "529.982.247-25"}})
+    out = json.dumps(serve.sanitize(json.dumps(ev)))
+    assert "529" not in out
+    e = serve.sanitize(json.dumps({"action": "read", "path": ["a"], "agent": {"k": 1}, "score": float("nan"), "query": ["529.982.247-25"]}))
+    assert "path" not in e and "agent" not in e and "score" not in e
+    assert "query" not in e
+
+
+def test_sanitize_provider_enum():
+    assert serve.sanitize(json.dumps({"action": "read", "provider": "evil"}))["provider"] == "outro"
+    assert serve.sanitize(json.dumps({"action": "read", "provider": "google"}))["provider"] == "google"
+
+
+def _get(srv, path, host=None):
+    req = urllib.request.Request(f"http://127.0.0.1:{srv.server_address[1]}{path}", headers={"Host": host} if host else {})
     try:
-        line = json.dumps({"ts": 1.0, "de": "agy", "para": "o", "tarefa": "t", "tipo": "m", "resumo": "oi joao@x.com"})
-        e = _read_data(srv, lambda: (orq / "eventos.jsonl").write_text(line + "\n", encoding="utf-8"))
-        assert (e["agent"], e["provider"], e["text"]) == ("agy", "google", "oi [EMAIL]")
-    finally:
-        srv.shutdown()
+        with urllib.request.urlopen(req, timeout=3) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
+def test_rejects_foreign_host(tmp_path):
+    with _running(tmp_path) as (srv, _):
+        assert _get(srv, "/api/health") == 200
+        assert _get(srv, "/api/health", "evil.com") == 403
+        assert _get(srv, "/api/notes", f"evil.com:{srv.server_address[1]}") == 403
+
+
+def test_static_confined_to_web(tmp_path):
+    with _running(tmp_path) as (srv, _):
+        (tmp_path / "orq").mkdir()
+        (tmp_path / "orq" / "eventos.jsonl").write_text("x\n")
+        assert _get(srv, "/../serve.py") == 404
+        assert _get(srv, "/.orq/eventos.jsonl") == 404

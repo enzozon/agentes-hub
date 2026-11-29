@@ -9,6 +9,7 @@ Uso: serve.py --vault DIR [--events ARQ] [--orq DIR_ORQ] [--port 8788]
 """
 import argparse
 import json
+import math
 import os
 import re
 import time
@@ -23,6 +24,7 @@ ACTIONS = {"read", "write", "create", "search", "answer", "publish"}
 PROVIDERS = {"claude": "anthropic", "codex": "openai", "agy": "google"}
 CPF = re.compile(r"\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
+PROVIDER_SET = {"anthropic", "openai", "google", "outro"}
 WEB = Path(__file__).resolve().parent / "web"
 
 
@@ -61,10 +63,13 @@ def sanitize(line: str) -> dict | None:
         return None
     if not isinstance(e, dict) or e.get("action") not in ACTIONS:
         return None
-    e = {k: e[k] for k in ALLOWED if k in e}
+    # só escalares finitos; query/text viram str antes de mascarar
+    e = {k: e[k] for k in ALLOWED if k in e and isinstance(e[k], str | int | float | bool) and (not isinstance(e[k], float) or math.isfinite(e[k]))}
     for k in ("query", "text"):
-        if isinstance(e.get(k), str):
-            e[k] = EMAIL.sub("[EMAIL]", CPF.sub("[CPF]", e[k]))[:240]
+        if k in e:
+            e[k] = EMAIL.sub("[EMAIL]", CPF.sub("[CPF]", str(e[k])))[:240]
+    if "provider" in e and e["provider"] not in PROVIDER_SET:
+        e["provider"] = "outro"
     return e
 
 
@@ -75,7 +80,10 @@ def orq_to_event(d: dict) -> dict | None:
         return None
     ts = d.get("ts")
     if isinstance(ts, int | float):
-        ts = datetime.fromtimestamp(ts, UTC).isoformat()
+        try:
+            ts = datetime.fromtimestamp(ts, UTC).isoformat()
+        except (ValueError, OverflowError, OSError, TypeError):
+            return None
     return {"ts": ts, "agent": de, "provider": PROVIDERS.get(de, "outro"), "action": "answer", "text": d.get("resumo", ""), "task": d.get("tarefa", "")}
 
 
@@ -101,14 +109,15 @@ class Tail:
             if not line.endswith("\n"):  # linha parcial: volta e espera o resto
                 self.fh.seek(pos)
                 return
-            if self.orq:
-                try:
+            try:  # uma linha ruim nunca derruba o stream
+                if self.orq:
                     d = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                ev = orq_to_event(d) if isinstance(d, dict) else None
-                line = json.dumps(ev) if ev else ""
-            if e := sanitize(line):
+                    ev = orq_to_event(d) if isinstance(d, dict) else None
+                    line = json.dumps(ev) if ev else ""
+                e = sanitize(line)
+            except Exception:  # noqa: BLE001
+                continue
+            if e:
                 yield e
 
     def close(self):
@@ -130,6 +139,9 @@ class Handler(SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        port = self.server.server_address[1]
+        if self.headers.get("Host") not in (f"127.0.0.1:{port}", f"localhost:{port}"):  # anti DNS rebinding
+            return self._json({"erro": "host"}, 403)
         path = self.path.split("?")[0]
         if path == "/api/health":
             return self._json({"ok": True})
