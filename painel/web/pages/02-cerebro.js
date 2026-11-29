@@ -1,5 +1,5 @@
 // Ref: IMG_9995 "Open Source / Free Stack" · vídeo 1:20–1:24 → Segundo Cérebro (demo para vendedores), cérebro 3D.
-import { page, W, sim, onFrame, onTick, fitc, TYPES, ORD7, notes, R, G, rgba, svg, THREE, LB, PB, ts } from '../kit.js';
+import { esc, page, W, sim, onFrame, onTick, fitc, TYPES, ORD7, notes, R, G, rgba, svg, THREE, LB, PB, ts } from '../kit.js';
 var cur = 'Home.md';
 const B = page({
   vars: { '--acc': '#ffffff', '--bg': '#000', '--pn': '#050505', '--pn2': '#0b0b0b', '--bd': '#222', '--bd2': '#3a3a3a', '--mu': '#7a7a7a', '--up': '#ffffff' },
@@ -70,10 +70,10 @@ const brainS = W.three(bdiv, S => {
 // ── eventos ──
 let slot = 0, qn = 0; const $ = id => document.getElementById(id);
 sim.on(ev => {
-  if (ev.kind === 'ask') { qn++; $('hn').textContent = String(qn).padStart(2, '0') + ' / PERGUNTA DO VENDEDOR'; $('hs').textContent = 'lendo a base…'; $('hq').textContent = ev.q.q; $('ha').textContent = ''; $('hsrc').innerHTML = ''; document.getElementById('sq').innerHTML = `› ${ev.q.q.slice(0, 44)}… <span class="cur"></span>`; document.getElementById('sr').innerHTML = ''; return; }
+  if (ev.kind === 'ask') { qn++; $('hn').textContent = String(qn).padStart(2, '0') + ' / PERGUNTA DO VENDEDOR'; $('hs').textContent = 'lendo a base…'; $('hq').textContent = ev.q.q; $('ha').textContent = ''; $('hsrc').innerHTML = ''; document.getElementById('sq').innerHTML = `› ${esc(ev.q.q.slice(0, 44))}… <span class="cur"></span>`; document.getElementById('sr').innerHTML = ''; return; }
   if (ev.kind === 'answer') { $('hs').textContent = `respondido · ${$('hsrc').children.length} fontes`; let k = 0; const txt = '→ ' + ev.q.a, iv = setInterval(() => { $('ha').textContent = txt.slice(0, ++k); if (k >= txt.length) clearInterval(iv); }, 14); return; }
   if (!ev.note) return; brainS.hot?.(); cur = ev.note.n + '.md';
   const cards = items.filter(i => i.kind === 'card'); let it = cards.find(c => c.name === cur); if (!it) { it = cards[slot++ % cards.length]; it.name = cur; it.el.firstChild.textContent = cur; it.el.childNodes[1].textContent = `type: ${ev.note.t}\naudience: ${['regra', 'faq', 'processo', 'seguradora'].includes(ev.note.t) ? 'comercial' : 'interno'}\nscore: ${ev.score}\n${ev.ag.n} leu`; }
   it.on = 1; it.el.style.borderColor = '#fff'; it.el.style.color = '#fff'; it.el.style.boxShadow = '0 0 26px rgba(255,255,255,.5),0 0 0 1px #fff'; it.el.style.transform = 'translate(-50%,-50%) scale(1.18)';
-  if (ev.rank !== undefined) { $('hsrc').innerHTML += `<span style="border:1px solid #666;padding:0 6px;font-size:10px">${svg(TYPES[ev.note.t].i, '#fff', 10)} ${ev.note.n}</span>`; document.getElementById('sr').innerHTML += `<div class="kv"><span>${ev.note.n}</span><span>${ev.score}</span></div>`; }
+  if (ev.rank !== undefined) { $('hsrc').innerHTML += `<span style="border:1px solid #666;padding:0 6px;font-size:10px">${svg(TYPES[ev.note.t].i, '#fff', 10)} ${esc(ev.note.n)}</span>`; document.getElementById('sr').innerHTML += `<div class="kv"><span>${esc(ev.note.n)}</span><span>${ev.score}</span></div>`; }
 });

@@ -22,8 +22,12 @@ SKIP = {".obsidian", ".git", ".tools", "raw", ".trash", "node_modules", ".superp
 ALLOWED = ("ts", "agent", "provider", "action", "path", "query", "text", "score", "task")
 ACTIONS = {"read", "write", "create", "search", "answer", "publish"}
 PROVIDERS = {"claude": "anthropic", "codex": "openai", "agy": "google"}
-CPF = re.compile(r"\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b")
-EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
+# Padrões copiados de claude-config/templates/vaults/tools/lgpd_guard.py (repositório separado; manter iguais).
+# Sem o dígito verificador: qualquer número no formato de CPF é mascarado (mais conservador).
+DOMINIOS_PESSOAIS = "gmail|hotmail|outlook|live|yahoo|icloud|bol|uol|terra|ig"
+CPF = re.compile(r"\b\d{3}[.\s]?\d{3}[.\s]?\d{3}[-\s]?\d{2}\b")
+APOLICE = re.compile(r"ap[óo]lice[^\n]*?\bn[º°o.]*\s*\d{6,}", re.IGNORECASE)
+EMAIL = re.compile(rf"[\w.+-]+@(?:{DOMINIOS_PESSOAIS})\.[\w.]+", re.IGNORECASE)
 PROVIDER_SET = {"anthropic", "openai", "google", "outro"}
 WEB = Path(__file__).resolve().parent / "web"
 
@@ -55,6 +59,12 @@ def list_notes(vault: Path) -> list[dict]:
     return out
 
 
+def mask(t) -> str:
+    t = CPF.sub("[CPF]", str(t))
+    t = APOLICE.sub(lambda m: re.sub(r"\d{6,}", "[APOLICE]", m.group()), t)
+    return EMAIL.sub("[EMAIL]", t)
+
+
 def sanitize(line: str) -> dict | None:
     """Mantém só campos permitidos e mascara CPF/e-mail em texto livre (guarda LGPD do painel)."""
     try:
@@ -65,9 +75,9 @@ def sanitize(line: str) -> dict | None:
         return None
     # só escalares finitos; query/text viram str antes de mascarar
     e = {k: e[k] for k in ALLOWED if k in e and isinstance(e[k], str | int | float | bool) and (not isinstance(e[k], float) or math.isfinite(e[k]))}
-    for k in ("query", "text"):
+    for k in ("query", "text", "path"):
         if k in e:
-            e[k] = EMAIL.sub("[EMAIL]", CPF.sub("[CPF]", str(e[k])))[:240]
+            e[k] = mask(e[k])[:240]
     if "provider" in e and e["provider"] not in PROVIDER_SET:
         e["provider"] = "outro"
     return e

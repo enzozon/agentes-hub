@@ -1,5 +1,5 @@
 // Ref: IMG_9981 "Hawkes desk" · IMG_0001 · vídeo 0:09–0:12 → anel de intensidade de leituras com olho da IA.
-import { page, W, sim, onTick, TYPES, ORD7, notes, R, G, rgba, svg, THREE, PB, LB, iconSprite, glowSprite, proj, ftag, nn } from '../kit.js';
+import { esc, page, W, sim, onTick, TYPES, ORD7, notes, R, G, rgba, svg, THREE, PB, LB, iconSprite, glowSprite, proj, ftag, nn } from '../kit.js';
 const T = '#2dd4bf';
 const B = page({
   vars: { '--acc': T, '--bg': '#060b0c', '--pn': '#091113', '--bd': '#14252a', '--bd2': '#1f3a40', '--up': '#3ee0a1' },
@@ -29,7 +29,7 @@ const kb = document.getElementById('kb'); const kRow = () => { kb.innerHTML = no
 // leituras ao vivo
 B.g.classList.add('pad'); const lf = document.createElement('div'); B.g.appendChild(lf);
 sim.on(ev => { if (!ev.note) return; const d = document.createElement('div'); d.style.cssText = `display:grid;grid-template-columns:52px 1fr 60px 60px;gap:6px;align-items:center;padding:2px 4px;margin-bottom:3px;border:1px solid ${rgba(TYPES[ev.note.t].c, .35)};background:${rgba(TYPES[ev.note.t].c, .07)};animation:hl 1.5s`;
-  d.innerHTML = `<span class="badge f" style="color:${ev.kind === 'create' ? '#3ee0a1' : '#5aa9ff'}"><span>${ev.kind === 'create' ? 'CRIOU' : 'LEU'}</span></span><span>${nn(ev.note)}</span><span style="color:var(--mu)">${ev.ag.n}</span><span style="text-align:right;color:#3ee0a1">${ev.score}</span>`; lf.prepend(d); while (lf.children.length > 5) lf.lastChild.remove(); });
+  d.innerHTML = `<span class="badge f" style="color:${ev.kind === 'create' ? '#3ee0a1' : '#5aa9ff'}"><span>${ev.kind === 'create' ? 'CRIOU' : 'LEU'}</span></span><span>${nn(ev.note)}</span><span style="color:var(--mu)">${esc(ev.ag.n)}</span><span style="text-align:right;color:#3ee0a1">${ev.score}</span>`; lf.prepend(d); while (lf.children.length > 5) lf.lastChild.remove(); });
 W.candles(B.h, { p: 80, ladder: true }); W.line(B.i, { c: '#facc15', vol: 2.5, drift: 0, label: v => (v / 120).toFixed(3) });
 W.trace(B.j); W.fan(B.k, { a: '#3ee0a1', b: T, n: 30 });
 // ── anel 3D ──
@@ -52,4 +52,4 @@ let sn = 48211;
 sim.on(ev => { if (!ev.note || !S3.g) return; hot = 1; const u = notes.indexOf(ev.note) / notes.length * 6.283, loc = new THREE.Vector3(Math.cos(u) * 2.6, 0, Math.sin(u) * 2.6); ring.material.uniforms.uHot.value.copy(loc);
   const w = S3.g.localToWorld(loc.clone()); const out = w.clone().sub(S3.g.position).multiplyScalar(1.7).add(S3.g.position); sig.geometry.setFromPoints([S3.g.position.clone(), out]);
   document.getElementById('sgn').textContent = `SINAL #${++sn} · ${ev.note.n} · ${ev.kind === 'create' ? 'CRIAR' : 'LER'} ${ev.note.t.toUpperCase()}`; document.getElementById('lg').textContent = (R() * .6).toFixed(3); document.getElementById('pu2').textContent = ev.score || '—'; document.getElementById('sgk').textContent = `${ev.note.t.toUpperCase()} ON SIGNAL`;
-  const [x, y] = proj(S3, out); ftag(st, Math.min(x, st.clientWidth - 190), y - 14, `${ev.ag.n.toUpperCase()} · ${ev.note.t.toUpperCase()}`, `<span>${svg(TYPES[ev.note.t].i, TYPES[ev.note.t].c, 10)} ${ev.note.n}.md</span> <b>${ev.score || ''}</b>`, '#ff9a3d'); });
+  const [x, y] = proj(S3, out); ftag(st, Math.min(x, st.clientWidth - 190), y - 14, `${esc(ev.ag.n.toUpperCase())} · ${ev.note.t.toUpperCase()}`, `<span>${svg(TYPES[ev.note.t].i, TYPES[ev.note.t].c, 10)} ${esc(ev.note.n)}.md</span> <b>${ev.score || ''}</b>`, '#ff9a3d'); });

@@ -1,5 +1,5 @@
 // Ref: IMG_9980 "Maelstrom desk" · vídeo 0:01–0:08 → Desk de conhecimento da Schmid.
-import { page, W, sim, onFrame, onTick, TYPES, ORD7, notes, ICONS, R, G, rgba, ftag, invader, ACT, svg } from '../kit.js';
+import { esc, page, W, sim, onFrame, onTick, TYPES, ORD7, notes, ICONS, R, G, rgba, ftag, invader, ACT, svg } from '../kit.js';
 const B = page({
   vars: { '--acc': '#ff7a45', '--bg': '#060a0c', '--pn': '#0a1013', '--bd': '#162127' },
   title: 'SCHMID <em>✱</em> // MAELSTROM DESK', sub: 'fluxo de leitura · 7 tipos de nota · ida e volta · somente dado institucional',
@@ -57,4 +57,4 @@ el.insertAdjacentHTML('beforeend', `<div class="ov" style="left:8px;top:8px;bord
 let reads = 0; const rps = []; onTick(() => { const now = performance.now(); while (rps.length && now - rps[0] > 5000) rps.shift(); document.getElementById('rps').textContent = (rps.length / 5).toFixed(1); });
 sim.on(ev => { if (!ev.note) return; const nd = nodes.find(n => n.t === ev.note.t); if (!nd) return; nd.el.classList.remove('p'); void nd.el.offsetWidth; nd.el.classList.add('p'); reads++; rps.push(performance.now()); document.getElementById('lhj').textContent = reads; document.getElementById('prs').textContent = (1.6 + R() * .8).toFixed(1) + 'x';
   boost[nd.t] = 1;
-  const [a, c] = ACT[ev.kind]; const right = nd.x > el.clientWidth / 2; ftag(el, right ? nd.x + 18 : nd.x - 190, nd.y - 30, `${a} · ${ev.ag.n.toUpperCase()} · ${TYPES[ev.note.t].l.toUpperCase()}`, `<div style="display:flex;justify-content:space-between;gap:10px"><span>${svg(TYPES[ev.note.t].i, TYPES[ev.note.t].c, 10)} ${ev.note.n}.md</span><b>${ev.score || '+1'}</b></div>`, TYPES[ev.note.t].c); });
+  const [a, c] = ACT[ev.kind]; const right = nd.x > el.clientWidth / 2; ftag(el, right ? nd.x + 18 : nd.x - 190, nd.y - 30, `${a} · ${esc(ev.ag.n.toUpperCase())} · ${TYPES[ev.note.t].l.toUpperCase()}`, `<div style="display:flex;justify-content:space-between;gap:10px"><span>${svg(TYPES[ev.note.t].i, TYPES[ev.note.t].c, 10)} ${esc(ev.note.n)}.md</span><b>${ev.score || '+1'}</b></div>`, TYPES[ev.note.t].c); });

@@ -16,6 +16,20 @@ orq_dir() { # cria <repo>/.orq e garante que fica fora do git (mesmo sem regra n
 orq_evento() { # orq_evento <dir .orq> <de> <para> <tarefa> <tipo> <resumo>
   python3 -I -c 'import json,sys,time; print(json.dumps({"ts":round(time.time(),1),"de":sys.argv[1],"para":sys.argv[2],"tarefa":sys.argv[3],"tipo":sys.argv[4],"resumo":sys.argv[5][:300]},ensure_ascii=False))' \
     "$2" "$3" "$4" "$5" "$6" >> "$1/eventos.jsonl"
+  orq_vault_emit "$2" "$3" "$4" "$5" "$6" || true
+}
+orq_vault_emit() { # orq_vault_emit <de> <para> <tarefa> <tipo> <resumo> — Codex/agy aparecem no painel do vault; falha nunca quebra o orq
+  local ag="" prov="" ve v ac
+  for ac in "$1" "$2"; do case "$ac" in codex) ag=codex; prov=openai ;; agy) ag=agy; prov=google ;; esac; done
+  [ -n "$ag" ] || return 0
+  case "$4" in envio) ac="início" ;; resultado) ac="fim" ;; *) return 0 ;; esac
+  for v in ${ORQ_VAULTS:-/mnt/c/Users/user/Documents/Schmid-Conhecimento /mnt/c/Users/user/Documents/DevVault}; do
+    ve="$v/.tools/vault_events.py"
+    [ -f "$ve" ] || continue
+    python3 "$ve" emit --vault "$v" --agent "$ag" --provider "$prov" --action answer --task "$3"       --text "$ac: ${5:0:80}" >/dev/null 2>&1 || true
+    return 0
+  done
+  return 0
 }
 orq_painel() { # orq_painel <papel> — pane_id do painel com @role=<papel> na sessão
   tmux list-panes -s -t "$ORQ_SESSION" -F '#{pane_id} #{@role}' 2>/dev/null | awk -v r="$1" '$2==r{print $1; exit}'

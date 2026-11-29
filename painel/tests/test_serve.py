@@ -97,7 +97,7 @@ def test_sse_merges_orq(tmp_path):
         orq = tmp_path / "orq"
         orq.mkdir()
         with contextlib.closing(_sse(srv)) as r:
-            line = json.dumps({"ts": 1.0, "de": "agy", "para": "o", "tarefa": "t", "tipo": "m", "resumo": "oi joao@x.com"})
+            line = json.dumps({"ts": 1.0, "de": "agy", "para": "o", "tarefa": "t", "tipo": "m", "resumo": "oi joao@gmail.com"})
             (orq / "eventos.jsonl").write_text(line + "\n", encoding="utf-8")
             e = _next_data(r)
             assert (e["agent"], e["provider"], e["text"]) == ("agy", "google", "oi [EMAIL]")
@@ -150,3 +150,14 @@ def test_static_confined_to_web(tmp_path):
         (tmp_path / "orq" / "eventos.jsonl").write_text("x\n")
         assert _get(srv, "/../serve.py") == 404
         assert _get(srv, "/.orq/eventos.jsonl") == 404
+
+
+MASK_PROBE = "cpf 529 982 247 25 · 529.982.247-25 · apólice nº 1234567890 · joao@gmail.com"
+
+
+def test_sanitize_probe_all_fields_and_orq():
+    e = serve.sanitize(json.dumps({"action": "search", "query": MASK_PROBE, "text": MASK_PROBE, "path": "Cliente 529.982.247-25.md"}))
+    out = json.dumps(e, ensure_ascii=False)
+    assert "529" not in out and "1234567890" not in out and "@gmail" not in out
+    o = serve.orq_to_event({"ts": "t", "de": "codex", "resumo": MASK_PROBE, "tarefa": "t1"})
+    assert "1234567890" not in json.dumps(serve.sanitize(json.dumps(o)))

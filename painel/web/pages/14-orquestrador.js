@@ -1,5 +1,5 @@
 // Ref: IMG_0003 "Trading Desk · 12 agents orchestrator" · vídeo 1:49–1:55 → 12 agentes coordenados pela IA + hemisfério de score.
-import { page, W, sim, onTick, onSlow, TYPES, ORD7, notes, R, G, rgba, svg, invader, nn, ts, ACT } from '../kit.js';
+import { esc, page, W, sim, onTick, onSlow, TYPES, ORD7, notes, R, G, rgba, svg, invader, nn, ts, ACT } from '../kit.js';
 const O = '#ff7a45';
 const AG = [['TREND SCOUT', 'search', '#ff7a45', 'acha regra +1.2% 48h'], ['FUNDING WATCH', 'chart', '#5aa9ff', 'fontes novas · +0.8%'], ['LIQ MAPPER', 'map', '#f472b6', '1.208 notas lidas'], ['WHALE WATCH', 'eye', '#a78bfa', '4 seguradoras · auto'], ['VOLUME FLOW', 'flow', '#5aa9ff', 'perguntas/h · 2.6x'], ['RISK GATE', 'shield', '#ff5d5d', 'lgpd 0 · PASS'], ['NEWS FILTER', 'inbox', '#f472b6', '4 manuais · calmo'], ['COIN PICKER', 'tag', '#facc15', 'escolhe nota · 0.94'], ['SIZER', 'scale', '#a78bfa', 'peso · 20x'], ['EXECUTOR', 'send', '#3ee0a1', 'publica · post-only'], ['TP MANAGER', 'check', '#facc15', 'revisar-em +90d'], ['STOP GUARD', 'lock', '#ff7a45', 'restrito · trava']];
 const B = page({
@@ -39,9 +39,9 @@ W.anim(B.h, (g, w, h, t) => { const cx = w / 2, cy = h - 34, R0 = Math.min(w * .
   const b = pts.find(p => p.best); if (b) { g.strokeStyle = O; g.lineWidth = 2; g.beginPath(); g.moveTo(cx, cy); g.lineTo(b.x, b.y); g.stroke(); g.lineWidth = 1; }
   g.fillStyle = O; g.beginPath(); g.arc(cx, cy, 5, 0, 6.283); g.fill(); }, { fast: false });
 sim.on(ev => {
-  const map = { read: 7, create: 6, publish: 9, ask: 0, answer: 10 }; const i = map[ev.kind] ?? 0; fire(i, ev.note ? ev.note.n : ev.kind === 'ask' ? 'buscando…' : 'respondeu'); if (ev.kind === 'publish') fire(5, '0 bloqueios · PASS'); if (ev.kind === 'read' && R() < .4) fire(Math.floor(R() * 12), 'conferindo');
-  cl.innerHTML = `CLAUDE · <span style="color:var(--mu)">${ev.kind === 'ask' ? 'buscando regra' : ev.note ? 'leu ' + ev.note.n : 'respondendo'}</span>`;
-  if (ev.kind === 'ask') { pts.length = 0; pick.innerHTML = `<span class="badge" style="color:var(--mu)">VARRENDO</span><span style="color:var(--mu)">${ev.q.q.slice(0, 60)}…</span>`; }
+  const map = { read: 7, create: 6, publish: 9, ask: 0, answer: 10 }; const i = map[ev.kind] ?? 0; fire(i, ev.note ? esc(ev.note.n) : ev.kind === 'ask' ? 'buscando…' : 'respondeu'); if (ev.kind === 'publish') fire(5, '0 bloqueios · PASS'); if (ev.kind === 'read' && R() < .4) fire(Math.floor(R() * 12), 'conferindo');
+  cl.innerHTML = `CLAUDE · <span style="color:var(--mu)">${ev.kind === 'ask' ? 'buscando regra' : ev.note ? 'leu ' + esc(ev.note.n) : 'respondendo'}</span>`;
+  if (ev.kind === 'ask') { pts.length = 0; pick.innerHTML = `<span class="badge" style="color:var(--mu)">VARRENDO</span><span style="color:var(--mu)">${esc(ev.q.q.slice(0, 60))}…</span>`; }
   if (ev.rank !== undefined) { pts.forEach(p => p.best = false); pts.push({ n: ev.note, s: +ev.score, a: Math.PI + (.1 + R() * .8) * Math.PI }); pts.sort((a, b) => b.s - a.s)[0].best = true; }
   if (ev.kind === 'answer' && pts.length) { const b = pts[0]; pick.innerHTML = `<span class="badge f" style="color:${O}"><span>ESCOLHA</span></span><b>${nn(b.n)}</b><span>score ${b.s.toFixed(2)}</span><span style="margin-left:auto;color:var(--mu)">${pts.slice(1, 4).map(p => p.n.n + ' ' + p.s.toFixed(2)).join(' · ')}</span>`; }
 });
