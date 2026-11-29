@@ -45,6 +45,7 @@ Painel web (`painel/`) que mostra, ao vivo e em 3D, os agentes (Claude, Codex, a
 - Teclas do baralho: `←`/`→` navegam, `A` alterna o auto-avanço, `F` tela cheia.
 - LGPD: nenhum conteúdo de nota sai do vault. `/api/notes` lê só o `type` do frontmatter; o servidor descarta campos fora da lista e mascara CPF e e-mail em `query`/`text`.
 - Testes: `cd painel && uv run --with pytest pytest -q`.
+- Fumaça das 10 páginas (Windows, Node ≥ 22, Chrome; notebook na tomada, senão o fps fica limitado a 30): com o painel no ar, `node painel/tests/smoke.mjs [--live] [--base http://127.0.0.1:8788] [--secs 5] [--only id,id] [--out dir]` abre um Chrome novo por página e imprime `id fps=… p95=… erros=…`; sai com 1 se alguma página tiver menos de 50 fps ou qualquer erro de console.
 
 ## Fluxo de mudanças
 
