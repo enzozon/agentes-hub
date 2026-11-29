@@ -43,5 +43,5 @@ sim.on(ev => {
   cl.innerHTML = `CLAUDE · <span style="color:var(--mu)">${ev.kind === 'ask' ? 'buscando regra' : ev.note ? 'leu ' + esc(ev.note.n) : 'respondendo'}</span>`;
   if (ev.kind === 'ask') { pts.length = 0; pick.innerHTML = `<span class="badge" style="color:var(--mu)">VARRENDO</span><span style="color:var(--mu)">${esc(ev.q.q.slice(0, 60))}…</span>`; }
   if (ev.rank !== undefined) { pts.forEach(p => p.best = false); pts.push({ n: ev.note, s: +ev.score, a: Math.PI + (.1 + R() * .8) * Math.PI }); pts.sort((a, b) => b.s - a.s)[0].best = true; }
-  if (ev.kind === 'answer' && pts.length) { const b = pts[0]; pick.innerHTML = `<span class="badge f" style="color:${O}"><span>ESCOLHA</span></span><b>${nn(b.n)}</b><span>score ${b.s.toFixed(2)}</span><span style="margin-left:auto;color:var(--mu)">${pts.slice(1, 4).map(p => p.n.n + ' ' + p.s.toFixed(2)).join(' · ')}</span>`; }
+  if (ev.kind === 'answer' && pts.length) { const b = pts[0]; pick.innerHTML = `<span class="badge f" style="color:${O}"><span>ESCOLHA</span></span><b>${nn(b.n)}</b><span>score ${b.s.toFixed(2)}</span><span style="margin-left:auto;color:var(--mu)">${pts.slice(1, 4).map(p => esc(p.n.n) + ' ' + p.s.toFixed(2)).join(' · ')}</span>`; }
 });

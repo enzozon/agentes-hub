@@ -30,7 +30,7 @@ if (LIVE) {
     if (e.action === 'search') { lastQ = { q: e.query || '(busca)', a: '', h: [] }; return emit({ kind: 'ask', q: lastQ, ag, n: sim.n }); }
     if (e.action === 'answer') return emit({ kind: 'answer', q: { ...(lastQ || { q: '', h: [] }), a: e.text || 'respondido' }, ag });
     const kind = e.action === 'publish' ? 'publish' : (e.action === 'write' || e.action === 'create') ? 'create' : 'read';
-    emit({ kind, ag, note: noteOf(e.path), score: e.score ?? '' }); };
+    emit({ kind, ag, note: noteOf(e.path), score: Number.isFinite(e.score) ? e.score.toFixed(2) : '' }); };
 } else {
   let busy = false, qn = 0, k = 0;
   function askFlow() { busy = true; const q = QS[qn++ % QS.length], ag = AGENTS[0]; emit({ kind: 'ask', q, ag, n: qn }); q.h.forEach((h, i) => setTimeout(() => emit({ kind: 'read', ag, note: byName(h), score: (.95 - i * .08 - R() * .03).toFixed(2), rank: i, q }), 600 * (i + 1))); setTimeout(() => { emit({ kind: 'answer', q, ag, n: qn }); busy = false; }, 600 * (q.h.length + 1)); }

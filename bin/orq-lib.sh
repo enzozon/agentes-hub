@@ -26,7 +26,7 @@ orq_vault_emit() { # orq_vault_emit <de> <para> <tarefa> <tipo> <resumo> — Cod
   for v in ${ORQ_VAULTS:-/mnt/c/Users/user/Documents/Schmid-Conhecimento /mnt/c/Users/user/Documents/DevVault}; do
     ve="$v/.tools/vault_events.py"
     [ -f "$ve" ] || continue
-    python3 "$ve" emit --vault "$v" --agent "$ag" --provider "$prov" --action answer --task "$3"       --text "$ac: ${5:0:80}" >/dev/null 2>&1 || true
+    python3 "$ve" emit --vault "$v" --agent "$ag" --provider "$prov" --action answer --task "$3"       --text "$ac: $5" >/dev/null 2>&1 || true
     return 0
   done
   return 0
