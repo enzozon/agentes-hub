@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Painel de Agentes Schmid</title>
+<link rel="stylesheet" href="kit.css">
+<style>
+html,body{height:100%;overflow:hidden;background:#000}
+#fr{position:fixed;inset:0;width:100%;height:100%;border:0;background:#000}
+.cap{position:fixed;left:18px;bottom:16px;z-index:10;background:rgba(0,0,0,.82);border:1px solid #333;padding:8px 14px;max-width:560px;transition:opacity .6s}
+.cap .tp{font:800 10px var(--m);letter-spacing:1.4px}.cap b{display:block;font:800 18px Inter;margin:2px 0}.cap span{color:#aaa;font-size:11px;line-height:1.45}
+.nav{position:fixed;right:16px;bottom:16px;z-index:10;display:flex;gap:6px;align-items:center;transition:opacity .6s}
+.nav button{background:rgba(0,0,0,.8);border:1px solid #444;color:#fff;font:700 11px var(--m);padding:6px 10px;cursor:pointer}
+.nav button.on{background:#a78bfa;color:#000;border-color:#a78bfa}
+.dots{display:flex;gap:4px;margin-right:6px}.dots i{width:7px;height:7px;background:#444;display:block;cursor:pointer}.dots i.on{background:#fff}
+body.idle .cap,body.idle .nav{opacity:0}
+</style>
+</head>
+<body>
+<iframe id="fr" title="protótipo"></iframe>
+<div class="cap" id="cap"></div>
+<div class="nav"><div class="dots" id="dots"></div><button id="pv" title="anterior (←)">←</button><button id="ap" title="autoplay (A)">▶ auto</button><button id="nx" title="próximo (→)">→</button><button id="fs" title="tela cheia (F)">⛶</button></div>
+<script>
+const S = [
+  ['02-cerebro', 'DEMONSTRAÇÃO', '#ffffff', 'Segundo Cérebro', 'O vendedor pergunta; a IA abre as notas certas da base e responde com as fontes.'],
+  ['14-orquestrador', 'DEMONSTRAÇÃO', '#ffffff', 'Orquestrador de agentes', 'Vários agentes, uma coordenação: cada ajudante acende quando trabalha.'],
+  ['23-poderes', 'COMERCIAL', '#f5b84a', 'Os 10 poderes da IA', 'O que a IA da Schmid já sabe fazer pelo vendedor.'],
+  ['21-contrato', 'COMERCIAL', '#f5b84a', 'O manual vira resposta', 'O PDF da seguradora se abre em cláusulas que viram notas consultáveis.'],
+  ['01-maelstrom', 'DEV · DESK', '#5aa9ff', 'Maelstrom Desk', 'Cada leitura dos agentes, ao vivo, por tipo de nota.'],
+  ['20-auditoria', 'DEV · DESK', '#5aa9ff', 'Auditoria de validade', 'Toda nota passa pela checagem: ok, revisar ou vencida.'],
+  ['22-corrente', 'TREINAMENTO', '#3ee0a1', 'A corrente', 'Da fonte ao celular do vendedor, com o juiz LGPD no meio.'],
+  ['19-mostrador', 'TREINAMENTO', '#3ee0a1', 'Resposta 101', 'As 10 partes de uma boa resposta, montadas uma a uma.'],
+  ['03-hawkes', 'DIRETORIA · TELÃO', '#f472b6', 'Intensidade de leitura', 'O olho da IA: cada consulta acende um setor do anel.'],
+  ['25-leque', 'DIRETORIA · TELÃO', '#f472b6', 'Para onde a base cresce', 'Histórico e 360 caminhos possíveis para os próximos 90 dias.'],
+];
+const qs = new URLSearchParams(location.search), extra = ['src', 'debug'].filter(k => qs.has(k)).map(k => `&${k}=${qs.get(k) || ''}`).join('');
+let i = Math.max(0, S.findIndex(s => s[0] === location.hash.slice(1))), auto = qs.has('auto'), timer = null, idle = null;
+const fr = document.getElementById('fr'), cap = document.getElementById('cap'), dots = document.getElementById('dots');
+dots.innerHTML = S.map((_, k) => `<i data-k="${k}" title="${S[k][3]}"></i>`).join(''); dots.onclick = e => { if (e.target.dataset.k) go(+e.target.dataset.k); };
+function go(k) { i = (k + S.length) % S.length; const [id, tp, c, n, d] = S[i]; fr.src = `page.html?id=${id}&pres=1${extra}`; location.hash = id; cap.innerHTML = `<div class="tp" style="color:${c}">${String(i + 1).padStart(2, '0')}/10 · ${tp}</div><b>${n}</b><span>${d}</span>`; [...dots.children].forEach((x, k2) => x.classList.toggle('on', k2 === i)); wake(); setTimer(); fr.focus(); }
+function setTimer() { clearTimeout(timer); if (auto) timer = setTimeout(() => go(i + 1), 25000); document.getElementById('ap').classList.toggle('on', auto); }
+function key(k) { if (k === 'ArrowRight' || k === ' ') go(i + 1); if (k === 'ArrowLeft') go(i - 1); if (k === 'a' || k === 'A') { auto = !auto; setTimer(); } if (k === 'f' || k === 'F') document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(); }
+function wake() { document.body.classList.remove('idle'); clearTimeout(idle); idle = setTimeout(() => document.body.classList.add('idle'), 3500); }
+addEventListener('keydown', e => key(e.key)); addEventListener('message', e => { if (e.data && e.data.deckKey) key(e.data.deckKey); }); addEventListener('mousemove', wake);
+document.getElementById('pv').onclick = () => go(i - 1); document.getElementById('nx').onclick = () => go(i + 1); document.getElementById('ap').onclick = () => key('a'); document.getElementById('fs').onclick = () => key('f');
+go(i);
+</script>
+</body>
+</html>

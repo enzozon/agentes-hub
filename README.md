@@ -36,6 +36,16 @@ A statusline é ligada no `settings.json` do Claude (no claude-config):
 
 O [claude-config](https://github.com/enzozon/claude-config) espelha todos os repositórios (inclusive este) em `C:\Users\<usuário>\Dev` a cada 20 s (`bootstrap/75-espelho-windows.sh`). O espelho próprio por git hooks (`scripts/espelho-windows.sh`, para `C:\Users\<usuário>\ferramentas`) ficou opcional: `AGENTES_HUB_ESPELHO=1 ./install.sh`. Em qualquer caso a cópia é só leitura: edite no WSL.
 
+## Painel
+
+Painel web (`painel/`) que mostra, ao vivo e em 3D, os agentes (Claude, Codex, agy) lendo e escrevendo notas dos vaults Obsidian. É a base visual do futuro terminal multi-provedor.
+
+- `bin/painel [--vault V] [--orq D] [--port P]` sobe o servidor em `127.0.0.1:8788` e imprime a URL (não abre o navegador). Padrões: vault `Schmid-Conhecimento` no Windows; `--orq` = `.orq` do repositório atual, se existir.
+- Baralho em `/`; páginas em `/page.html?id=<id>`. Por padrão usa dados simulados; `?src=live` usa `/api/notes` + `/api/events` (junta `<vault>/.tools/events.jsonl` e `.orq/eventos.jsonl`).
+- Teclas do baralho: `←`/`→` navegam, `A` alterna o auto-avanço, `F` tela cheia.
+- LGPD: nenhum conteúdo de nota sai do vault. `/api/notes` lê só o `type` do frontmatter; o servidor descarta campos fora da lista e mascara CPF e e-mail em `query`/`text`.
+- Testes: `cd painel && uv run --with pytest pytest -q`.
+
 ## Fluxo de mudanças
 
 Branch `feat/<issue>-<slug>` → PR → check `ci` (shellcheck, ruff, tmux, gitleaks) + revisão do Codex → merge automático (`gh pr merge --auto --squash`). Push direto na `main` é bloqueado.

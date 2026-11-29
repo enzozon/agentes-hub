@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# painel [--vault V] [--orq D] [--port P] — painel web dos agentes (painel/serve.py). Só 127.0.0.1; abra a URL no navegador.
+set -euo pipefail
+AQUI="$(dirname "$(readlink -f "$0")")"
+WINUSER="$(cd /mnt/c 2>/dev/null && cmd.exe /c 'echo %USERNAME%' 2>/dev/null | tr -d '\r' || true)"
+VAULT="/mnt/c/Users/${WINUSER:-$USER}/Documents/Schmid-Conhecimento"
+ORQ=""; [ -d "$PWD/.orq" ] && ORQ="$PWD/.orq"
+PORT=8788
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --vault) VAULT="$2"; shift 2 ;;
+    --orq) ORQ="$2"; shift 2 ;;
+    --port) PORT="$2"; shift 2 ;;
+    *) echo "uso: painel [--vault V] [--orq D] [--port P]" >&2; exit 2 ;;
+  esac
+done
+ARGS=(--vault "$VAULT" --port "$PORT"); [ -n "$ORQ" ] && ARGS+=(--orq "$ORQ")
+exec python3 "$AQUI/../painel/serve.py" "${ARGS[@]}"
