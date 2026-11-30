@@ -47,6 +47,11 @@ Você digita **só na janela do Orquestrador** (esquerda). A janela `crm-dev` (d
 | Codex | compacta a 200 mil (`model_auto_compact_token_limit`); `/new` antes de cada tarefa |
 | agy | sem opção de compactação; `/clear` antes de cada tarefa |
 
+## Limite de cota e fallback
+- Enquanto espera uma tarefa, o `orq-wait` olha o painel do agente a cada ~30 s (`orq_checa_limite`). Mensagem de cota esgotada (Codex, Claude, agy/Gemini) → grava `.orq/limites.json` com a hora de volta (sem hora na mensagem: +60 min), evento `limite` e linha no daily log do DevVault (seção *Limites dos provedores (orq)*).
+- A tarefa passa sozinha ao próximo agente livre (ordem codex → agy → claude, nunca para quem implementou, se houver `.orq/tarefas/<id>.autor`): evento `fallback`. Sem ninguém livre: aviso do Windows e espera até a primeira cota voltar.
+- `orq-task` recusa (código 3) agente sem cota. Consultas: `bin/orq_limite.py livre [--excluir a,b]` · `bin/orq_limite.py status <agente>`.
+
 ## Avisos
 Quando precisar de você (spec/merge de tarefa crítica, permissão fora do worktree, teste falhando 3 vezes, cota acabando), o Orquestrador manda um **aviso do Windows** (`notificar`) e registra na linha do tempo.
 
