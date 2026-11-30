@@ -425,8 +425,21 @@ def paradas(itens: list[dict], issues: list[dict], prs: list[dict], refs: dict[s
     return sorted(out, key=lambda x: -x["dias"])
 
 
+def gh_issues(raiz: str) -> list[dict]:
+    r = subprocess.run(["gh", "issue", "list", "--state", "open", "--json", "number,title,updatedAt", "--limit", "100"],
+                       capture_output=True, text=True, timeout=15, cwd=raiz)
+    if r.returncode != 0:
+        raise RuntimeError(r.stderr.strip()[:80] or "gh falhou")
+    return json.loads(r.stdout or "[]")
+
+
 def coleta_repo(raiz: Path, agora: float) -> dict:
     r: dict = {"repo": raiz.name, "prs_quebrados": [], "paradas": [], "fila": [], "erro": None}
+    try:  # fila é local (.orq/): não depende do gh
+        r["fila"] = [{"id": t["id"], "agente": t["agente"], "status": t["status"], "titulo": mask(t["titulo"])}
+                     for t in dados_orq(raiz)["tarefas"] if t["status"] in ("fila", "andamento")]
+    except Exception as e:
+        r["erro"] = mask(str(e))[:200]
     try:
         prs = gh_prs(str(raiz), 30)
         for p in prs:
@@ -436,9 +449,8 @@ def coleta_repo(raiz: Path, agora: float) -> dict:
                           if (c.get("conclusion") or c.get("state")) in _RUIM]
                 r["prs_quebrados"].append({"numero": p["number"], "titulo": p["title"], "checks": ch,
                                            "desde": max(falhas) or _ts(p.get("updatedAt")) or agora})
-        issues = json.loads(sh("gh", "issue", "list", "--state", "open", "--json", "number,title,updatedAt",
-                               "--limit", "100", cwd=str(raiz), timeout=15) or "[]")
-        refs = {}
+        issues = gh_issues(str(raiz))
+        refs = {}  # falha do git = sem refs, tolerada
         for ln in sh("git", "for-each-ref", "refs/remotes/origin/feat/",
                      "--format=%(refname:short) %(committerdate:unix)", cwd=str(raiz)).splitlines():
             nome, _, t = ln.rpartition(" ")
@@ -446,11 +458,17 @@ def coleta_repo(raiz: Path, agora: float) -> dict:
                 refs[nome] = float(t)
         itens = (gh_project(str(raiz)).get("itens") or [])
         r["paradas"] = paradas(itens, issues, prs, refs, agora)
-        r["fila"] = [{"id": t["id"], "agente": t["agente"], "status": t["status"], "titulo": mask(t["titulo"])}
-                     for t in dados_orq(raiz)["tarefas"] if t["status"] in ("fila", "andamento")]
     except Exception as e:
         r["erro"] = mask(str(e))[:200]
     return r
+
+
+def herda_quebrados(antes: dict | None, agora: dict) -> None:
+    """Repo que falhou na coleta mantém os PRs quebrados da rodada anterior (evita "novos" falsos)."""
+    ant = {r["repo"]: r for r in (antes or {}).get("repos", [])}
+    for r in agora["repos"]:
+        if r.get("erro") and r["repo"] in ant:
+            r["prs_quebrados"] = ant[r["repo"]].get("prs_quebrados", [])
 
 
 def novos_quebrados(antes: dict | None, agora: dict) -> list[str]:

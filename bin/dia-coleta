@@ -20,9 +20,9 @@ import cockpit_lib as c  # noqa: E402
 def repos() -> list[Path]:
     out: list[Path] = []
     try:
-        ult = Path((c.HOME / ".config/agentes-hub/ultimo-dev").read_text().strip())
-        if ult.is_dir():
-            out.append(ult)
+        txt = (c.HOME / ".config/agentes-hub/ultimo-dev").read_text().strip()
+        if txt and Path(txt).is_dir():
+            out.append(Path(txt))
     except OSError:
         pass
     git = c.sh("git", "rev-parse", "--path-format=absolute", "--git-common-dir", cwd=str(AQUI)).strip()
@@ -44,6 +44,7 @@ def main() -> None:
     except (OSError, ValueError):
         antes = None
     dados = {"ts": agora, "repos": [c.coleta_repo(r, agora) for r in repos()]}
+    c.herda_quebrados(antes, dados)
     novos = c.novos_quebrados(antes, dados)
     for chave in novos:
         repo, _, num = chave.rpartition("#")
@@ -57,9 +58,12 @@ def main() -> None:
     os.replace(tmp, c.DIA_JSON)
     c.poda_erros()
     resumo = AQUI / "dia-resumo"
-    if novos and resumo.exists():
-        subprocess.Popen([str(resumo), "--motivo", "ci"], start_new_session=True,
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if novos and os.access(resumo, os.X_OK):
+        try:
+            subprocess.Popen([str(resumo), "--motivo", "ci"], start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
 
 
 main()
