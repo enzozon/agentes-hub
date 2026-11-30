@@ -4,11 +4,46 @@ set -euo pipefail
 . "$(dirname "$(readlink -f "$0")")/orq-lib.sh"
 ID="${1:?uso: orq-wait <id> [timeout]}"; orq_valida_id "$ID"; TO="${2:-2700}"
 D="$(orq_dir)"; R="$D/tarefas/$ID.resultado.md"; AG="$(cat "$D/tarefas/$ID.agente" 2>/dev/null || echo '?')"
-fim=$(( $(date +%s) + TO ))
+BIN="$(dirname "$(readlink -f "$0")")"
+AUTOR="$(cat "$D/tarefas/$ID.autor" 2>/dev/null || true)" # quem implementou (tarefa de revisão): nunca revisa a si mesmo
+fallback() { # fallback <agentes a excluir> — passa a tarefa ao próximo agente livre; 1 = nenhum
+  local exc="$1,$AUTOR" novo flag
+  while novo="$(orq_limite livre --orq "$D" --excluir "$exc")"; do
+    flag=""
+    if [ "$novo" = "$AG" ]; then
+      flag=--manter-contexto # voltou a cota do mesmo agente: reenvia sem /clear
+    fi
+    if "$BIN/orq-task" "$novo" "$ID" ${flag:+"$flag"}; then
+      orq_evento "$D" orquestrador "$novo" "$ID" fallback "$ID: $AG → $novo"
+      orq_limite log fallback "$ID: $AG → $novo" || true
+      AG="$novo"; fim=$(( $(date +%s) + TO )) # prazo recomeça com o novo agente
+      return 0
+    fi
+    exc="$exc,$novo"
+  done
+  return 1
+}
+fim=$(( $(date +%s) + TO )); n=0; ate=0 # ate>0: sem provedor livre, esperando a menor volta
 while [ ! -s "$R" ]; do
-  if [ "$(date +%s)" -ge "$fim" ]; then
+  agora=$(date +%s)
+  if [ "$agora" -ge "$fim" ]; then
     orq_evento "$D" "$AG" orquestrador "$ID" timeout "sem resultado em ${TO}s"; echo "orq-wait: timeout ($ID, $AG)" >&2
-    "$(dirname "$(readlink -f "$0")")/erro-registra" orq-wait erro "timeout $ID ($AG) em ${TO}s"; exit 124
+    "$BIN/erro-registra" orq-wait erro "timeout $ID ($AG) em ${TO}s"; exit 124
+  fi
+  n=$(( n + 1 ))
+  if [ "$ate" -gt 0 ] && [ "$agora" -ge "$ate" ]; then
+    ate=0
+    if ! fallback ""; then
+      ate="$(orq_limite volta-min --orq "$D" --excluir "$AUTOR" || echo $(( agora + 3600 )))"
+      fim=$(( ate + TO ))
+    fi
+  elif [ "$ate" -eq 0 ] && [ $(( n % 6 )) -eq 0 ] && [ "$AG" != '?' ] && orq_checa_limite "$D" "$AG" "$ID"; then
+    if ! fallback "$AG"; then
+      ate="$(orq_limite volta-min --orq "$D" --excluir "$AUTOR" || echo $(( agora + 3600 )))"
+      fim=$(( ate + TO )) # esperar a cota não conta como timeout
+      orq_evento "$D" orquestrador orquestrador "$ID" fallback "$ID: sem provedor livre ($AG bloqueado); espera até $(date -d "@$ate" +%H:%M)"
+      "$BIN/notificar" "Orquestrador" "$ID: sem provedor livre até $(date -d "@$ate" +%H:%M)" || true
+    fi
   fi
   sleep 5
 done

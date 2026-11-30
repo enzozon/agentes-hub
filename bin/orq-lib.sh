@@ -35,3 +35,18 @@ orq_painel() { # orq_painel <papel> — pane_id do painel com @role=<papel> na s
   tmux list-panes -s -t "$ORQ_SESSION" -F '#{pane_id} #{@role}' 2>/dev/null | awk -v r="$1" '$2==r{print $1; exit}'
 }
 orq_valida_id() { [[ "$1" =~ ^[A-Za-z0-9_-]{1,40}$ ]] || { echo "id inválido '$1'" >&2; exit 2; }; }
+orq_limite() { python3 -I "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/orq_limite.py" "$@"; }
+orq_checa_limite() { # orq_checa_limite <dir .orq> <agente> [tarefa] — 0 = bloqueado (registra uma vez: limites.json, evento, daily log)
+  local p tela out tipo hora trecho
+  p="$(orq_painel "$2")"; [ -n "$p" ] || return 1
+  tela="$(tmux capture-pane -p -t "$p" 2>/dev/null | { grep -v '^[[:space:]]*$' || true; } | tail -15)"
+  # agente trabalhando: o texto na tela é da tarefa (pode citar "429"/"limit"), não aviso de cota
+  grep -qE 'esc to (interrupt|cancel)|Working \(' <<<"$tela" && return 1
+  out="$(orq_limite detecta "$2" --orq "$1" <<<"$tela")" || return 1
+  IFS=$'\t' read -r tipo hora trecho <<<"$out"
+  if [ "$tipo" = novo ]; then
+    orq_evento "$1" "$2" orquestrador "${3:-}" limite "$2 bloqueado até $hora: $trecho"
+    orq_limite log limite "$2 bloqueado até $hora" || true # sem o trecho: nada da tarefa no log
+  fi
+  return 0
+}

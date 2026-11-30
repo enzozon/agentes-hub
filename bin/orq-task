@@ -9,6 +9,9 @@ AG="${1:?uso: orq-task <claude|codex|agy> <id> [--manter-contexto]}"; ID="${2:?i
 case "$AG" in claude|codex|agy) ;; *) echo "agente inválido: $AG" >&2; exit 2 ;; esac
 D="$(orq_dir)"; T="$D/tarefas/$ID.md"; R="$D/tarefas/$ID.resultado.md"
 [ -f "$T" ] || { echo "orq-task: $T não existe" >&2; exit 1; }
+if VOLTA="$(orq_limite status "$AG" --orq "$D")"; then
+  echo "orq-task: $AG está sem cota até $VOLTA (.orq/limites.json). Use outro agente (bin/orq_limite.py livre)" >&2; exit 3
+fi
 P="$(orq_painel "$AG")"; [ -n "$P" ] || { echo "orq-task: painel '$AG' não encontrado na sessão $ORQ_SESSION (rode dev)" >&2; exit 1; }
 # o painel precisa estar rodando o agente (não um shell) e o agente não pode ter outra tarefa aberta
 CMD="$(tmux display-message -p -t "$P" '#{pane_current_command}')"
@@ -22,6 +25,7 @@ if [ "${3:-}" != --manter-contexto ]; then
     fi
   done
 fi
+orq_limite limpa "$AG" --orq "$D" || true
 rm -f "$R"; echo "$AG" > "$D/tarefas/$ID.agente"; date +%s > "$D/tarefas/$ID.inicio"
 pronto_re() { case "$AG" in codex) echo 'Ask Codex|^› ' ;; claude) echo '^❯ |Try "' ;; agy) echo '^> |for shortcuts' ;; esac; }
 espera_pronto() { # até 20 s pelo prompt vazio do agente
