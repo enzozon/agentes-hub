@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Protótipo Schmid</title>
+<link rel="stylesheet" href="kit.css">
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"}}</script>
+</head>
+<body>
+<script type="module">
+const id = new URLSearchParams(location.search).get('id') || '01-maelstrom';
+import(`./pages/${id}.js`).catch(e => { document.body.innerHTML = `<pre style="color:#f66;padding:20px">${e.stack || e}</pre>`; console.error(e); });
+</script>
+</body>
+</html>
