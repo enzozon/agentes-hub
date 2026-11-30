@@ -13,7 +13,7 @@ fallback() { # fallback <agentes a excluir> — passa a tarefa ao próximo agent
   "$BIN/orq-task" "$novo" "$ID" ${flag:+"$flag"} || return 1
   orq_evento "$D" orquestrador "$novo" "$ID" fallback "$ID: $AG → $novo"
   orq_limite log fallback "$ID: $AG → $novo" || true
-  AG="$novo"
+  AG="$novo"; fim=$(( $(date +%s) + TO )) # prazo recomeça com o novo agente
 }
 fim=$(( $(date +%s) + TO )); n=0; ate=0 # ate>0: sem provedor livre, esperando a menor volta
 while [ ! -s "$R" ]; do
@@ -28,6 +28,7 @@ while [ ! -s "$R" ]; do
   elif [ "$ate" -eq 0 ] && [ $(( n % 6 )) -eq 0 ] && [ "$AG" != '?' ] && orq_checa_limite "$D" "$AG" "$ID"; then
     if ! fallback "$AG"; then
       ate="$(orq_limite volta-min --orq "$D" || echo $(( agora + 3600 )))"
+      fim=$(( ate + TO )) # esperar a cota não conta como timeout
       orq_evento "$D" orquestrador orquestrador "$ID" fallback "$ID: sem provedor livre ($AG bloqueado); espera até $(date -d "@$ate" +%H:%M)"
       "$BIN/notificar" "Orquestrador" "$ID: sem provedor livre até $(date -d "@$ate" +%H:%M)" || true
     fi
