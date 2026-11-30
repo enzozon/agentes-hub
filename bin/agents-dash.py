@@ -16,6 +16,7 @@ Uso: agents-dash [sessão] [--dia]   (padrão: sessão tmux atual, senão crm-de
 from __future__ import annotations
 
 import json
+from datetime import datetime
 import os
 import re
 import subprocess
@@ -39,7 +40,7 @@ ESPERA_RE = re.compile(r"Do you want to|Would you like to|Allow (this|command)|A
 
 from cockpit_lib import (  # noqa: E402
     COR, DIA_JSON, HOME, RESUMO_JSON, Cache, ate, barra, cotas_claude, dados_claude, dados_codex, dados_orq, dados_sistema,
-    gh_project, gh_prs, idade, paineis, sessao_alvo, sh, snapshots, tail_json, tarefa_atual, tela,
+    gh_project, gh_prs_painel, idade, paineis, sessao_alvo, sh, snapshots, tail_json, tarefa_atual, tela,
 )
 
 # ---------------------------------------------------------------- render
@@ -132,24 +133,29 @@ def bloco_agentes(pn: dict, por_nome: dict, orq: dict, cx: dict, raiz: Path) -> 
     return Group(*cards)
 
 
+def quando(ts: float | None) -> str:
+    return time.strftime("%d/%m %H:%M", time.localtime(ts)) if ts else ""
+
+
 def bloco_fila(orq: dict) -> Table:
     fila = Table(expand=True, box=None, header_style="bold grey70", pad_edge=False)
-    for col in ("id", "agente", "status", "tarefa", "tempo"):
-        fila.add_column(col, overflow="fold")
-    for t in orq["tarefas"]:
+    for col in ("quando", "id", "agente", "status", "tarefa", "tempo"):
+        fila.add_column(col, overflow="fold", no_wrap=col == "quando")
+    # mais recente em cima: início do envio ou, sem ele, quando o pedido foi escrito
+    for t in sorted(orq["tarefas"], key=lambda t: t.get("inicio") or t.get("criada") or 0, reverse=True):
         cor_st = {"pronta": "green3", "andamento": "yellow3", "fila": "grey58", "cancelada": "red3"}.get(t["status"], "grey58")
         dur = idade(t["inicio"]) if t["status"] == "andamento" else (f"{int((t['fim'] - t['inicio']) // 60)}min" if t["fim"] and t["inicio"] else "")
-        fila.add_row(t["id"], Text(t["agente"], style=COR.get(t["agente"], "grey70")), Text(t["status"], style=cor_st), t["titulo"], dur)
+        fila.add_row(Text(quando(t.get("inicio") or t.get("criada")), style="grey50"), t["id"], Text(t["agente"], style=COR.get(t["agente"], "grey70")), Text(t["status"], style=cor_st), t["titulo"], dur)
     if not orq["tarefas"]:
-        fila.add_row("—", "", "", Text("nenhuma tarefa no .orq/", style="grey50"), "")
+        fila.add_row("", "—", "", "", Text("nenhuma tarefa no .orq/", style="grey50"), "")
     return fila
 
 
 def bloco_mensagens(orq: dict) -> Table:
     tl = Table.grid(padding=(0, 1))
-    for e in orq["eventos"][-200:][::-1]:
+    for e in sorted(orq["eventos"], key=lambda e: e.get("ts", 0), reverse=True)[:300]:
         de, para = e.get("de", "?"), e.get("para", "?")
-        tl.add_row(Text(time.strftime("%H:%M", time.localtime(e.get("ts", 0))), style="grey50"),
+        tl.add_row(Text(quando(e.get("ts")), style="grey50"),
                    Text.assemble((de, COR.get(de, "grey70")), (" → ", "grey50"), (para, COR.get(para, "grey70"))),
                    Text(f"[{e.get('tarefa', '-')}] {e.get('tipo', '')}", style="bold" if e.get("tipo") in ("resultado", "aviso", "timeout") else "grey70"),
                    Text(e.get("resumo", ""), style="grey74"))
@@ -158,24 +164,50 @@ def bloco_mensagens(orq: dict) -> Table:
     return tl
 
 
-def bloco_prs(prs: list | None, erro: str | None) -> Table:
+def ci_pr(pr: dict) -> Text:
+    conc = [c.get("conclusion") or c.get("status") or c.get("state") for c in pr.get("statusCheckRollup") or []]
+    if any(x in ("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT") for x in conc):
+        return Text("✗ ci", style="red3")
+    if conc and all(x in ("SUCCESS", "SKIPPED", "NEUTRAL") for x in conc):
+        return Text("✓ ci", style="green3")
+    return Text("… ci" if conc else "– ci", style="yellow3" if conc else "grey50")
+
+
+def _iso(ts: str | None) -> float | None:
+    try:
+        return datetime.fromisoformat((ts or "").replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def bloco_prs(prs: dict | None, erro: str | None) -> Table:
     pr_t = Table.grid(padding=(0, 1))
-    for pr in prs or []:
-        checks = pr.get("statusCheckRollup") or []
-        conc = [c.get("conclusion") or c.get("status") for c in checks]
-        if any(x in ("FAILURE", "ERROR", "CANCELLED") for x in conc):
-            ci = Text("✗ ci", style="red3")
-        elif conc and all(x in ("SUCCESS", "SKIPPED", "NEUTRAL") for x in conc):
-            ci = Text("✓ ci", style="green3")
-        else:
-            ci = Text("… ci", style="yellow3")
-        pr_t.add_row(Text(f"#{pr['number']}", style="bold"), ci, Text(pr["title"], style="grey74"))
-    if erro:
-        pr_t.add_row(Text(f"⚠ gh: {erro}" + (" (lista abaixo desatualizada)" if prs else ""), style="yellow3"))
     if prs is None:
-        pr_t.add_row(Text("carregando…" if not erro else "sem dados ainda", style="grey50"))
-    elif not prs:
+        pr_t.add_row(Text(f"⚠ gh: {erro}" if erro else "carregando…", style="yellow3" if erro else "grey50"))
+        return pr_t
+    abertos, mesclados = prs.get("abertos") or [], prs.get("mesclados") or []
+    cis = [ci_pr(p).plain[0] for p in abertos]
+    hoje = time.strftime("%d/%m")
+    m_hoje = sum(1 for p in mesclados if quando(_iso(p.get("closedAt"))).startswith(hoje))
+    pr_t.add_row(Text.assemble((f"{len(abertos)} aberto(s)", "bold"), (f"  ✓{cis.count('✓')} ✗{cis.count('✗')} …{cis.count('…')}", "grey70"),
+                               (f"  ·  {m_hoje} mesclado(s) hoje", "grey70")))
+    if erro:
+        pr_t.add_row(Text(f"⚠ gh: {erro} (lista abaixo desatualizada)", style="yellow3"))
+    pr_t.add_row(Text(""))
+    pr_t.add_row(Text("Abertos", style="bold grey70"))
+    for p in abertos:
+        pr_t.add_row(Text.assemble((f"{p['repo']} ", "grey58"), (f"#{p['number']}", "bold"), "  ", ci_pr(p),
+                                   (" rascunho" if p.get("isDraft") else "", "grey50"), (f"  {p['title']}", "grey74"),
+                                   (f"  {quando(_iso(p.get('updatedAt')))}", "grey50")))
+    if not abertos:
         pr_t.add_row(Text("nenhum PR aberto", style="grey50"))
+    pr_t.add_row(Text(""))
+    pr_t.add_row(Text("Mesclados recentes", style="bold grey70"))
+    for p in mesclados:
+        pr_t.add_row(Text.assemble((f"{quando(_iso(p.get('closedAt')))}  ", "grey50"), (f"{p['repo']} ", "grey58"),
+                                   (f"#{p['number']}", "bold"), (f"  {p['title']}", "grey74")))
+    if not mesclados:
+        pr_t.add_row(Text("nenhum", style="grey50"))
     return pr_t
 
 
@@ -227,8 +259,9 @@ def bloco_cotas(snaps: list, cx: dict, agy: dict) -> Table:
         g = (agy.get("grupos") or {}).get(chave) or {}
         u5 = 100 - g["5h"]["restante"] if "5h" in g else None
         u7 = 100 - g["semana"]["restante"] if "semana" in g else None
-        cota.add_row(Text(rot, style="bold steel_blue1"), cel("5h", u5, None, (g.get("5h") or {}).get("renova")),
-                     cel("7d", u7, None, (g.get("semana") or {}).get("renova")),
+        g5, g7 = g.get("5h") or {}, g.get("semana") or {}
+        cota.add_row(Text(rot, style="bold steel_blue1"), cel("5h", u5, g5.get("reset"), None if g5.get("reset") else g5.get("renova")),
+                     cel("7d", u7, g7.get("reset"), None if g7.get("reset") else g7.get("renova")),
                      Text(f"dado de {idade(agy.get('ts'))}" if agy else "sem dado", style="grey50"))
     return cota
 
@@ -310,7 +343,7 @@ def coleta(sessao: str, caches: dict) -> dict:
     for s in snaps:
         por_nome.setdefault(s.get("session_name") or "", s)
     orq, cx, si = dados_orq(raiz), dados_codex(raiz), dados_sistema()
-    c_prs = caches.setdefault("prs", Cache(60, lambda: gh_prs(str(raiz), 50)))
+    c_prs = caches.setdefault("prs", Cache(60, lambda: gh_prs_painel(str(raiz))))
     prs = c_prs.get()
     proj = caches.setdefault("proj", Cache(120, lambda: gh_project(str(raiz)))).get()
     try:

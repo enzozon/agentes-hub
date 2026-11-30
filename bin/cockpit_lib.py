@@ -271,7 +271,7 @@ def dados_orq(raiz: Path) -> dict:
             tarefas.append(_tarefa(d, t))
         except (OSError, ValueError):
             continue  # arquivo sendo escrito ou movido agora: aparece na próxima atualização
-    eventos = tail_json(d / "eventos.jsonl", 200_000)[-40:]
+    eventos = tail_json(d / "eventos.jsonl", 400_000)[-300:]
     return {"tarefas": tarefas, "eventos": eventos}
 
 
@@ -285,7 +285,7 @@ def _tarefa(d: Path, t: Path) -> dict:
         st = "pronta" if res.exists() and res.stat().st_size else "cancelada" if (d / "tarefas" / f"{ide}.cancelada").exists() else "andamento" if ag.exists() else "fila"
         txt_ini = ini.read_text().strip() if ini.exists() else ""
         return {"id": ide, "agente": ag.read_text().strip() if ag.exists() else "-", "status": st, "titulo": titulo,
-                "inicio": float(txt_ini) if txt_ini else None,
+                "inicio": float(txt_ini) if txt_ini else None, "criada": t.stat().st_mtime,
                 "fim": res.stat().st_mtime if st == "pronta" else None}
 
 
@@ -306,6 +306,33 @@ def gh_prs(raiz: str, limite: int = 6):
         return json.loads(r.stdout or "[]")
     except Exception as e:
         raise RuntimeError(str(e)) from e
+
+
+def gh_prs_painel(raiz: str) -> dict:
+    """PRs abertos de todos os repos do dono (com checks) e os mesclados mais recentes."""
+    dono = sh("gh", "repo", "view", "--json", "owner", "-q", ".owner.login", cwd=raiz, timeout=10).strip()
+    if not dono:
+        raise RuntimeError("gh: sem repo/dono")
+
+    def gh_json(*args: str):
+        r = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=20, cwd=raiz)
+        if r.returncode != 0:
+            raise RuntimeError(r.stderr.strip()[:80] or "gh falhou")
+        return json.loads(r.stdout or "[]")
+
+    repos = sorted({p["repository"]["nameWithOwner"] for p in gh_json(
+        "search", "prs", "--owner", dono, "--state", "open", "--limit", "50", "--json", "repository")})
+    abertos = []
+    for repo in repos:
+        for p in gh_json("pr", "list", "-R", repo, "--state", "open", "--limit", "20",
+                         "--json", "number,title,statusCheckRollup,isDraft,updatedAt"):
+            abertos.append({**p, "repo": repo.split("/", 1)[1]})
+    mesclados = [{**p, "repo": p["repository"]["name"]} for p in gh_json(
+        "search", "prs", "--owner", dono, "--merged", "--sort", "updated", "--limit", "10",
+        "--json", "number,title,repository,closedAt")]
+    abertos.sort(key=lambda p: p.get("updatedAt") or "", reverse=True)
+    mesclados.sort(key=lambda p: p.get("closedAt") or "", reverse=True)
+    return {"abertos": abertos, "mesclados": mesclados}
 
 
 def gh_project(raiz: str):

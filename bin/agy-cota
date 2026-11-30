@@ -47,6 +47,10 @@ for ln in linhas:
     m = re.match(r"Refreshes in (.+)$", s)
     if m and campo and campo in grupos[g]:
         grupos[g][campo]["renova"] = m.group(1)
+        # instante absoluto: o texto "3d 6h 31m" congela; o painel recalcula a partir daqui
+        seg = sum(int(n) * {"d": 86400, "h": 3600, "m": 60, "s": 1}[u] for n, u in re.findall(r"(\d+)\s*([dhms])\b", m.group(1)))
+        if seg:
+            grupos[g][campo]["reset"] = time.time() + seg
 if grupos:
     json.dump({"ts": time.time(), "grupos": grupos}, open(sys.argv[1], "w"), ensure_ascii=False)
     print(json.dumps(grupos, ensure_ascii=False))

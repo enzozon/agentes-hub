@@ -121,3 +121,39 @@ async def test_dia_sem_cab_vazio(monkeypatch, tmp_path):
     app = Cockpit("x", "dia")
     async with app.run_test(size=(80, 24)):
         assert not app.query("#cab")
+
+
+def test_fila_mais_recente_em_cima_com_data():
+    t0 = time.mktime((2026, 11, 30, 9, 5, 0, 0, 0, -1))
+    orq = {"tarefas": [{"id": "velha", "agente": "codex", "status": "pronta", "titulo": "a", "inicio": t0, "fim": t0 + 60},
+                       {"id": "nova", "agente": "agy", "status": "fila", "titulo": "b", "inicio": None, "criada": t0 + 7200, "fim": None}],
+           "eventos": []}
+    txt = render_texto(bloco_fila(orq), largura=100)
+    assert txt.index("nova") < txt.index("velha")
+    assert "30/11 11:05" in txt and "30/11 09:05" in txt
+
+
+def test_mensagens_ordenadas_por_data_com_dia():
+    t0 = time.mktime((2026, 11, 29, 23, 50, 0, 0, 0, -1))
+    ev = [{"ts": t0 + 3600, "de": "orq", "para": "codex", "tarefa": "x", "tipo": "envio", "resumo": "segunda"},
+          {"ts": t0, "de": "orq", "para": "codex", "tarefa": "x", "tipo": "envio", "resumo": "primeira"}]
+    txt = render_texto(agents_dash.bloco_mensagens({"tarefas": [], "eventos": ev[::-1]}), largura=100)
+    assert txt.index("segunda") < txt.index("primeira")
+    assert "30/11 00:50" in txt and "29/11 23:50" in txt
+
+
+def test_prs_resumo_abertos_e_mesclados():
+    ok = [{"conclusion": "SUCCESS"}]
+    prs = {"abertos": [{"repo": "crm-schmid", "number": 35, "title": "carteira", "statusCheckRollup": [{"conclusion": "FAILURE"}]},
+                       {"repo": "agentes-hub", "number": 22, "title": "painel", "statusCheckRollup": ok}],
+           "mesclados": [{"repo": "agentes-hub", "number": 21, "title": "estado", "closedAt": "2020-01-02T10:00:00Z"}]}
+    txt = render_texto(agents_dash.bloco_prs(prs, None), largura=100)
+    assert "2 aberto(s)" in txt and "✓1 ✗1" in txt
+    assert "crm-schmid #35" in txt and "agentes-hub #22" in txt and "#21" in txt
+    assert "carregando" in render_texto(agents_dash.bloco_prs(None, None), largura=60)
+
+
+def test_cota_agy_usa_instante_absoluto(monkeypatch, tmp_path):
+    agy = {"ts": time.time() - 3600, "grupos": {"gemini": {"5h": {"restante": 90.0, "renova": "4h 34m", "reset": time.time() + 7200}}}}
+    txt = render_texto(agents_dash.bloco_cotas([], {}, agy), largura=140)
+    assert "4h 34m" not in txt and "↻2h0" in txt.replace("↻1h59", "↻2h0")
