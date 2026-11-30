@@ -15,7 +15,7 @@ jobs:
       - name: shellcheck
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck tmux >/dev/null
-          files=$(grep -lE '^#!.*(bash|sh)' bin/* scripts/*.sh install.sh .githooks/*)
+          files=$(grep -lE '^#!.*(bash|sh)' bin/* scripts/*.sh install.sh .githooks/* tests/test_tmux.sh)
           shellcheck -S warning $files
       - uses: astral-sh/setup-uv@v6
       - name: ruff + compila python

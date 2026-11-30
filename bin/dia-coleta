@@ -60,9 +60,10 @@ def main() -> None:
     resumo = AQUI / "dia-resumo"
     if novos and os.access(resumo, os.X_OK):
         try:
-            subprocess.Popen([str(resumo), "--motivo", "ci"], start_new_session=True,
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except OSError:
+            # síncrono: sob systemd oneshot um filho solto morre com a unidade (a trava de 1 h fica no dia-resumo)
+            subprocess.run([str(resumo), "--motivo", "ci"], timeout=130,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except (subprocess.TimeoutExpired, OSError):
             pass
 
 
