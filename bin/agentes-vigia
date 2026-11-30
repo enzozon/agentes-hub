@@ -9,7 +9,13 @@ EXEC="${ORQ_SESSION:-crm-dev}"
 DIR="$(cat "$EST/ultimo-dev" 2>/dev/null || true)"
 [ -n "$DIR" ] && [ -d "$DIR" ] || exit 0          # nunca rodou dev: nada a vigiar
 if ! tmux has-session -t orq 2>/dev/null || ! tmux has-session -t "$EXEC" 2>/dev/null; then
-  DEV_SEM_JANELAS=1 DEV_SEM_PULL=1 "$HUB/bin/dev" "$DIR" >/dev/null 2>&1 && "$HUB/bin/notificar" "Ambiente recriado" "sessões orq/$EXEC estavam fechadas; abra com: dev" >/dev/null 2>&1
+  if DEV_SEM_JANELAS=1 DEV_SEM_PULL=1 "$HUB/bin/dev" "$DIR" >/dev/null 2>&1; then
+    "$HUB/bin/notificar" "Ambiente recriado" "sessões orq/$EXEC estavam fechadas; abra com: dev" >/dev/null 2>&1 || true
+    "$HUB/bin/erro-registra" vigia aviso "Ambiente recriado: sessões orq/$EXEC estavam fechadas"
+  else
+    "$HUB/bin/notificar" "Vigia: dev falhou" "não recriei orq/$EXEC (layout antigo?)" >/dev/null 2>&1 || true
+    "$HUB/bin/erro-registra" vigia erro "dev falhou (layout antigo? tmux kill-session -t $EXEC)" || true
+  fi
   exit 0
 fi
 relanca() { # relanca <sessão> <papel> <comando>
@@ -21,6 +27,7 @@ relanca() { # relanca <sessão> <papel> <comando>
     if [ "$n" -ge 2 ]; then
       tmux send-keys -t "$p" "$3" Enter; rm -f "$f"
       "$HUB/bin/notificar" "Agente reiniciado" "$2 tinha caído; relancei" >/dev/null 2>&1 || true
+      "$HUB/bin/erro-registra" vigia aviso "Agente reiniciado: $2 tinha caído; relancei"
     fi ;;
   *) rm -f "$f" ;;
   esac

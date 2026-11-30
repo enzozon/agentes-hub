@@ -1,0 +1,104 @@
+#!/usr/bin/env -S uv run --quiet --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["rich"]
+# ///
+# dia-resumo — resumo do Dia pela IA (haiku via `claude -p`) com travas, guarda de cota e nota no DevVault.
+import argparse
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import date
+from pathlib import Path
+
+AQUI = Path(__file__).resolve().parent
+sys.path.insert(0, str(AQUI))
+sys.path.insert(0, str(AQUI.parent / "painel"))
+import cockpit_lib as c  # noqa: E402
+
+TRAVAS = {"ci": 3600, "manual": 60, "agenda": 0}
+
+
+def grava(estado: str, motivo: str, gatilho: str, texto: str | None = None) -> None:
+    try:
+        ant = json.loads(c.RESUMO_JSON.read_text())
+    except (OSError, ValueError):
+        ant = {}
+    agora = time.time()
+    out = {"ts": agora, "estado": estado, "motivo": motivo, "gatilho": gatilho,
+           "texto": ant.get("texto", "") if texto is None else texto,
+           "ts_texto": agora if texto is not None else ant.get("ts_texto", ant.get("ts"))}  # hora do último texto ok
+    c.RESUMO_JSON.parent.mkdir(parents=True, exist_ok=True)
+    tmp = c.RESUMO_JSON.with_suffix(".tmp")
+    tmp.write_text(json.dumps(out, ensure_ascii=False))
+    os.replace(tmp, c.RESUMO_JSON)
+
+
+def nota_vault(texto: str) -> None:
+    hoje = date.today().isoformat()
+    vault = Path(os.environ.get("DEVVAULT_DIR") or "/mnt/c/Users/user/Documents/DevVault")
+    arq = vault / "99-Daily-Logs" / f"{hoje}.md"
+    arq.parent.mkdir(parents=True, exist_ok=True)
+    atual = arq.read_text(encoding="utf-8") if arq.exists() else ""  # relê logo antes de gravar
+    fd, tmp = tempfile.mkstemp(dir=arq.parent, prefix=".cockpit-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(c.atualiza_secao(atual, texto, hoje))
+        os.replace(tmp, arq)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--motivo", choices=["agenda", "ci", "manual"], required=True)
+    mot = ap.parse_args(argv).motivo
+    pasta = c.RESUMO_JSON.parent
+    pasta.mkdir(parents=True, exist_ok=True)
+    lock = open(pasta / "dia-resumo.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return 0
+    trava = pasta / f"dia-resumo.trava-{mot}"
+    agora = time.time()
+    if not c.trava_ok(trava, TRAVAS[mot], agora):
+        return 0
+    bloq = c.cota_bloqueia(c.snapshots(), agora)
+    if bloq:
+        grava("pausado", bloq, mot)
+        return 0
+    try:
+        dia = json.loads(c.DIA_JSON.read_text())
+    except (OSError, ValueError):
+        dia = {}
+    prompt = (AQUI.parent / "prompts/dia-resumo.md").read_text(encoding="utf-8") + "\n\n" + \
+        json.dumps(c.entrada_prompt(dia), ensure_ascii=False)
+    try:
+        r = subprocess.run(["claude", "-p", "--model", "haiku", "--tools", "", "--no-session-persistence",
+                            "--strict-mcp-config"], input=prompt, capture_output=True, text=True,
+                           timeout=120, cwd=pasta)
+    except (FileNotFoundError, subprocess.TimeoutExpired) as e:
+        grava("falhou", c.mask(f"{type(e).__name__}: {e}")[:200], mot)
+        return 0
+    texto = c.mask(r.stdout.strip())
+    if r.returncode != 0 or not texto:
+        linha = (r.stderr.strip().splitlines() or [f"saída {r.returncode} sem texto"])[0]
+        grava("falhou", c.mask(linha)[:200], mot)
+        return 0
+    grava("ok", "", mot, texto)
+    try:
+        nota_vault(texto)
+    except (OSError, ValueError) as e:
+        grava("ok", c.mask(f"nota não gravada: {e}")[:200], mot, texto)
+    trava.touch()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

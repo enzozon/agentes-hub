@@ -1,0 +1,123 @@
+import time
+
+import pytest
+from rich.text import Text
+from textual.containers import VerticalScroll
+from textual.widgets import TabbedContent
+
+from conftest import agents_dash, render_texto
+
+Cockpit, bloco_fila = agents_dash.Cockpit, agents_dash.bloco_fila
+
+
+@pytest.fixture
+def falso(monkeypatch):
+    def coleta(sessao, caches):
+        longo = Text("\n".join(f"linha {i}" for i in range(200)))
+        return {"cabecalho": Text("cab"), **{a: longo for a, _ in agents_dash.ABAS}}
+    monkeypatch.setattr(agents_dash, "coleta", coleta)
+
+
+async def test_abas_trocam_e_rolam(falso):
+    app = Cockpit("crm-dev-teste", "painel")
+    async with app.run_test(size=(80, 24)) as pilot:
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        await pilot.press("3")
+        assert app.query_one(TabbedContent).active == "mensagens"
+        await pilot.press("pagedown", "j")
+        await pilot.pause()
+        assert app.query_one(TabbedContent).active_pane.query_one(VerticalScroll).scroll_y > 0
+        await pilot.press("6")
+        assert app.query_one(TabbedContent).active == "cotas"
+        await pilot.press("tab")
+        assert app.query_one(TabbedContent).active == "agentes"
+
+
+async def test_erro_ao_desenhar(monkeypatch):
+    def quebra(*a):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(agents_dash, "coleta", quebra)
+    app = Cockpit("crm-dev-teste", "painel")
+    async with app.run_test(size=(80, 24)) as pilot:
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert "erro ao desenhar: boom" in str(app.query_one("#s-agentes").render())
+
+
+def test_bloco_fila_nao_corta():
+    orq = {"tarefas": [{"id": "B12", "agente": "codex", "status": "pronta", "titulo": "x" * 120, "inicio": 1, "fim": 61}] * 12, "eventos": []}
+    txt = render_texto(bloco_fila(orq), largura=80)
+    assert "…" not in txt and txt.count("B12") == 12
+
+
+def test_rotulos_dos_cards(monkeypatch, tmp_path):
+    monkeypatch.setattr(agents_dash, "HOME", tmp_path)
+    orq = {"tarefas": [], "eventos": []}
+    txt = render_texto(agents_dash.bloco_agentes({}, {}, orq, {}, tmp_path), 100)
+    for nome, tecla in (("CLAUDE executor", "Alt+1"), ("CODEX", "Alt+2"), ("AGY", "Alt+3"), ("ORQUESTRADOR", "janela à esquerda")):
+        i = txt.index(nome)
+        assert tecla in txt[i:txt.index("\n", txt.index("╰", i))]
+    assert "Alt+4" not in txt
+
+
+async def test_modo_dia_sobe():
+    async with Cockpit("crm-dev-teste", "dia").run_test(size=(80, 24)) as pilot:
+        await pilot.press("q")
+
+
+bloco_dia = agents_dash.bloco_dia
+
+
+def test_dia_sem_dados():
+    assert "coletando" in render_texto(bloco_dia(None, None, 0), 80)
+
+
+def test_dia_completo():
+    dia = {"ts": 0, "erros": [{"ts": 0, "origem": "vigia", "nivel": "aviso", "texto": "codex relançado"}],
+           "repos": [{"repo": "crm-schmid", "erro": None, "prs_quebrados": [{"numero": 27, "titulo": "chore", "checks": ["ci"], "desde": 0}],
+                      "paradas": [{"numero": 10, "titulo": "Descoberta", "status": "Em análise", "dias": 4}]},
+                     {"repo": "agentes-hub", "erro": "gh: not logged in", "prs_quebrados": [], "paradas": []}]}
+    res = {"ts": 0, "estado": "pausado", "motivo": "cota alta (7d 89%)", "texto": "1. Corrigir #27", "gatilho": "agenda"}
+    t = render_texto(bloco_dia(dia, res, 3600), 80)
+    for s in ("O QUE FAZER PRIMEIRO", "1. Corrigir #27", "#27", "#10", "4d", "codex relançado", "gh: not logged in", "pausado"):
+        assert s in t
+
+
+async def test_dia_abre_em_80x24(monkeypatch, tmp_path):
+    monkeypatch.setattr(agents_dash, "DIA_JSON", tmp_path / "nao-existe.json")
+    monkeypatch.setattr(agents_dash, "RESUMO_JSON", tmp_path / "invalido.json")
+    (tmp_path / "invalido.json").write_text("{x")
+    chamadas = []
+    monkeypatch.setattr(agents_dash.subprocess, "Popen", lambda *a, **k: chamadas.append(a))
+    app = Cockpit("x", "dia")
+    async with app.run_test(size=(80, 24)) as pilot:
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert "coletando" in render_texto(app.query_one("#dia").content, 80)
+        await pilot.press("pagedown", "k", "r")
+        assert chamadas and chamadas[0][0][1:] == ["--motivo", "manual"]
+
+
+@pytest.mark.parametrize("dia,res", [
+    ({"erros": [{"ts": "x", "texto": "a"}], "repos": []}, None),
+    ({"repos": [{"repo": "r", "prs_quebrados": [{"numero": 1, "desde": "ontem"}]}]}, None),
+    ({"repos": []}, {"estado": "ok", "texto": 5, "ts": 1}),
+    ({"repos": [{"repo": "r", "paradas": {"a": 1}}]}, None),
+])
+def test_dia_json_tipo_errado_nao_derruba(dia, res):
+    assert "erro ao desenhar" in render_texto(bloco_dia(dia, res, 3600), 80)
+
+
+def test_dia_cabecalho_mostra_ts_do_texto_e_motivo_ok():
+    res = {"ts": 1700000000, "ts_texto": 1699990000, "estado": "falhou", "motivo": "boom", "texto": "1. x"}
+    assert time.strftime("%H:%M", time.localtime(1699990000)) in render_texto(bloco_dia({"repos": []}, res, 1700000000), 80)
+    res = {"ts": 1700000000, "estado": "ok", "motivo": "nota não gravada: x", "texto": "1. x"}
+    assert "nota não gravada" in render_texto(bloco_dia({"repos": []}, res, 1700000000), 80)
+
+
+async def test_dia_sem_cab_vazio(monkeypatch, tmp_path):
+    monkeypatch.setattr(agents_dash, "DIA_JSON", tmp_path / "x.json")
+    app = Cockpit("x", "dia")
+    async with app.run_test(size=(80, 24)):
+        assert not app.query("#cab")

@@ -6,13 +6,17 @@ Cockpit dos agentes no WSL: Claude Code + OpenAI Codex + Antigravity (`agy`) lad
 
 | Arquivo | Para quê |
 |---|---|
-| `bin/tmux-dev <sessão> <dir>` | Sessão tmux: janela `main` com 4 painéis (claude, codex, agy, logs) e janela `painel` |
-| `bin/agents-dash [sessão]` | Painel ao vivo: uso de cada conta, o que cada agente roda, subagentes, jobs, `.tasks`, worktrees, RAM/disco/Postgres |
+| `bin/tmux-dev <sessão> <dir>` | Sessão tmux: janelas `painel`, `dia`, `main` (claude, codex, agy) e `logs` |
+| `bin/agents-dash [sessão]` | Painel ao vivo em 6 abas: Agentes, Fila, Mensagens, PRs, Project, Cotas. Com `--dia`: tela do Dia |
+| `bin/cockpit_lib.py` | Coleta compartilhada do painel e log de erros (`~/.local/state/agentes-hub/erros.jsonl`, 7 dias) |
+| `bin/dia-coleta` | Coleta sem IA para `~/.cache/agents-dash/dia.json` (timer a cada 2 min, definido no claude-config em `bootstrap/80-sempre-ligado.sh`, PR separado) |
+| `bin/dia-resumo --motivo {agenda,ci,manual}` | Resumo do dia com Haiku (`claude -p`); grava `dia-resumo.json` e a seção `## Cockpit do dia` do daily do DevVault |
+| `bin/erro-registra <origem> <nível> <texto…>` | Registra um erro no log do cockpit |
 | `bin/claude-statusline` | Statusline do Claude (modelo, contexto, limites 5 h/7 d) + snapshot para o painel |
-| `bin/tmux-focus <papel>` | Foca/amplia um painel pelo papel (usado por `Alt+1..4` e pelo painel) |
+| `bin/tmux-focus <papel>` | Foca/amplia um painel pelo papel (usado por `Alt+0..5` e pelo painel) |
 | `bin/agy-task <Tn>` / `bin/agy-wait <Tn>` | Delegam `.tasks/<Tn>.md` ao painel do agy e esperam o `.done` |
 | `bin/agentes-limpar [--tudo]` | Encerra processos órfãos do Codex (brokers de worktrees apagados; `--tudo` inclui o daemon) |
-| `tmux/agentes-hub.conf` | Cores por agente, barra de atalhos, `Alt+1..4` / `Alt+0` |
+| `tmux/agentes-hub.conf` | Cores por agente, barra de atalhos, `Alt+1..4` / `Alt+0` (painel) / `Alt+5` (dia) |
 | `skills/maestro/SKILL.md` | Skill `/maestro` (copiar para `.claude/skills/maestro/` de cada projeto) |
 
 ## Instalar
@@ -30,7 +34,13 @@ A statusline é ligada no `settings.json` do Claude (no claude-config):
 ## Atalhos
 
 - `Alt+1` claude · `Alt+2` codex · `Alt+3` agy · `Alt+4` logs: foca e amplia; de novo volta à grade
-- `Alt+0`: painel de controle. Dentro dele, `1`–`4` levam ao agente e `q` sai.
+- `Alt+0`: painel de controle (janela `painel`). `Alt+5`: tela do Dia (janela `dia`). Também funcionam na sessão `orq` (trocam a janela do `crm-dev`).
+- No painel: `1`–`6` escolhem a aba (Agentes, Fila, Mensagens, PRs, Project, Cotas), `Tab`/`Shift+Tab` alternam, `j`/`k`, `PgUp`/`PgDn` e a roda do mouse rolam, `q` sai.
+- Sessão antiga não ganha a janela `dia`: `tmux kill-session -t crm-dev` e `dev` de novo.
+
+## Cockpit do dia
+
+`agents-dash [sessão] --dia` (`Alt+5`) mostra o que fazer primeiro, PRs quebrados, issues paradas há mais de 2 dias e erros das últimas 24 h; `r` refaz o resumo. O `dia-coleta` junta os dados sem IA; o `dia-resumo` chama o Haiku, usa trava (ci 1 h, manual 60 s), pula se o Claude estiver acima de 85% (7 d) ou 90% (5 h), mascara CPF/e-mail e grava em `99-Daily-Logs/AAAA-MM-DD.md` (`DEVVAULT_DIR` troca o caminho).
 
 ## Espelho no Windows
 

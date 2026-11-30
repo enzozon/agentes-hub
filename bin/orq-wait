@@ -7,7 +7,8 @@ D="$(orq_dir)"; R="$D/tarefas/$ID.resultado.md"; AG="$(cat "$D/tarefas/$ID.agent
 fim=$(( $(date +%s) + TO ))
 while [ ! -s "$R" ]; do
   if [ "$(date +%s)" -ge "$fim" ]; then
-    orq_evento "$D" "$AG" orquestrador "$ID" timeout "sem resultado em ${TO}s"; echo "orq-wait: timeout ($ID, $AG)" >&2; exit 124
+    orq_evento "$D" "$AG" orquestrador "$ID" timeout "sem resultado em ${TO}s"; echo "orq-wait: timeout ($ID, $AG)" >&2
+    "$(dirname "$(readlink -f "$0")")/erro-registra" orq-wait erro "timeout $ID ($AG) em ${TO}s"; exit 124
   fi
   sleep 5
 done

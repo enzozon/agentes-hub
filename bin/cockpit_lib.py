@@ -1,0 +1,527 @@
+"""cockpit_lib — coleta de dados dos agentes (tmux, claude, codex, .orq, gh, sistema) e log de erros.
+
+Importado por agents-dash.py e pelo cockpit. Lê só arquivos locais e o gh (cache). Nunca lê credenciais."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import threading
+import sys
+import shutil
+import time
+from pathlib import Path
+
+from rich.text import Text
+
+sys.path.append(str(Path(__file__).resolve().parent.parent / "painel"))
+from serve import mask  # noqa: E402  (guarda LGPD: CPF/e-mail)
+
+HOME = Path.home()
+COR = {"orquestrador": "dark_orange", "claude": "orange1", "codex": "green3", "agy": "steel_blue1", "logs": "grey70"}
+SNAPS = HOME / ".cache/agents-dash/claude"
+
+# ---------------------------------------------------------------- utilidades
+def sh(*args: str, timeout: float = 4, cwd: str | None = None) -> str:
+    try:
+        return subprocess.run(args, capture_output=True, text=True, timeout=timeout, cwd=cwd).stdout
+    except Exception:
+        return ""
+
+
+def tail_json(path: Path, max_bytes: int = 1_200_000) -> list[dict]:
+    try:
+        with path.open("rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - max_bytes))
+            linhas = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return []
+    if size > max_bytes and linhas:
+        linhas = linhas[1:]
+    out = []
+    for ln in linhas:
+        try:
+            out.append(json.loads(ln))
+        except Exception:
+            pass
+    return out
+
+
+def idade(ts: float | None) -> str:
+    if not ts:
+        return "—"
+    s = max(0, int(time.time() - ts))
+    return f"{s}s" if s < 60 else f"{s // 60}min" if s < 3600 else f"{s // 3600}h{(s % 3600) // 60:02d}"
+
+
+def ate(ts: float | None) -> str:
+    if not ts:
+        return ""
+    s = int(ts - time.time())
+    if s <= 0:
+        return "reiniciou"
+    h, m = divmod(s // 60, 60)
+    return f"reinicia em {h}h{m:02d}" if h < 48 else f"reinicia em {h // 24}d{h % 24}h"
+
+
+def barra(pct: float | None, largura: int = 14, alerta: tuple[int, int] = (60, 85)) -> Text:
+    if pct is None:
+        return Text("·" * largura + "  n/d", style="grey50")
+    pct = max(0.0, min(100.0, float(pct)))
+    n = round(pct / 100 * largura)
+    cor = "green3" if pct < alerta[0] else "yellow3" if pct < alerta[1] else "red3"
+    t = Text("█" * n, style=cor)
+    t.append("░" * (largura - n), style="grey30")
+    t.append(f" {pct:3.0f}%", style=f"bold {cor}")
+    return t
+
+
+def corta(s: object, n: int) -> str:
+    s = " ".join(str(s or "").split())
+    return s if len(s) <= n else s[: n - 1] + "…"
+
+
+# ---------------------------------------------------------------- cache em segundo plano (gh é lento)
+class Cache:
+    def __init__(self, ttl: float, fn):
+        self.ttl, self.fn, self.valor, self.ts, self.rodando, self.erro = ttl, fn, None, 0.0, False, None
+
+    def get(self):
+        if not self.rodando and time.time() - self.ts > self.ttl:
+            self.rodando = True
+
+            def run():
+                try:
+                    self.valor, self.erro = self.fn(), None
+                except Exception as e:  # mantém o último valor bom e marca como desatualizado
+                    self.erro = str(e)[:80]
+                finally:
+                    self.ts, self.rodando = time.time(), False
+
+            threading.Thread(target=run, daemon=True).start()
+        return self.valor
+
+
+# ---------------------------------------------------------------- tmux
+def sessao_alvo() -> str:
+    if len(sys.argv) > 1:
+        return sys.argv[1]
+    if os.environ.get("TMUX"):
+        s = sh("tmux", "display-message", "-p", "#S").strip()
+        if s:
+            return s
+    return os.environ.get("ORQ_SESSION", "crm-dev")
+
+
+def paineis(*sessoes: str) -> dict[str, dict]:
+    fmt = "#{@role}\t#{pane_id}\t#{pane_current_command}\t#{pane_current_path}\t#{pane_active}"
+    out = {}
+    for s in sessoes:
+        for ln in sh("tmux", "list-panes", "-s", "-t", s, "-F", fmt).splitlines():
+            p = ln.split("\t")
+            if len(p) == 5 and p[0]:
+                out[p[0]] = {"id": p[1], "cmd": p[2], "cwd": p[3], "active": p[4] == "1", "sessao": s}
+    return out
+
+
+def tela(pane: dict | None) -> str:
+    return sh("tmux", "capture-pane", "-p", "-t", pane["id"], "-S", "-15") if pane else ""
+
+
+# ---------------------------------------------------------------- claude (via snapshots da statusline)
+def snapshots() -> list[dict]:
+    out = []
+    for f in SNAPS.glob("*.json") if SNAPS.is_dir() else []:
+        try:
+            d = json.loads(f.read_text())
+            d["_mtime"] = f.stat().st_mtime
+            out.append(d)
+        except Exception:
+            pass
+    return sorted(out, key=lambda d: d.get("_written_at") or d["_mtime"], reverse=True)
+
+
+def cotas_claude(snaps: list[dict]) -> dict[str, dict]:
+    """Por conta (CLAUDE_CONFIG_DIR) e por janela (5h/7d): o MAIOR uso visto nos 2 min mais recentes
+    daquela janela (sessões diferentes podem responder com números ligeiramente diferentes)."""
+    por_conta: dict[str, dict] = {}
+    for d in snaps:  # do mais novo para o mais antigo
+        conta = d.get("_account_dir") or str(HOME / ".claude")
+        ts = d.get("_written_at") or d["_mtime"]
+        c = por_conta.setdefault(conta, {})
+        for janela in ("five_hour", "seven_day"):
+            w = (d.get("rate_limits") or {}).get(janela)
+            if not w or w.get("used_percentage") is None:
+                continue
+            atual = c.get(janela)
+            if atual is None:
+                c[janela] = {"pct": w["used_percentage"], "reset": w.get("resets_at"), "ts": ts}
+            elif atual["ts"] - ts <= 120:
+                atual["pct"] = max(atual["pct"], w["used_percentage"])
+    return por_conta
+
+
+def ferramenta(c: dict) -> str:
+    inp = c.get("input") or {}
+    alvo = inp.get("description") or inp.get("command") or inp.get("file_path") or inp.get("pattern") or inp.get("skill") or ""
+    return f"{c.get('name', '?')}: {alvo}" if alvo else c.get("name", "?")
+
+
+def dados_claude(snap: dict | None) -> dict:
+    r: dict = {"snap": snap}
+    if not snap:
+        return r
+    tp = Path(snap.get("transcript_path") or "")
+    if tp.is_file():
+        r["mtime"] = tp.stat().st_mtime
+        pend, ult = {}, []
+        for e in tail_json(tp):
+            m = e.get("message") or {}
+            for c in m.get("content") or [] if isinstance(m.get("content"), list) else []:
+                if not isinstance(c, dict):
+                    continue
+                if c.get("type") == "tool_use":
+                    pend[c.get("id")] = ferramenta(c)
+                    ult.append(ferramenta(c))
+                elif c.get("type") == "tool_result":
+                    pend.pop(c.get("tool_use_id"), None)
+        r["rodando"] = list(pend.values())[-1] if pend else None
+        r["ultimas"] = ult[-3:]
+        subs = []
+        sd = tp.with_suffix("") / "subagents"
+        for meta in sorted(sd.glob("*.meta.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:4] if sd.is_dir() else []:
+            try:
+                m = json.loads(meta.read_text())
+                subs.append({"tipo": m.get("agentType"), "desc": m.get("description"), "fim": m.get("finished")})
+            except Exception:
+                pass
+        r["subagentes"] = subs
+    return r
+
+
+# ---------------------------------------------------------------- codex
+def _ts(iso: str | None) -> float | None:
+    if not iso:
+        return None
+    try:
+        from datetime import datetime
+        return datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+CMD_RE = re.compile(r"""cmd:\s*[`"']([^`"']{3,200})""")
+
+
+def dados_codex(raiz: Path) -> dict:
+    base = HOME / ".codex/sessions"
+    arqs = sorted((p for p in base.rglob("rollout-*.jsonl") if time.time() - p.stat().st_mtime < 12 * 3600), key=lambda p: p.stat().st_mtime, reverse=True) if base.is_dir() else []
+    r: dict = {}
+    for f in arqs[:8]:
+        s: dict = {"mtime": f.stat().st_mtime, "cmds": [], "ocupado": False}
+        try:  # session_meta é a 1ª linha: lida à parte (o tail pode não alcançá-la em sessões longas)
+            with f.open(encoding="utf-8", errors="replace") as fh:
+                m = json.loads(fh.readline())
+            if m.get("type") == "session_meta":
+                s["cwd"], s["origem"] = (m.get("payload") or {}).get("cwd") or "", (m.get("payload") or {}).get("originator")
+        except Exception:
+            pass
+        for e in tail_json(f, 600_000):
+            p = e.get("payload") or {}
+            t, pt = e.get("type"), p.get("type")
+            if t == "session_meta":
+                s["cwd"], s["origem"] = p.get("cwd") or "", p.get("originator")
+            elif t == "turn_context":
+                s["modelo"] = p.get("model")
+            elif pt == "token_count":
+                if p.get("rate_limits"):
+                    s["rl"], s["rl_ts"] = p["rate_limits"], _ts(e.get("timestamp")) or s["mtime"]
+                info = p.get("info") or {}
+                if info.get("model_context_window") and (info.get("last_token_usage") or {}).get("input_tokens"):
+                    s["ctx"] = 100 * info["last_token_usage"]["input_tokens"] / info["model_context_window"]
+            elif pt == "task_started":
+                s["ocupado"] = True
+            elif pt == "task_complete":
+                s["ocupado"] = False
+            elif pt in ("custom_tool_call", "function_call"):
+                achados = CMD_RE.findall(str(p.get("input") or p.get("arguments") or ""))
+                s["cmds"].append(achados[0] if achados else p.get("name", "?"))
+        if "rl" in s and s["rl_ts"] > r.get("rl_ts", 0):
+            r["rl"], r["rl_ts"] = s["rl"], s["rl_ts"]
+        # sessão do painel = interativa (não veio do plugin) neste repositório ou num worktree dele
+        if "painel" not in r and s.get("origem") != "Claude Code" and str(s.get("cwd", "")).startswith(str(raiz)):
+            r["painel"] = s
+    return r
+
+
+# ---------------------------------------------------------------- .orq
+def dados_orq(raiz: Path) -> dict:
+    d = raiz / ".orq"
+    tarefas = []
+    for t in sorted((d / "tarefas").glob("*.md"), key=lambda p: p.stat().st_mtime) if (d / "tarefas").is_dir() else []:
+        if t.name.endswith(".resultado.md"):
+            continue
+        try:
+            tarefas.append(_tarefa(d, t))
+        except (OSError, ValueError):
+            continue  # arquivo sendo escrito ou movido agora: aparece na próxima atualização
+    eventos = tail_json(d / "eventos.jsonl", 200_000)[-40:]
+    return {"tarefas": tarefas, "eventos": eventos}
+
+
+def _tarefa(d: Path, t: Path) -> dict:
+    if True:
+        ide = t.stem
+        ag = (d / "tarefas" / f"{ide}.agente")
+        res = (d / "tarefas" / f"{ide}.resultado.md")
+        ini = (d / "tarefas" / f"{ide}.inicio")
+        titulo = next((ln[2:].strip() for ln in t.read_text(errors="replace").splitlines() if ln.startswith("# ")), ide)
+        st = "pronta" if res.exists() and res.stat().st_size else "cancelada" if (d / "tarefas" / f"{ide}.cancelada").exists() else "andamento" if ag.exists() else "fila"
+        txt_ini = ini.read_text().strip() if ini.exists() else ""
+        return {"id": ide, "agente": ag.read_text().strip() if ag.exists() else "-", "status": st, "titulo": titulo,
+                "inicio": float(txt_ini) if txt_ini else None,
+                "fim": res.stat().st_mtime if st == "pronta" else None}
+
+
+def tarefa_atual(orq: dict, agente: str) -> dict | None:
+    for t in reversed(orq["tarefas"]):
+        if t["agente"] == agente and t["status"] == "andamento":
+            return t
+    return None
+
+
+# ---------------------------------------------------------------- GitHub (cache)
+def gh_prs(raiz: str, limite: int = 6):
+    try:
+        r = subprocess.run(["gh", "pr", "list", "--state", "open", "--limit", str(limite), "--json", "number,title,headRefName,statusCheckRollup,isDraft,updatedAt"],
+                           capture_output=True, text=True, timeout=15, cwd=raiz)
+        if r.returncode != 0:
+            raise RuntimeError(r.stderr.strip()[:80] or "gh falhou")
+        return json.loads(r.stdout or "[]")
+    except Exception as e:
+        raise RuntimeError(str(e)) from e
+
+
+def gh_project(raiz: str):
+    num = sh("gh", "variable", "get", "PROJECT_NUMBER", cwd=raiz, timeout=10).strip()
+    dono = sh("gh", "repo", "view", "--json", "owner", "-q", ".owner.login", cwd=raiz, timeout=10).strip()
+    if not num or not dono:
+        return {"erro": "sem PROJECT_NUMBER"}
+    out = sh("gh", "project", "item-list", num, "--owner", dono, "--format", "json", "--limit", "60", timeout=20)
+    try:
+        itens = json.loads(out or "{}").get("items", [])
+    except Exception:
+        itens = []
+    return {"num": num, "itens": [i for i in itens if (i.get("content") or {}).get("type") == "Issue"]}
+
+
+# ---------------------------------------------------------------- sistema
+def dados_sistema() -> dict:
+    mem = {}
+    try:
+        for ln in Path("/proc/meminfo").read_text().splitlines():
+            k, v = ln.split(":", 1)
+            mem[k] = int(v.split()[0])
+    except Exception:
+        pass
+    try:
+        livre = shutil.disk_usage("/mnt/c").free / 1e9
+    except OSError:
+        livre = None
+    return {"ram": (mem.get("MemTotal", 1) - mem.get("MemAvailable", 0)) / 1048576, "ram_t": mem.get("MemTotal", 1) / 1048576,
+            "livre": livre, "pg": (HOME / ".local/run/postgresql/.s.PGSQL.5432").exists()}
+
+
+
+
+# ---------------------------------------------------------------- log de erros
+ERROS = HOME / ".local/state/agentes-hub/erros.jsonl"
+
+
+def registra_erro(origem: str, nivel: str, texto: str, ts: float | None = None, arq: Path = ERROS) -> None:
+    """Acrescenta uma linha {ts, origem, nivel, texto} (texto mascarado). nivel: erro|aviso."""
+    arq.parent.mkdir(parents=True, exist_ok=True)
+    linha = {"ts": time.time() if ts is None else ts, "origem": origem, "nivel": nivel, "texto": mask(texto)}
+    with arq.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(linha, ensure_ascii=False) + "\n")
+
+
+def _le_erros(arq: Path) -> list[dict]:
+    try:
+        linhas = arq.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    out = []
+    for ln in linhas:
+        try:
+            e = json.loads(ln)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(e, dict) and isinstance(e.get("ts"), (int, float)):
+            out.append(e)
+    return out
+
+
+def erros_desde(segundos: float, agora: float | None = None, arq: Path = ERROS) -> list[dict]:
+    """Erros dos últimos `segundos`, o mais novo primeiro. Mascara o texto (o bash grava cru)."""
+    agora = time.time() if agora is None else agora
+    novos = [e for e in _le_erros(arq) if e["ts"] >= agora - segundos]
+    for e in novos:
+        e["texto"] = mask(e.get("texto", ""))
+    return sorted(novos, key=lambda e: e["ts"], reverse=True)
+
+
+def poda_erros(dias: int = 7, agora: float | None = None, arq: Path = ERROS) -> int:
+    """Remove linhas mais velhas que `dias` (reescrita atômica). Devolve quantas removeu."""
+    agora = time.time() if agora is None else agora
+    try:
+        total = len(arq.read_text(encoding="utf-8", errors="replace").splitlines())
+    except OSError:
+        return 0
+    corte = agora - dias * 86400
+    manter = [e for e in _le_erros(arq) if e["ts"] >= corte]
+    if len(manter) == total:
+        return 0
+    tmp = arq.with_suffix(".tmp")
+    tmp.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in manter), encoding="utf-8")
+    os.replace(tmp, arq)
+    return total - len(manter)
+
+
+# ---------------------------------------------------------------- Dia (coleta sem IA)
+DIA_JSON = HOME / ".cache/agents-dash/dia.json"
+_RUIM = {"FAILURE", "ERROR", "CANCELLED"}
+
+
+def ci_quebrado(pr: dict) -> list[str]:
+    return [c.get("name") or c.get("context") or "?" for c in pr.get("statusCheckRollup") or []
+            if (c.get("conclusion") or c.get("state")) in _RUIM]
+
+
+def ultimo_movimento(issue: dict, prs: list[dict], refs: dict[str, float]) -> float:
+    n = issue["number"]
+    vals = [_ts(issue.get("updatedAt")) or 0.0]
+    vals += [_ts(p.get("updatedAt")) or 0.0 for p in prs if (p.get("headRefName") or "").startswith(f"feat/{n}-")]
+    vals += [v for k, v in refs.items() if k.startswith(f"origin/feat/{n}-")]
+    return max(vals)
+
+
+def paradas(itens: list[dict], issues: list[dict], prs: list[dict], refs: dict[str, float],
+            agora: float, dias: float = 2) -> list[dict]:
+    por_num = {i["number"]: i for i in issues}
+    out = []
+    for it in itens:
+        c = it.get("content") or {}
+        issue = por_num.get(c.get("number"))
+        if issue is None or it.get("status") == "Concluída":  # sem issue aberta = fechada
+            continue
+        d = (agora - ultimo_movimento(issue, prs, refs)) / 86400
+        if d > dias:
+            out.append({"numero": issue["number"], "titulo": mask(c.get("title") or issue.get("title", "")),
+                        "status": it.get("status"), "dias": int(d)})
+    return sorted(out, key=lambda x: -x["dias"])
+
+
+def gh_issues(raiz: str) -> list[dict]:
+    r = subprocess.run(["gh", "issue", "list", "--state", "open", "--json", "number,title,updatedAt", "--limit", "100"],
+                       capture_output=True, text=True, timeout=15, cwd=raiz)
+    if r.returncode != 0:
+        raise RuntimeError(r.stderr.strip()[:80] or "gh falhou")
+    return json.loads(r.stdout or "[]")
+
+
+def coleta_repo(raiz: Path, agora: float) -> dict:
+    r: dict = {"repo": raiz.name, "prs_quebrados": [], "paradas": [], "fila": [], "erro": None}
+    try:  # fila é local (.orq/): não depende do gh
+        r["fila"] = [{"id": t["id"], "agente": t["agente"], "status": t["status"], "titulo": mask(t["titulo"])}
+                     for t in dados_orq(raiz)["tarefas"] if t["status"] in ("fila", "andamento")]
+    except Exception as e:
+        r["erro"] = mask(str(e))[:200]
+    try:
+        prs = gh_prs(str(raiz), 30)
+        for p in prs:
+            ch = ci_quebrado(p)
+            if ch:
+                falhas = [_ts(c.get("completedAt")) or 0.0 for c in p.get("statusCheckRollup") or []
+                          if (c.get("conclusion") or c.get("state")) in _RUIM]
+                r["prs_quebrados"].append({"numero": p["number"], "titulo": mask(p["title"]), "checks": [mask(x) for x in ch],
+                                           "desde": max(falhas) or _ts(p.get("updatedAt")) or agora})
+        issues = gh_issues(str(raiz))
+        refs = {}  # falha do git = sem refs, tolerada
+        for ln in sh("git", "for-each-ref", "refs/remotes/origin/feat/",
+                     "--format=%(refname:short) %(committerdate:unix)", cwd=str(raiz)).splitlines():
+            nome, _, t = ln.rpartition(" ")
+            if t.isdigit():
+                refs[nome] = float(t)
+        itens = (gh_project(str(raiz)).get("itens") or [])
+        r["paradas"] = paradas(itens, issues, prs, refs, agora)
+    except Exception as e:
+        r["erro"] = mask(str(e))[:200]
+    return r
+
+
+def herda_quebrados(antes: dict | None, agora: dict) -> None:
+    """Repo que falhou na coleta mantém os PRs quebrados da rodada anterior (evita "novos" falsos)."""
+    ant = {r["repo"]: r for r in (antes or {}).get("repos", [])}
+    for r in agora["repos"]:
+        if r.get("erro") and r["repo"] in ant:
+            r["prs_quebrados"] = ant[r["repo"]].get("prs_quebrados", [])
+
+
+def novos_quebrados(antes: dict | None, agora: dict) -> list[str]:
+    def chaves(d):
+        return {f"{r['repo']}#{p['numero']}" for r in (d or {}).get("repos", []) for p in r.get("prs_quebrados", [])}
+    ant = chaves(antes)
+    return sorted(k for k in chaves(agora) if k not in ant)
+
+
+# ---------------------------------------------------------------- Dia (resumo da IA)
+RESUMO_JSON = HOME / ".cache/agents-dash/dia-resumo.json"
+SECAO = "## Cockpit do dia"
+
+
+def entrada_prompt(dia: dict) -> dict:
+    """Só campos da lista permitida vão para a IA; todo texto passa por mask."""
+    def m(v):
+        return mask(str(v)) if isinstance(v, str) else v
+    pick = lambda d, ks: {k: m(d.get(k)) for k in ks}  # noqa: E731
+    return {
+        "repos": [{**pick(r, ("repo", "erro")),
+                   "prs_quebrados": [{**pick(p, ("numero", "titulo", "desde")), "checks": [m(c) for c in p.get("checks") or []]}
+                                     for p in r.get("prs_quebrados") or []],
+                   "paradas": [pick(p, ("numero", "titulo", "status", "dias")) for p in r.get("paradas") or []]}
+                  for r in dia.get("repos") or []],
+        "erros": [pick(e, ("ts", "origem", "nivel", "texto")) for e in dia.get("erros") or []],
+    }
+
+
+def cota_bloqueia(snaps: list[dict], agora: float) -> str | None:
+    frescos = [s for s in snaps if agora - (s.get("_written_at") or s["_mtime"]) <= 3600]
+    for c in cotas_claude(frescos).values():
+        for jan, rot, lim in (("seven_day", "7d", 85), ("five_hour", "5h", 90)):
+            if jan in c and c[jan]["pct"] > lim:
+                return f"cota alta ({rot} {c[jan]['pct']:.0f}%)"
+    return None
+
+
+def trava_ok(arq: Path, segundos: float, agora: float) -> bool:
+    try:
+        return agora - arq.stat().st_mtime > segundos
+    except OSError:
+        return True
+
+
+def atualiza_secao(nota: str, corpo: str, hoje: str) -> str:
+    corpo = re.sub(r"(?m)^#{1,2} ", "### ", corpo)  # título da IA não pode abrir outra seção ##
+    bloco = f"{SECAO}\n\n{corpo.strip()}\n"
+    if not nota.strip():
+        return f"---\ntype: daily\ndate: {hoje}\ntags: [daily]\nai-first: true\n---\n\n{bloco}"
+    m = re.search(rf"^{re.escape(SECAO)}[ \t]*$", nota, re.M)
+    if not m:
+        return nota.rstrip("\n") + "\n\n" + bloco
+    prox = re.search(r"^## ", nota[m.end():], re.M)
+    fim = m.end() + prox.start() if prox else len(nota)
+    return nota[:m.start()] + bloco + ("\n" + nota[fim:] if prox else "")

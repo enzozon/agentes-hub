@@ -15,15 +15,21 @@ jobs:
       - name: shellcheck
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck tmux >/dev/null
-          files=$(grep -lE '^#!.*(bash|sh)' bin/* scripts/*.sh install.sh .githooks/*)
+          files=$(grep -lE '^#!.*(bash|sh)' bin/* scripts/*.sh install.sh .githooks/* tests/test_tmux.sh)
           shellcheck -S warning $files
       - uses: astral-sh/setup-uv@v6
       - name: ruff + compila python
         run: |
-          uvx ruff check bin/agents-dash.py bin/claude-statusline  # regras em ruff.toml
-          python3 -m py_compile bin/agents-dash.py bin/claude-statusline
+          uvx ruff check bin/agents-dash.py bin/claude-statusline bin/cockpit_lib.py bin/dia-coleta bin/dia-resumo  # regras em ruff.toml
+          python3 -m py_compile bin/agents-dash.py bin/claude-statusline bin/cockpit_lib.py bin/dia-coleta bin/dia-resumo
       - name: tmux carrega a config
-        run: tmux -L ci -f tmux/agentes-hub.conf new-session -d -s ci 'sleep 2' && tmux -L ci list-keys -T root | grep -c 'M-[0-4]'
+        run: |
+          tmux -L ci -f tmux/agentes-hub.conf new-session -d -s ci 'sleep 2'
+          test "$(tmux -L ci list-keys -T root | grep -c 'M-[0-5]')" -eq 6
+      - name: testes python
+        run: uv run --with pytest --with pytest-asyncio --with rich --with 'textual>=8.2,<9' pytest -q
+      - name: testes tmux
+        run: bash tests/test_tmux.sh
       - name: gitleaks (histórico completo)
         env:
           GITLEAKS_VERSION: 8.30.1
