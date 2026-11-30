@@ -34,3 +34,21 @@ def test_api_request_blob_nao_reabre_ferramenta(tmp_path):
     tp = tmp_path / "s.jsonl"
     tp.write_text("\n".join(json.dumps(x) for x in linhas))
     assert cockpit_lib.dados_claude({"transcript_path": str(tp)})["rodando"] is None
+
+
+def test_claude_pensando_com_rodape_cortado(monkeypatch):
+    # painel estreito: sem ferramenta pendente e transcript parado há >15 s, mas o rodapé diz que está trabalhando
+    tela = "────── executor ─\n❯ \n─────────────\n  ◆ Opus ctx 13%\n  ⏵⏵ auto mode on · PR #41 · esc to interru…"
+    assert agents_dash.semaforo(_pane(monkeypatch, tela), False, 0.0) == "trabalhando"
+
+
+def test_project_falha_do_gh_vira_excecao(monkeypatch):
+    import subprocess
+    import pytest
+
+    class R:
+        returncode, stdout, stderr = 1, "", "HTTP 502: Bad Gateway"
+    monkeypatch.setattr(cockpit_lib.subprocess, "run", lambda *a, **k: R())
+    with pytest.raises(RuntimeError, match="502"):
+        cockpit_lib.gh_project("/x")
+    assert subprocess  # usado só para o tipo do monkeypatch

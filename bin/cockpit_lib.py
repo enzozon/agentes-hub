@@ -346,15 +346,17 @@ def gh_prs_painel(raiz: str) -> dict:
 
 
 def gh_project(raiz: str):
-    num = sh("gh", "variable", "get", "PROJECT_NUMBER", cwd=raiz, timeout=10).strip()
-    dono = sh("gh", "repo", "view", "--json", "owner", "-q", ".owner.login", cwd=raiz, timeout=10).strip()
+    """Itens do Project. Falha do gh vira exceção: o Cache mantém a última lista boa e mostra o erro."""
+    def gh(*args: str, timeout: float = 30) -> str:
+        r = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout, cwd=raiz)
+        if r.returncode != 0:
+            raise RuntimeError(r.stderr.strip()[:80] or "gh falhou")
+        return r.stdout.strip()
+    num = gh("variable", "get", "PROJECT_NUMBER")
+    dono = gh("repo", "view", "--json", "owner", "-q", ".owner.login")
     if not num or not dono:
-        return {"erro": "sem PROJECT_NUMBER"}
-    out = sh("gh", "project", "item-list", num, "--owner", dono, "--format", "json", "--limit", "60", timeout=20)
-    try:
-        itens = json.loads(out or "{}").get("items", [])
-    except Exception:
-        itens = []
+        return {"erro": "repo sem a variável PROJECT_NUMBER"}
+    itens = json.loads(gh("project", "item-list", num, "--owner", dono, "--format", "json", "--limit", "60", timeout=40) or "{}").get("items", [])
     return {"num": num, "itens": [i for i in itens if (i.get("content") or {}).get("type") == "Issue"]}
 
 

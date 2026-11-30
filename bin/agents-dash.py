@@ -48,6 +48,9 @@ SEMAFORO = {"trabalhando": ("●", "bold green3"), "esperando você": ("●", "b
             "erro": ("●", "bold red3"), "ausente": ("✕", "red3")}
 
 
+TRABALHANDO_RE = re.compile(r"esc to (interr|canc)", re.I)
+
+
 def semaforo(pane: dict | None, ocupado: bool, mtime: float | None, erro: bool = False) -> str:
     if not pane:
         return "ausente"
@@ -57,7 +60,8 @@ def semaforo(pane: dict | None, ocupado: bool, mtime: float | None, erro: bool =
         return "esperando você"
     if erro:
         return "erro"
-    if ocupado or (mtime and time.time() - mtime < 15):
+    # rodapé "esc to interrupt/cancel" = trabalhando, mesmo pensando sem ferramenta pendente; painel estreito corta o texto
+    if ocupado or (mtime and time.time() - mtime < 15) or TRABALHANDO_RE.search(rodape):
         return "trabalhando"
     return "ocioso"
 
@@ -211,8 +215,10 @@ def bloco_prs(prs: dict | None, erro: str | None) -> Table:
     return pr_t
 
 
-def bloco_project(proj: dict | None) -> Table:
+def bloco_project(proj: dict | None, erro: str | None = None) -> Table:
     pj = Table.grid(padding=(0, 1))
+    if erro:
+        pj.add_row(Text(f"⚠ gh: {erro}" + (" (lista abaixo desatualizada)" if proj else ""), style="yellow3"))
     if proj and proj.get("itens") is not None:
         ordem = ["Em desenvolvimento", "Em análise", "Em staging", "Não começou"]
         cores = {"Em desenvolvimento": "yellow3", "Em análise": "steel_blue1", "Em staging": "magenta", "Não começou": "grey58"}
@@ -345,13 +351,14 @@ def coleta(sessao: str, caches: dict) -> dict:
     orq, cx, si = dados_orq(raiz), dados_codex(raiz), dados_sistema()
     c_prs = caches.setdefault("prs", Cache(60, lambda: gh_prs_painel(str(raiz))))
     prs = c_prs.get()
-    proj = caches.setdefault("proj", Cache(120, lambda: gh_project(str(raiz)))).get()
+    c_proj = caches.setdefault("proj", Cache(120, lambda: gh_project(str(raiz))))
+    proj = c_proj.get()
     try:
         agy = json.loads((HOME / ".cache/agents-dash/agy-cota.json").read_text())
     except Exception:
         agy = {}
     return {"cabecalho": cabecalho(sessao, raiz, si), "agentes": bloco_agentes(pn, por_nome, orq, cx, raiz), "fila": bloco_fila(orq),
-            "mensagens": bloco_mensagens(orq), "prs": bloco_prs(prs, c_prs.erro), "project": bloco_project(proj), "cotas": bloco_cotas(snaps, cx, agy)}
+            "mensagens": bloco_mensagens(orq), "prs": bloco_prs(prs, c_prs.erro), "project": bloco_project(proj, c_proj.erro), "cotas": bloco_cotas(snaps, cx, agy)}
 
 
 class Cockpit(App):
