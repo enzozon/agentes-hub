@@ -1,3 +1,5 @@
+import time
+
 import pytest
 from rich.text import Text
 from textual.containers import VerticalScroll
@@ -95,3 +97,27 @@ async def test_dia_abre_em_80x24(monkeypatch, tmp_path):
         assert "coletando" in render_texto(app.query_one("#dia").content, 80)
         await pilot.press("pagedown", "k", "r")
         assert chamadas and chamadas[0][0][1:] == ["--motivo", "manual"]
+
+
+@pytest.mark.parametrize("dia,res", [
+    ({"erros": [{"ts": "x", "texto": "a"}], "repos": []}, None),
+    ({"repos": [{"repo": "r", "prs_quebrados": [{"numero": 1, "desde": "ontem"}]}]}, None),
+    ({"repos": []}, {"estado": "ok", "texto": 5, "ts": 1}),
+    ({"repos": [{"repo": "r", "paradas": {"a": 1}}]}, None),
+])
+def test_dia_json_tipo_errado_nao_derruba(dia, res):
+    assert "erro ao desenhar" in render_texto(bloco_dia(dia, res, 3600), 80)
+
+
+def test_dia_cabecalho_mostra_ts_do_texto_e_motivo_ok():
+    res = {"ts": 1700000000, "ts_texto": 1699990000, "estado": "falhou", "motivo": "boom", "texto": "1. x"}
+    assert time.strftime("%H:%M", time.localtime(1699990000)) in render_texto(bloco_dia({"repos": []}, res, 1700000000), 80)
+    res = {"ts": 1700000000, "estado": "ok", "motivo": "nota não gravada: x", "texto": "1. x"}
+    assert "nota não gravada" in render_texto(bloco_dia({"repos": []}, res, 1700000000), 80)
+
+
+async def test_dia_sem_cab_vazio(monkeypatch, tmp_path):
+    monkeypatch.setattr(agents_dash, "DIA_JSON", tmp_path / "x.json")
+    app = Cockpit("x", "dia")
+    async with app.run_test(size=(80, 24)):
+        assert not app.query("#cab")

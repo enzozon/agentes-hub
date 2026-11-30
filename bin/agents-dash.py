@@ -242,13 +242,20 @@ def le_json(caminho: Path) -> dict | None:
         return None
 
 
-def bloco_dia(dia: dict | None, resumo: dict | None, agora: float) -> Group:
+def bloco_dia(dia: dict | None, resumo: dict | None, agora: float) -> Group | Text:
+    try:  # JSON de tipo errado nunca derruba o app
+        return _bloco_dia(dia, resumo, agora)
+    except Exception as e:
+        return Text(f"erro ao desenhar: {e}", style="red3")
+
+
+def _bloco_dia(dia: dict | None, resumo: dict | None, agora: float) -> Group:
     if not dia:
         return Group(Text("coletando… (dia-coleta ainda não rodou)", style="grey50"))
     lt = time.localtime(agora)
     cab = Text(f"DIA · {DIAS_SEMANA[lt.tm_wday]} {time.strftime('%d/%m', lt)}", style="bold")
     r = resumo or {}
-    hora = time.strftime("%H:%M", time.localtime(r.get("ts", 0)))
+    hora = time.strftime("%H:%M", time.localtime(r.get("ts_texto") or r.get("ts", 0)))
     est = r.get("estado")
     if est == "pausado":
         cab.append(f"   resumo pausado: {r.get('motivo', '')}", style="yellow3")
@@ -256,6 +263,8 @@ def bloco_dia(dia: dict | None, resumo: dict | None, agora: float) -> Group:
         cab.append(f"   resumo de {hora} (falhou: {r.get('motivo', '')})", style="red3")
     elif est == "ok":
         cab.append(f"   resumo da IA: {hora}", style="grey58")
+        if r.get("motivo"):
+            cab.append(f" ({r['motivo']})", style="yellow3")
     repos = [x for x in dia.get("repos") or [] if isinstance(x, dict)]
 
     def secao(titulo: str, chave: str, linha) -> list:
@@ -328,11 +337,11 @@ class Cockpit(App):
         self.sessao, self.modo, self.caches = sessao, modo, {}
 
     def compose(self) -> ComposeResult:
-        yield Static(id="cab")
         if self.modo == "dia":
             with VerticalScroll(id="dia-scroll"):
                 yield Static(id="dia")
         else:
+            yield Static(id="cab")
             with TabbedContent(initial="agentes"):
                 for aba, titulo in ABAS:
                     with TabPane(titulo, id=aba), VerticalScroll():
