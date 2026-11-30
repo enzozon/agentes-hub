@@ -2,16 +2,20 @@
 """orq_limite.py — detecta fim de cota dos provedores no texto do painel e escolhe o próximo agente livre.
 
 CLI (estado em <.orq>/limites.json; diretório por --orq, $ORQ_DIR ou ./.orq):
-  orq_limite.py detecta <agente> [--orq D]   lê stdin; sai 1 se não há limite. Se há: registra (uma vez por trecho)
-                                              e imprime "novo|ja<TAB>HH:MM<TAB>trecho".
+  orq_limite.py detecta <agente> [--orq D]        lê stdin; sai 1 se não há limite. Se há: registra
+                                                   e imprime "novo|ja<TAB>HH:MM<TAB>trecho".
+  orq_limite.py limpa <agente> [--orq D]          remove entrada vencida do agente em limites.json.
   orq_limite.py livre [--excluir a,b] [--orq D]   imprime o próximo agente livre ou sai 1.
-  orq_limite.py status <agente> [--orq D]    imprime HH:MM da volta e sai 0 se bloqueado; senão sai 1.
-  orq_limite.py volta-min [--orq D]          imprime o epoch da menor volta futura; sai 1 se nenhuma.
-  orq_limite.py log <tipo> <resumo>          linha no daily log do DevVault ($ORQ_DEVVAULT); ignora se não existir.
+  orq_limite.py status <agente> [--orq D]         imprime HH:MM da volta e sai 0 se bloqueado; senão sai 1.
+  orq_limite.py volta-min [--excluir a,b] [--orq D]  imprime o epoch da menor volta futura; sai 1 se nenhuma.
+  orq_limite.py log <tipo> <resumo>               linha no daily log do DevVault ($ORQ_DEVVAULT); ignora se não existir.
 Só stdlib.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+import fcntl
+import hashlib
 import json
 import os
 import re
@@ -23,31 +27,37 @@ from zoneinfo import ZoneInfo
 ORDEM = ("codex", "agy", "claude")
 SEM_HORA_MIN = 60
 SECAO_LOG = "## Limites dos provedores (orq)"
+DEVVAULT_PADRAO = "/mnt/c/Users/user/Documents/DevVault"
 
 SINAIS = re.compile(
     r"hit your (?:session |weekly |usage )?limit|usage limit reached|\d+-hour limit reached"
-    r"|RESOURCE_EXHAUSTED|exhausted your capacity|quota (?:exceeded|exhausted)|\b429\b"
+    r"|RESOURCE_EXHAUSTED|exhausted your capacity|quota (?:limit )?(?:exceeded|exhausted)"
+    r"|(?:API Error|HTTP|status|error)[:\s]+429\b|\b429\b.{0,30}(?:Too Many Requests|RESOURCE_EXHAUSTED|rate|quota)"
     r"|rate.?limit(?:ed| exceeded)",
     re.IGNORECASE,
 )
 HORA = re.compile(
-    r"(?:try again at|resets?(?: at)?)\s+(\d{1,2})(?::(\d{2}))?\s*([ap])?\.?\s*m?\.?(?:\s*\(([\w/+-]+)\))?",
+    r"(?:try again at|resets?(?: at)?)\s+(\d{1,2})(?::(\d{2}))?(?:\s*([ap])\.?\s*m\b\.?)?(?:\s*\(([\w/+-]+)\))?",
     re.IGNORECASE,
 )
-DURACAO = re.compile(r"after\s+((?:\d+\s*[hms]\s*)+)", re.IGNORECASE)
+_UNIDADE = r"(?:days?|hours?|minutes?|seconds?|d|h|m|s)(?![a-zA-Z])"
+DURACAO = re.compile(rf"\b(?:after|in)\s+((?:\d+\s*{_UNIDADE}\s*)+)", re.IGNORECASE)
+_PARTE_DURACAO = re.compile(rf"(\d+)\s*({_UNIDADE})", re.IGNORECASE)
 
 
 def _hora_volta(texto: str, agora: datetime) -> datetime | None:
     m = DURACAO.search(texto)
     if m:
-        seg = {"h": 3600, "m": 60, "s": 1}
-        total = sum(int(n) * seg[u.lower()] for n, u in re.findall(r"(\d+)\s*([hms])", m.group(1), re.I))
-        return agora + timedelta(seconds=total)
+        seg = {"d": 86400, "h": 3600, "m": 60, "s": 1}
+        total = sum(int(n) * seg[u[0].lower()] for n, u in _PARTE_DURACAO.findall(m.group(1)))
+        return agora + timedelta(seconds=total) if total > 0 else None
     m = HORA.search(texto)
     if not m:
         return None
     h, mi, ap, tz = int(m.group(1)), int(m.group(2) or 0), (m.group(3) or "").lower(), m.group(4)
     if ap:
+        if h == 0 or h > 12:
+            return None
         h = h % 12 + (12 if ap == "p" else 0)
     if h > 23 or mi > 59:
         return None
@@ -64,6 +74,11 @@ def _hora_volta(texto: str, agora: datetime) -> datetime | None:
     return alvo
 
 
+def _hash_tela(texto: str) -> str:
+    norm = "\n".join(linha.rstrip() for linha in texto.splitlines()).strip()
+    return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
+
+
 def detectar(texto: str, agora: datetime) -> dict | None:
     junto = " ".join(texto.split())  # mensagens quebradas em linhas pelo terminal
     m = SINAIS.search(junto)
@@ -75,18 +90,23 @@ def detectar(texto: str, agora: datetime) -> dict | None:
 
 
 def _dt(v) -> datetime | None:
-    if isinstance(v, datetime) or v is None:
-        return v
-    try:
-        return datetime.fromisoformat(v)
-    except (TypeError, ValueError):
+    if v is None:
         return None
+    if isinstance(v, datetime):
+        dt = v
+    else:
+        try:
+            dt = datetime.fromisoformat(v)
+        except (TypeError, ValueError):
+            return None
+    return dt.astimezone() if dt.tzinfo is None else dt
 
 
 def proximo_livre(estado: dict, agora: datetime, excluir: set[str]) -> str | None:
+    ref = _dt(agora)
     for ag in ORDEM:
         volta = _dt((estado.get(ag) or {}).get("volta"))
-        if ag not in excluir and not (volta and volta > agora):
+        if ag not in excluir and not (volta and volta > ref):
             return ag
     return None
 
@@ -97,17 +117,43 @@ def _orq_dir(args: list[str]) -> Path:
     return Path(os.environ.get("ORQ_DIR") or ".orq")
 
 
+def _excluir(args: list[str]) -> set[str]:
+    if "--excluir" not in args:
+        return set()
+    i = args.index("--excluir") + 1
+    if i >= len(args):
+        return set()
+    return {x.strip() for x in args[i].split(",") if x.strip()}
+
+
+@contextmanager
+def _lock(orq: Path):
+    orq.mkdir(parents=True, exist_ok=True)
+    with (orq / "limites.json.lock").open("a+", encoding="utf-8") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
 def _ler(orq: Path) -> dict:
     try:
-        return json.loads((orq / "limites.json").read_text())
+        return json.loads((orq / "limites.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
 
 
-def _gravar(orq: Path, estado: dict) -> None:
-    tmp = orq / "limites.json.tmp"
-    tmp.write_text(json.dumps(estado, ensure_ascii=False, indent=1))
+def _escrever(orq: Path, estado: dict) -> None:
+    orq.mkdir(parents=True, exist_ok=True)
+    tmp = orq / f"limites.json.{os.getpid()}.tmp"
+    tmp.write_text(json.dumps(estado, ensure_ascii=False, indent=1), encoding="utf-8")
     tmp.replace(orq / "limites.json")
+
+
+def _gravar(orq: Path, estado: dict) -> None:
+    with _lock(orq):
+        _escrever(orq, estado)
 
 
 def registrar_log(tipo: str, resumo: str, agora: datetime, vault: Path) -> bool:
@@ -115,7 +161,17 @@ def registrar_log(tipo: str, resumo: str, agora: datetime, vault: Path) -> bool:
     if not pasta.is_dir():
         return False
     arq = pasta / f"{agora:%Y-%m-%d}.md"
-    linhas = arq.read_text().splitlines() if arq.exists() else []
+    if arq.exists():
+        linhas = arq.read_text(encoding="utf-8").splitlines()
+    else:
+        linhas = [
+            "---",
+            "type: daily",
+            f"date: {agora:%Y-%m-%d}",
+            "tags: [daily]",
+            "ai-first: true",
+            "---",
+        ]
     nova = f"- {agora:%H:%M} {tipo}: {resumo}"
     if SECAO_LOG not in linhas:
         linhas += (["", SECAO_LOG] if linhas else [SECAO_LOG])
@@ -125,7 +181,9 @@ def registrar_log(tipo: str, resumo: str, agora: datetime, vault: Path) -> bool:
     while i > linhas.index(SECAO_LOG) + 1 and not linhas[i - 1].strip():
         i -= 1
     linhas.insert(i, nova)
-    arq.write_text("\n".join(linhas) + "\n")
+    tmp = pasta / f".{arq.name}.{os.getpid()}.tmp"
+    tmp.write_text("\n".join(linhas) + "\n", encoding="utf-8")
+    tmp.replace(arq)
     return True
 
 
@@ -133,31 +191,61 @@ def main(argv: list[str]) -> int:
     agora = datetime.now().astimezone()
     cmd = argv[0] if argv else ""
     if cmd == "log" and len(argv) >= 3:
-        registrar_log(argv[1], argv[2], agora, Path(os.environ.get("ORQ_DEVVAULT") or "/mnt/c/Users/user/Documents/DevVault"))
+        vault = os.environ.get("ORQ_DEVVAULT", DEVVAULT_PADRAO).strip()
+        if vault:
+            registrar_log(argv[1], argv[2], agora, Path(vault))
         return 0
     orq = _orq_dir(argv)
-    estado = _ler(orq)
     if cmd == "detecta" and len(argv) >= 2:
-        ag, r = argv[1], detectar(sys.stdin.read(), agora)
+        ag, texto = argv[1], sys.stdin.read()
+        r = detectar(texto, agora)
         if not r:
             return 1
-        atual = estado.get(ag) or {}
-        volta_atual = _dt(atual.get("volta"))
-        # mesmo trecho = mesma mensagem ainda na tela (inclusive depois de vencida): não registra de novo
-        if volta_atual and volta_atual > agora:
-            print(f"ja\t{volta_atual:%H:%M}\t{atual.get('trecho', '')}")
-            return 0
-        if atual.get("trecho") == r["trecho"]:  # mensagem antiga ainda na tela, volta vencida: livre
-            return 1
-        volta = r["volta"] or agora + timedelta(minutes=SEM_HORA_MIN)
-        estado[ag] = {"desde": agora.isoformat(timespec="seconds"), "volta": volta.isoformat(timespec="seconds"),
-                      "trecho": r["trecho"]}
-        _gravar(orq, estado)
+        tela_hash = _hash_tela(texto)
+        with _lock(orq):
+            estado = _ler(orq)
+            atual = estado.get(ag) or {}
+            volta_atual = _dt(atual.get("volta"))
+            if volta_atual and volta_atual > agora:
+                print(f"ja\t{volta_atual:%H:%M}\t{atual.get('trecho', '')}")
+                return 0
+            if atual:
+                if r["volta"] is None:
+                    mesma_tela = atual.get("tela") == tela_hash if "tela" in atual else atual.get("trecho") == r["trecho"]
+                    if mesma_tela:
+                        return 1
+                else:
+                    if "tela" in atual and atual.get("tela") == tela_hash:
+                        return 1
+                    if volta_atual:
+                        rv = r["volta"].astimezone(agora.tzinfo)
+                        va = volta_atual.astimezone(agora.tzinfo)
+                        if (rv.hour, rv.minute) == (va.hour, va.minute):
+                            return 1
+            volta = r["volta"] or agora + timedelta(minutes=SEM_HORA_MIN)
+            estado[ag] = {
+                "desde": agora.isoformat(timespec="seconds"),
+                "volta": volta.isoformat(timespec="seconds"),
+                "trecho": r["trecho"],
+                "tela": tela_hash,
+            }
+            _escrever(orq, estado)
         print(f"novo\t{volta:%H:%M}\t{r['trecho']}")
         return 0
+    if cmd == "limpa" and len(argv) >= 2:
+        ag = argv[1]
+        if (orq / "limites.json").exists():
+            with _lock(orq):
+                estado = _ler(orq)
+                if ag in estado:
+                    volta = _dt((estado.get(ag) or {}).get("volta"))
+                    if not (volta and volta > agora):
+                        del estado[ag]
+                        _escrever(orq, estado)
+        return 0
+    estado = _ler(orq)
     if cmd == "livre":
-        exc = set(argv[argv.index("--excluir") + 1].split(",")) if "--excluir" in argv else set()
-        ag = proximo_livre(estado, agora, exc)
+        ag = proximo_livre(estado, agora, _excluir(argv))
         if ag:
             print(ag)
         return 0 if ag else 1
@@ -168,7 +256,12 @@ def main(argv: list[str]) -> int:
             return 0
         return 1
     if cmd == "volta-min":
-        voltas = [v for v in (_dt((e or {}).get("volta")) for e in estado.values()) if v and v > agora]
+        exc = _excluir(argv)
+        voltas = [
+            v
+            for ag, e in estado.items()
+            if ag not in exc and (v := _dt((e or {}).get("volta"))) and v > agora
+        ]
         if not voltas:
             return 1
         print(int(min(voltas).timestamp()))

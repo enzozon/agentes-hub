@@ -39,7 +39,7 @@ orq_limite() { python3 -I "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/orq_l
 orq_checa_limite() { # orq_checa_limite <dir .orq> <agente> [tarefa] — 0 = bloqueado (registra uma vez: limites.json, evento, daily log)
   local p tela out tipo hora trecho
   p="$(orq_painel "$2")"; [ -n "$p" ] || return 1
-  tela="$(tmux capture-pane -p -t "$p" 2>/dev/null | { grep -v '^[[:space:]]*$' || true; } | tail -10)"
+  tela="$(tmux capture-pane -p -t "$p" 2>/dev/null | { grep -v '^[[:space:]]*$' || true; } | tail -15)"
   # agente trabalhando: o texto na tela é da tarefa (pode citar "429"/"limit"), não aviso de cota
   grep -qE 'esc to (interrupt|cancel)|Working \(' <<<"$tela" && return 1
   out="$(orq_limite detecta "$2" --orq "$1" <<<"$tela")" || return 1

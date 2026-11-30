@@ -73,7 +73,7 @@ def test_cli_detecta_registra_uma_vez(tmp_path, monkeypatch, capsys):
     assert orq_limite.main(["detecta", "agy", "--orq", str(tmp_path)]) == 0
     assert capsys.readouterr().out.startswith("novo\t")
     est = json.loads((tmp_path / "limites.json").read_text())
-    assert set(est["agy"]) == {"desde", "volta", "trecho"}
+    assert set(est["agy"]) == {"desde", "volta", "trecho", "tela"}
     monkeypatch.setattr("sys.stdin", __import__("io").StringIO("[API Error: 429 RESOURCE_EXHAUSTED]"))
     assert orq_limite.main(["detecta", "agy", "--orq", str(tmp_path)]) == 0
     assert capsys.readouterr().out.startswith("ja\t")
@@ -105,3 +105,126 @@ def test_cli_mensagem_antiga_com_volta_vencida_nao_bloqueia(tmp_path, monkeypatc
     monkeypatch.setattr("sys.stdin", __import__("io").StringIO(texto))
     assert orq_limite.main(["detecta", "agy", "--orq", str(tmp_path)]) == 1
     assert orq_limite.main(["status", "agy", "--orq", str(tmp_path)]) == 1
+
+
+def test_item1_redeteccao_apos_volta_vencida_e_limpa(tmp_path, monkeypatch, capsys):
+    # Com hora (mesmo trecho truncado): só re-bloqueia se a nova hora calculada diferir
+    monkeypatch.setattr("sys.stdin", __import__("io").StringIO(CODEX))
+    assert orq_limite.main(["detecta", "codex", "--orq", str(tmp_path)]) == 0
+    capsys.readouterr()
+    arq = tmp_path / "limites.json"
+    est = json.loads(arq.read_text(encoding="utf-8"))
+    volta_ant = datetime.fromisoformat(est["codex"]["volta"]) - timedelta(days=2)
+    est["codex"]["volta"] = volta_ant.isoformat(timespec="seconds")
+    arq.write_text(json.dumps(est), encoding="utf-8")
+
+    monkeypatch.setattr("sys.stdin", __import__("io").StringIO(CODEX))
+    assert orq_limite.main(["detecta", "codex", "--orq", str(tmp_path)]) == 1
+    monkeypatch.setattr("sys.stdin", __import__("io").StringIO("status atualizado\n" + CODEX))
+    assert orq_limite.main(["detecta", "codex", "--orq", str(tmp_path)]) == 1
+
+    codex_novo = CODEX.replace("12:53\nPM", "4:15\nPM")
+    monkeypatch.setattr("sys.stdin", __import__("io").StringIO(codex_novo))
+    assert orq_limite.main(["detecta", "codex", "--orq", str(tmp_path)]) == 0
+    assert capsys.readouterr().out.startswith("novo\t16:15\t")
+
+    # Sem hora: só re-bloqueia se a entrada estiver vencida E a tela mudou
+    texto = "[API Error: 429 RESOURCE_EXHAUSTED]"
+    monkeypatch.setattr("sys.stdin", __import__("io").StringIO(texto))
+    assert orq_limite.main(["detecta", "agy", "--orq", str(tmp_path)]) == 0
+    capsys.readouterr()
+    est = json.loads(arq.read_text(encoding="utf-8"))
+    est["agy"]["volta"] = "2000-01-01T00:00:00+00:00"
+    arq.write_text(json.dumps(est), encoding="utf-8")
+
+    monkeypatch.setattr("sys.stdin", __import__("io").StringIO(texto))
+    assert orq_limite.main(["detecta", "agy", "--orq", str(tmp_path)]) == 1
+    monkeypatch.setattr("sys.stdin", __import__("io").StringIO("nova saida\n" + texto))
+    assert orq_limite.main(["detecta", "agy", "--orq", str(tmp_path)]) == 0
+    assert capsys.readouterr().out.startswith("novo\t")
+
+    # limpa remove entrada vencida, mas preserva bloqueio ativo
+    est = json.loads(arq.read_text(encoding="utf-8"))
+    est["agy"]["volta"] = "2000-01-01T00:00:00+00:00"
+    arq.write_text(json.dumps(est), encoding="utf-8")
+    assert orq_limite.main(["limpa", "agy", "--orq", str(tmp_path)]) == 0
+    assert orq_limite.main(["limpa", "codex", "--orq", str(tmp_path)]) == 0
+    est = json.loads(arq.read_text(encoding="utf-8"))
+    assert "agy" not in est and "codex" in est
+
+
+def test_item3_volta_min_excluir(tmp_path, capsys):
+    agora = datetime.now().astimezone()
+    v1 = (agora + timedelta(minutes=15)).replace(microsecond=0)
+    v2 = (agora + timedelta(minutes=45)).replace(microsecond=0)
+    (tmp_path / "limites.json").write_text(
+        json.dumps({"codex": {"volta": v1.isoformat()}, "agy": {"volta": v2.isoformat()}}),
+        encoding="utf-8",
+    )
+    assert orq_limite.main(["volta-min", "--orq", str(tmp_path)]) == 0
+    assert int(capsys.readouterr().out.strip()) == int(v1.timestamp())
+    assert orq_limite.main(["volta-min", "--excluir", "codex", "--orq", str(tmp_path)]) == 0
+    assert int(capsys.readouterr().out.strip()) == int(v2.timestamp())
+    assert orq_limite.main(["volta-min", "--excluir", "codex,agy", "--orq", str(tmp_path)]) == 1
+
+
+def test_item4_regex_hora_am_pm_e_limites():
+    agora = datetime(2026, 11, 30, 9, 0)
+    # Falso positivo de AM/PM: "and" / "please" não podem virar AM/PM
+    r = detectar("5-hour limit reached · resets at 15:00 and wait", agora)
+    assert r["volta"] == datetime(2026, 11, 30, 15, 0)
+    r2 = detectar("5-hour limit reached · resets at 10:00 please wait", agora)
+    assert r2["volta"] == datetime(2026, 11, 30, 10, 0)
+    # h == 0 ou h > 12 com AM/PM devem ser rejeitados
+    assert detectar("hit your usage limit · resets at 0:30 am", agora)["volta"] is None
+    assert detectar("hit your usage limit · resets at 13:00 pm", agora)["volta"] is None
+    assert detectar("hit your usage limit · resets at 15pm", agora)["volta"] is None
+
+
+def test_item5_429_com_contexto_e_quota_limit_exceeded():
+    agora = datetime(2026, 11, 30, 10, 0)
+    for falso in ("429 passed in 3.2s", "app.py:429"):
+        assert detectar(falso, agora) is None, falso
+    for real in (
+        "Model quota limit exceeded",
+        "HTTP 429",
+        "status: 429",
+        "429 Too Many Requests",
+        "API Error: 429",
+    ):
+        assert detectar(real, agora) is not None, real
+
+
+def test_item6_duracao_fronteira_unidades_e_zero():
+    agora = datetime(2026, 11, 30, 10, 0)
+    assert detectar("quota exceeded, retry after 30 ms", agora)["volta"] is None
+    assert detectar("quota exceeded, retry after 1 month", agora)["volta"] is None
+    assert detectar("quota exceeded, retry after 0s", agora)["volta"] is None
+    assert detectar("quota exceeded, reset in 2 hours 30 minutes", agora)["volta"] == agora + timedelta(hours=2, minutes=30)
+    assert detectar("quota exceeded, reset after 1d 2h 30m", agora)["volta"] == agora + timedelta(days=1, hours=2, minutes=30)
+    assert detectar("quota exceeded, reset in 1 day 5 seconds", agora)["volta"] == agora + timedelta(days=1, seconds=5)
+
+
+def test_item7_registrar_log_frontmatter_e_devvault_vazio(tmp_path, monkeypatch):
+    agora = datetime(2026, 11, 30, 10, 5)
+    (tmp_path / "99-Daily-Logs").mkdir()
+    assert registrar_log("limite", "codex bloqueado até 12:53", agora, tmp_path) is True
+    arq = tmp_path / "99-Daily-Logs/2026-11-30.md"
+    conteudo = arq.read_text(encoding="utf-8")
+    assert conteudo.startswith(
+        "---\ntype: daily\ndate: 2026-11-30\ntags: [daily]\nai-first: true\n---\n\n"
+        "## Limites dos provedores (orq)\n- 10:05 limite: codex bloqueado até 12:53\n"
+    )
+    # ORQ_DEVVAULT vazio não grava em lugar nenhum
+    chamou = []
+    monkeypatch.setenv("ORQ_DEVVAULT", "")
+    monkeypatch.setattr(orq_limite, "registrar_log", lambda *a, **k: chamou.append(a) or True)
+    assert orq_limite.main(["log", "limite", "teste"]) == 0
+    assert chamou == []
+
+
+def test_item10_dt_naive_com_agora_aware(tmp_path):
+    fut_naive = (datetime.now() + timedelta(hours=1)).replace(microsecond=0).isoformat()
+    (tmp_path / "limites.json").write_text(json.dumps({"codex": {"volta": fut_naive}}), encoding="utf-8")
+    assert orq_limite.main(["status", "codex", "--orq", str(tmp_path)]) == 0
+    assert orq_limite.main(["volta-min", "--orq", str(tmp_path)]) == 0
