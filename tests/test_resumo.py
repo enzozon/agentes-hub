@@ -61,3 +61,48 @@ def test_resumo_claude_falha_mantem_texto(tmp_path, monkeypatch):
     assert m.main(["--motivo", "manual"]) == 0
     r = json.loads(arq.read_text())
     assert r["estado"] == "falhou" and r["texto"] == "antigo" and r["motivo"]
+
+
+def _carrega(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("DEVVAULT_DIR", str(tmp_path / "vault"))
+    arq = tmp_path / ".cache/agents-dash/dia-resumo.json"
+    arq.parent.mkdir(parents=True)
+    monkeypatch.setattr(cockpit_lib, "RESUMO_JSON", arq)
+    monkeypatch.setattr(cockpit_lib, "SNAPS", tmp_path / "snaps")
+    monkeypatch.setattr(cockpit_lib, "DIA_JSON", tmp_path / "dia.json")
+    spec = importlib.util.spec_from_loader("dia_resumo", importlib.machinery.SourceFileLoader("dia_resumo", str(RAIZ / "bin/dia-resumo")))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m, arq
+
+
+def _fake_claude(tmp_path, monkeypatch, marca):
+    bin_ = tmp_path / "fakebin"
+    bin_.mkdir()
+    f = bin_ / "claude"
+    f.write_text(f"#!/bin/sh\ntouch {marca}\nprintf '1. ligar para 123.456.789-09\\n2. y\\n'\n")
+    f.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_}:/usr/bin:/bin")
+
+
+def test_resumo_ok_mascara_grava_nota_e_trava(tmp_path, monkeypatch):
+    m, arq = _carrega(tmp_path, monkeypatch)
+    _fake_claude(tmp_path, monkeypatch, tmp_path / "chamou")
+    assert m.main(["--motivo", "ci"]) == 0
+    r = json.loads(arq.read_text())
+    assert r["estado"] == "ok" and "[CPF]" in r["texto"] and "123.456" not in r["texto"] and "\n2. y" in r["texto"]
+    nota = next((tmp_path / "vault/99-Daily-Logs").glob("*.md")).read_text()
+    assert "## Cockpit do dia" in nota and "[CPF]" in nota and "123.456" not in nota
+    assert (arq.parent / "dia-resumo.trava-ci").exists()
+
+
+def test_resumo_lock_ocupado_nao_chama_claude(tmp_path, monkeypatch):
+    import fcntl
+    m, arq = _carrega(tmp_path, monkeypatch)
+    marca = tmp_path / "chamou"
+    _fake_claude(tmp_path, monkeypatch, marca)
+    with open(arq.parent / "dia-resumo.lock", "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        assert m.main(["--motivo", "manual"]) == 0
+    assert not marca.exists() and not arq.exists()

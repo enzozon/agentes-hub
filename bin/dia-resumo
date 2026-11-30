@@ -43,9 +43,13 @@ def nota_vault(texto: str) -> None:
     arq.parent.mkdir(parents=True, exist_ok=True)
     atual = arq.read_text(encoding="utf-8") if arq.exists() else ""  # relê logo antes de gravar
     fd, tmp = tempfile.mkstemp(dir=arq.parent, prefix=".cockpit-")
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(c.atualiza_secao(atual, texto, hoje))
-    os.replace(tmp, arq)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(c.atualiza_secao(atual, texto, hoje))
+        os.replace(tmp, arq)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -80,7 +84,7 @@ def main(argv: list[str] | None = None) -> int:
     except (FileNotFoundError, subprocess.TimeoutExpired) as e:
         grava("falhou", c.mask(f"{type(e).__name__}: {e}")[:200], mot)
         return 0
-    texto = r.stdout.strip()
+    texto = c.mask(r.stdout.strip())
     if r.returncode != 0 or not texto:
         linha = (r.stderr.strip().splitlines() or [f"saída {r.returncode} sem texto"])[0]
         grava("falhou", c.mask(linha)[:200], mot)
@@ -88,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
     grava("ok", "", mot, texto)
     try:
         nota_vault(texto)
-    except OSError as e:
+    except (OSError, ValueError) as e:
         grava("ok", c.mask(f"nota não gravada: {e}")[:200], mot, texto)
     trava.touch()
     return 0
