@@ -15,7 +15,7 @@ from pathlib import Path
 
 from rich.text import Text
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "painel"))
+sys.path.append(str(Path(__file__).resolve().parent.parent / "painel"))
 from serve import mask  # noqa: E402  (guarda LGPD: CPF/e-mail)
 
 HOME = Path.home()
@@ -378,21 +378,14 @@ def poda_erros(dias: int = 7, agora: float | None = None, arq: Path = ERROS) -> 
     """Remove linhas mais velhas que `dias` (reescrita atômica). Devolve quantas removeu."""
     agora = time.time() if agora is None else agora
     try:
-        brutas = arq.read_text(encoding="utf-8", errors="replace").splitlines()
+        total = len(arq.read_text(encoding="utf-8", errors="replace").splitlines())
     except OSError:
         return 0
     corte = agora - dias * 86400
-    manter = []
-    for ln in brutas:
-        try:
-            e = json.loads(ln)
-            if isinstance(e, dict) and e.get("ts", 0) >= corte:
-                manter.append(ln)
-        except json.JSONDecodeError:
-            pass
-    if len(manter) == len(brutas):
+    manter = [e for e in _le_erros(arq) if e["ts"] >= corte]
+    if len(manter) == total:
         return 0
     tmp = arq.with_suffix(".tmp")
-    tmp.write_text("".join(ln + "\n" for ln in manter), encoding="utf-8")
+    tmp.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in manter), encoding="utf-8")
     os.replace(tmp, arq)
-    return len(brutas) - len(manter)
+    return total - len(manter)

@@ -46,3 +46,17 @@ def test_erro_registra_bash(tmp_path):
     subprocess.run([BIN / "erro-registra", "vigia", "aviso", "codex", "caiu"], env=env, check=True)
     linha = json.loads((tmp_path / ".local/state/agentes-hub/erros.jsonl").read_text())
     assert (linha["origem"], linha["nivel"], linha["texto"]) == ("vigia", "aviso", "codex caiu")
+
+
+def test_erro_registra_sem_args_sai_0(tmp_path):
+    env = {**os.environ, "HOME": str(tmp_path)}
+    assert subprocess.run([BIN / "erro-registra"], env=env).returncode == 0
+    assert not (tmp_path / ".local/state/agentes-hub/erros.jsonl").exists()
+
+
+def test_poda_ignora_ts_string(tmp_path):
+    arq = tmp_path / "erros.jsonl"
+    arq.write_text('{"ts": "abc", "origem": "a", "nivel": "erro", "texto": "x"}\n')
+    registra_erro("b", "erro", "y", ts=100.0, arq=arq)
+    assert poda_erros(7, agora=200.0, arq=arq) == 1
+    assert [e["origem"] for e in erros_desde(1e9, agora=300.0, arq=arq)] == ["b"]
