@@ -60,3 +60,31 @@ def test_poda_ignora_ts_string(tmp_path):
     registra_erro("b", "erro", "y", ts=100.0, arq=arq)
     assert poda_erros(7, agora=200.0, arq=arq) == 1
     assert [e["origem"] for e in erros_desde(1e9, agora=300.0, arq=arq)] == ["b"]
+
+
+def test_prs_painel_ignora_repos(monkeypatch, tmp_path):
+    import cockpit_lib
+    import json as _json
+    (tmp_path / ".config/agents-dash").mkdir(parents=True)
+    (tmp_path / ".config/agents-dash/prs-ignorar").write_text("# comentário\ntato\nenzozon/cotafrete\n")
+    monkeypatch.setattr(cockpit_lib, "HOME", tmp_path)
+    monkeypatch.setattr(cockpit_lib, "sh", lambda *a, **k: "enzozon\n")
+    repo = lambda n: {"name": n, "nameWithOwner": f"enzozon/{n}"}  # noqa: E731
+
+    class R:
+        returncode, stderr = 0, ""
+
+        def __init__(self, dados):
+            self.stdout = _json.dumps(dados)
+
+    def run(cmd, **k):
+        if "--merged" in cmd:
+            return R([{"number": 1, "title": "m", "repository": repo("tato"), "closedAt": "x"},
+                      {"number": 2, "title": "m", "repository": repo("crm-schmid"), "closedAt": "y"}])
+        if cmd[1] == "search":
+            return R([{"repository": repo(n)} for n in ("tato", "cotafrete", "crm-schmid")])
+        return R([{"number": 35, "title": "t", "statusCheckRollup": [], "isDraft": False, "updatedAt": "z"}])
+    monkeypatch.setattr(cockpit_lib.subprocess, "run", run)
+    d = cockpit_lib.gh_prs_painel("/x")
+    assert [p["repo"] for p in d["abertos"]] == ["crm-schmid"]
+    assert [p["repo"] for p in d["mesclados"]] == ["crm-schmid"]
