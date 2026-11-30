@@ -9,11 +9,11 @@ Cockpit dos agentes no WSL: Claude Code + OpenAI Codex + Antigravity (`agy`) lad
 | `bin/tmux-dev <sessão> <dir>` | Sessão tmux: janelas `painel`, `dia`, `main` (claude, codex, agy) e `logs` |
 | `bin/agents-dash [sessão]` | Painel ao vivo em 6 abas: Agentes, Fila, Mensagens, PRs, Project, Cotas. Com `--dia`: tela do Dia |
 | `bin/cockpit_lib.py` | Coleta compartilhada do painel e log de erros (`~/.local/state/agentes-hub/erros.jsonl`, 7 dias) |
-| `bin/dia-coleta` | Coleta sem IA para `~/.cache/agents-dash/dia.json` (timer a cada 2 min, no claude-config) |
+| `bin/dia-coleta` | Coleta sem IA para `~/.cache/agents-dash/dia.json` (timer a cada 2 min, definido no claude-config em `bootstrap/80-sempre-ligado.sh`, PR separado) |
 | `bin/dia-resumo --motivo {agenda,ci,manual}` | Resumo do dia com Haiku (`claude -p`); grava `dia-resumo.json` e a seção `## Cockpit do dia` do daily do DevVault |
 | `bin/erro-registra <origem> <nível> <texto…>` | Registra um erro no log do cockpit |
 | `bin/claude-statusline` | Statusline do Claude (modelo, contexto, limites 5 h/7 d) + snapshot para o painel |
-| `bin/tmux-focus <papel>` | Foca/amplia um painel pelo papel (usado por `Alt+1..4` e pelo painel) |
+| `bin/tmux-focus <papel>` | Foca/amplia um painel pelo papel (usado por `Alt+0..5` e pelo painel) |
 | `bin/agy-task <Tn>` / `bin/agy-wait <Tn>` | Delegam `.tasks/<Tn>.md` ao painel do agy e esperam o `.done` |
 | `bin/agentes-limpar [--tudo]` | Encerra processos órfãos do Codex (brokers de worktrees apagados; `--tudo` inclui o daemon) |
 | `tmux/agentes-hub.conf` | Cores por agente, barra de atalhos, `Alt+1..4` / `Alt+0` (painel) / `Alt+5` (dia) |
