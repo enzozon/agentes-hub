@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --quiet --script
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["rich>=13"]
+# dependencies = ["rich>=13", "textual>=8.2,<9"]
 # ///
 """agents-dash — painel ao vivo do orquestrador e dos executores (claude, codex, agy).
 
@@ -9,36 +9,32 @@ Mostra: semáforo, tarefa atual, contexto e última ação de cada agente; cota 
 e reset); fila de tarefas e linha do tempo de mensagens do .orq/; PRs/CI; cards do Project; subagentes.
 Lê só arquivos locais e o gh (cache). Nunca lê credenciais.
 
-Teclas: 0 painel · 1 claude · 2 codex · 3 agy · 4 logs · q sair
-Uso: agents-dash [sessão]   (padrão: sessão tmux atual, senão crm-dev)
+Teclas: 1-6 abas · Tab/Shift+Tab · j/k PgUp/PgDn rolam · q sai (Alt+1..5 do tmux focam agentes/dia)
+Uso: agents-dash [sessão] [--dia]   (padrão: sessão tmux atual, senão crm-dev)
 """
 from __future__ import annotations
 
 import json
 import os
 import re
-import select
-import shutil
-import subprocess
 import sys
-import termios
 import time
-import tty
 from pathlib import Path
 
 from rich.console import Group
-from rich.layout import Layout
-from rich.live import Live
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import VerticalScroll
+from textual.widgets import Static, TabbedContent, TabPane
 
 INTERVALO = 2.0
-FOCUS = shutil.which("tmux-focus") or str(Path.home() / ".local/bin/tmux-focus")
 ESPERA_RE = re.compile(r"Do you want|Allow (this|command)|Approve|approval|\(y/n\)|❯ 1\.|Yes, allow|Esc to cancel|permission", re.I)
 
 from cockpit_lib import (  # noqa: E402
-    COR, HOME, Cache, ate, barra, corta, cotas_claude, dados_claude, dados_codex, dados_orq, dados_sistema,
+    COR, HOME, Cache, ate, barra, cotas_claude, dados_claude, dados_codex, dados_orq, dados_sistema,
     gh_project, gh_prs, idade, paineis, sessao_alvo, sh, snapshots, tail_json, tarefa_atual, tela,
 )
 
@@ -71,60 +67,131 @@ def card(nome: str, papel: str, estado: str, linhas: list, pane: dict | None, te
 def linha_tarefa(t: dict | None) -> Text:
     if not t:
         return Text("sem tarefa", style="grey50")
-    return Text(f"{t['id']} · {corta(t['titulo'], 34)} · {idade(t['inicio'])}", style="bold")
+    return Text(f"{t['id']} · {t['titulo']} · {idade(t['inicio'])}", style="bold")
 
 
-def render(sessao: str, caches: dict) -> Layout:
-    pn = paineis(sessao, "orq")
-    cwd = (pn.get("claude") or pn.get("painel") or {}).get("cwd") or os.getcwd()
-    raiz = Path(sh("git", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir").strip().removesuffix("/.git") or cwd)
-    snaps = snapshots()
-    por_nome = {}
-    for s in snaps:
-        por_nome.setdefault(s.get("session_name") or "", s)
-    orq = dados_orq(raiz)
-    cx = dados_codex(raiz)
-    si = dados_sistema()
-    c_prs = caches.setdefault("prs", Cache(60, lambda: gh_prs(str(raiz))))
-    prs = c_prs.get()
-    proj = caches.setdefault("proj", Cache(120, lambda: gh_project(str(raiz)))).get()
+def cabecalho(sessao: str, raiz: Path, si: dict) -> Text:
+    cab = Text()
+    cab.append(f" {sessao} ", style="bold black on yellow1")
+    cab.append(f"  {raiz.name}  ", style="bold")
+    cab.append(f"RAM {si['ram']:.1f}/{si['ram_t']:.1f} GiB  ", style="red3" if si["ram"] > 7 else "green3")
+    if si["livre"] is not None:
+        cab.append(f"C: {si['livre']:.0f} GB  ", style="grey70")
+    cab.append("PG ● ligado" if si["pg"] else "PG ○ parado", style="green3" if si["pg"] else "grey58")
+    cab.append(f"   {time.strftime('%H:%M:%S')}", style="grey50")
+    return cab
 
+
+def bloco_agentes(pn: dict, por_nome: dict, orq: dict, cx: dict, raiz: Path) -> Group:
+    """Cards um embaixo do outro; o texto quebra linha (sem truncar)."""
     cards = []
-    # orquestrador e executor (Claude)
-    for nome, papel, tecla, chave in (("ORQUESTRADOR", "orquestrador", "janela à esquerda", "orquestrador"), ("CLAUDE executor", "claude", "tecla 1", "executor")):
+    for nome, papel, tecla, chave in (("ORQUESTRADOR", "orquestrador", "Alt+1", "orquestrador"), ("CLAUDE executor", "claude", "Alt+2", "executor")):
         c = dados_claude(por_nome.get(chave))
         snap = c.get("snap") or {}
         ctx = (snap.get("context_window") or {}).get("used_percentage")
         pane = pn.get(papel)
         est = semaforo(pane, bool(c.get("rodando")), c.get("mtime"))
-        ls = [Text.assemble(("tarefa  ", "grey58"), linha_tarefa(tarefa_atual(orq, "claude")) if papel == "claude" else Text(f"{len([t for t in orq['tarefas'] if t['status'] == 'andamento'])} em andamento · {len([t for t in orq['tarefas'] if t['status'] == 'fila'])} na fila", style="bold")),
+        n_and = len([t for t in orq["tarefas"] if t["status"] == "andamento"])
+        n_fila = len([t for t in orq["tarefas"] if t["status"] == "fila"])
+        ls = [Text.assemble(("tarefa  ", "grey58"), linha_tarefa(tarefa_atual(orq, "claude")) if papel == "claude" else Text(f"{n_and} em andamento · {n_fila} na fila", style="bold")),
               Text.assemble(("contexto ", "grey58"), barra(ctx, 12, (70, 85)))]
-        ls.append(Text("› " + corta(c["rodando"], 44), style="green3") if c.get("rodando") else Text("› " + corta((c.get("ultimas") or ["—"])[-1], 44), style="grey62"))
+        ls.append(Text("› " + c["rodando"], style="green3") if c.get("rodando") else Text("› " + (c.get("ultimas") or ["—"])[-1], style="grey62"))
         if not snap:
             ls.append(Text("sessão ainda sem resposta", style="grey50"))
+        subs = c.get("subagentes") or []
+        if subs:
+            ls.append(Text("subagentes", style="grey58"))
+            for sa in subs:
+                ls.append(Text(f"  {'✓' if sa.get('fim') else '…'} {sa.get('tipo', '?')} · {sa.get('desc', '')}" + (" (terminou)" if sa.get("fim") else ""), style="grey74"))
+        elif papel == "claude":
+            ls.append(Text("subagentes: nenhum", style="grey50"))
         cards.append(card(nome, papel, est, ls, pane, tecla))
-    # codex
     s = cx.get("painel") or {}
     pane = pn.get("codex")
     cards.append(card("CODEX", "codex", semaforo(pane, s.get("ocupado", False), s.get("mtime")), [
         Text.assemble(("tarefa  ", "grey58"), linha_tarefa(tarefa_atual(orq, "codex"))),
         Text.assemble(("contexto ", "grey58"), barra(s.get("ctx"), 12, (70, 85))),
-        Text("› " + corta((s.get("cmds") or ["—"])[-1], 44), style="grey62"),
-    ], pane, "tecla 2"))
-    # agy
+        Text("› " + (s.get("cmds") or ["—"])[-1], style="grey62"),
+        Text("subagentes n/d (provedor não expõe)", style="grey50"),
+    ], pane, "Alt+3"))
     pane = pn.get("agy")
     hist = [e for e in tail_json(HOME / ".gemini/antigravity-cli/history.jsonl", 200_000) if str(e.get("workspace", "")).startswith(str(raiz))]
     ult_agy = hist[-1].get("timestamp", 0) / 1000 if hist else None
     cards.append(card("AGY", "agy", semaforo(pane, tarefa_atual(orq, "agy") is not None, ult_agy), [
         Text.assemble(("tarefa  ", "grey58"), linha_tarefa(tarefa_atual(orq, "agy"))),
         Text.assemble(("contexto ", "grey58"), Text("n/d (agy não expõe) · /clear a cada tarefa", style="grey50")),
-        Text("› " + corta(hist[-1].get("display") if hist else "—", 44), style="grey62"),
-    ], pane, "tecla 3"))
+        Text("› " + (hist[-1].get("display") if hist else "—"), style="grey62"),
+        Text("subagentes n/d (provedor não expõe)", style="grey50"),
+    ], pane, "Alt+4"))
+    return Group(*cards)
 
-    # cotas (faixa no topo: um plano por linha)
+
+def bloco_fila(orq: dict) -> Table:
+    fila = Table(expand=True, box=None, header_style="bold grey70", pad_edge=False)
+    for col in ("id", "agente", "status", "tarefa", "tempo"):
+        fila.add_column(col, overflow="fold")
+    for t in orq["tarefas"]:
+        cor_st = {"pronta": "green3", "andamento": "yellow3", "fila": "grey58", "cancelada": "red3"}.get(t["status"], "grey58")
+        dur = idade(t["inicio"]) if t["status"] == "andamento" else (f"{int((t['fim'] - t['inicio']) // 60)}min" if t["fim"] and t["inicio"] else "")
+        fila.add_row(t["id"], Text(t["agente"], style=COR.get(t["agente"], "grey70")), Text(t["status"], style=cor_st), t["titulo"], dur)
+    if not orq["tarefas"]:
+        fila.add_row("—", "", "", Text("nenhuma tarefa no .orq/", style="grey50"), "")
+    return fila
+
+
+def bloco_mensagens(orq: dict) -> Table:
+    tl = Table.grid(padding=(0, 1))
+    for e in orq["eventos"][-200:][::-1]:
+        de, para = e.get("de", "?"), e.get("para", "?")
+        tl.add_row(Text(time.strftime("%H:%M", time.localtime(e.get("ts", 0))), style="grey50"),
+                   Text.assemble((de[:5], COR.get(de, "grey70")), (" → ", "grey50"), (para[:5], COR.get(para, "grey70"))),
+                   Text(f"[{e.get('tarefa', '-')}] {e.get('tipo', '')}", style="bold" if e.get("tipo") in ("resultado", "aviso", "timeout") else "grey70"),
+                   Text(e.get("resumo", ""), style="grey74"))
+    if not orq["eventos"]:
+        tl.add_row(Text("sem mensagens ainda", style="grey50"))
+    return tl
+
+
+def bloco_prs(prs: list | None, erro: str | None) -> Table:
+    pr_t = Table.grid(padding=(0, 1))
+    for pr in prs or []:
+        checks = pr.get("statusCheckRollup") or []
+        conc = [c.get("conclusion") or c.get("status") for c in checks]
+        if any(x in ("FAILURE", "ERROR", "CANCELLED") for x in conc):
+            ci = Text("✗ ci", style="red3")
+        elif conc and all(x in ("SUCCESS", "SKIPPED", "NEUTRAL") for x in conc):
+            ci = Text("✓ ci", style="green3")
+        else:
+            ci = Text("… ci", style="yellow3")
+        pr_t.add_row(Text(f"#{pr['number']}", style="bold"), ci, Text(pr["title"], style="grey74"))
+    if erro:
+        pr_t.add_row(Text(f"⚠ gh: {erro}" + (" (lista abaixo desatualizada)" if prs else ""), style="yellow3"))
+    if prs is None:
+        pr_t.add_row(Text("carregando…" if not erro else "sem dados ainda", style="grey50"))
+    elif not prs:
+        pr_t.add_row(Text("nenhum PR aberto", style="grey50"))
+    return pr_t
+
+
+def bloco_project(proj: dict | None) -> Table:
+    pj = Table.grid(padding=(0, 1))
+    if proj and proj.get("itens") is not None:
+        ordem = ["Em desenvolvimento", "Em análise", "Em staging", "Não começou"]
+        cores = {"Em desenvolvimento": "yellow3", "Em análise": "steel_blue1", "Em staging": "magenta", "Não começou": "grey58"}
+        itens = sorted((i for i in proj["itens"] if i.get("status") in ordem), key=lambda i: (ordem.index(i["status"]), i["content"]["number"]))
+        for i in itens:
+            pj.add_row(Text(f"#{i['content']['number']}", style="bold"), Text(i["status"], style=cores[i["status"]]), Text(i["content"].get("title") or "", style="grey74"))
+        if not itens:
+            pj.add_row(Text("nenhum item aberto", style="grey50"))
+    else:
+        pj.add_row(Text((proj or {}).get("erro", "carregando…"), style="grey50"))
+    return pj
+
+
+def bloco_cotas(snaps: list, cx: dict, agy: dict) -> Table:
     cota = Table.grid(padding=(0, 1), expand=True)
-    for col, w in (("plano", 22), ("5h", 30), ("semana", 30), ("idade", 14)):
-        cota.add_column(col, width=w, no_wrap=True)
+    for col in ("plano", "5h", "semana", "idade"):
+        cota.add_column(col, no_wrap=False)
 
     def cel(rotulo: str, pct, reset, renova: str | None = None) -> Text:
         if reset and reset < time.time():
@@ -136,138 +203,131 @@ def render(sessao: str, caches: dict) -> Layout:
             t2.append(f" ↻{quando.replace('reinicia em ', '')}", style="grey50")
         return t2
 
-    for conta, c in sorted(cotas_claude(snaps).items()):
+    cc = cotas_claude(snaps)
+    for conta, c in sorted(cc.items()):
         nome = "conta2" if conta.rstrip("/").endswith(".claude-conta2") else "conta1"
         f5, f7 = c.get("five_hour") or {}, c.get("seven_day") or {}
         ts = max(f5.get("ts", 0), f7.get("ts", 0)) or None
         cota.add_row(Text(f"Claude {nome}", style="bold dark_orange"), cel("5h", f5.get("pct"), f5.get("reset")),
                      cel("7d", f7.get("pct"), f7.get("reset")), Text(f"dado de {idade(ts)}", style="grey50"))
-    if not any(c for c in cotas_claude(snaps).values()):
+    if not any(cc.values()):
         cota.add_row(Text("Claude", style="bold dark_orange"), Text("sem dado ainda", style="grey50"), Text(""), Text(""))
     cxrl = cx.get("rl") or {}
     cota.add_row(Text(f"ChatGPT {cxrl.get('plan_type') or ''} (codex)", style="bold green3"),
                  cel("5h", (cxrl.get("primary") or {}).get("used_percent"), (cxrl.get("primary") or {}).get("resets_at")),
                  cel("7d", (cxrl.get("secondary") or {}).get("used_percent"), (cxrl.get("secondary") or {}).get("resets_at")),
                  Text(f"dado de {idade(cx.get('rl_ts'))}" if cx.get("rl_ts") else "sem dado", style="grey50"))
-    try:
-        ag_c = json.loads((HOME / ".cache/agents-dash/agy-cota.json").read_text())
-    except Exception:
-        ag_c = {}
     for chave, rot in (("gemini", "Google agy · Gemini"), ("claude_gpt", "Google agy · Claude/GPT")):
-        g = (ag_c.get("grupos") or {}).get(chave) or {}
+        g = (agy.get("grupos") or {}).get(chave) or {}
         u5 = 100 - g["5h"]["restante"] if "5h" in g else None
         u7 = 100 - g["semana"]["restante"] if "semana" in g else None
         cota.add_row(Text(rot, style="bold steel_blue1"), cel("5h", u5, None, (g.get("5h") or {}).get("renova")),
                      cel("7d", u7, None, (g.get("semana") or {}).get("renova")),
-                     Text(f"dado de {idade(ag_c.get('ts'))}" if ag_c else "sem dado", style="grey50"))
+                     Text(f"dado de {idade(agy.get('ts'))}" if agy else "sem dado", style="grey50"))
+    return cota
 
-    # fila
-    fila = Table(expand=True, box=None, header_style="bold grey70", pad_edge=False)
-    for col in ("id", "agente", "status", "tarefa", "tempo"):
-        fila.add_column(col)
-    for t in orq["tarefas"][-8:]:
-        cor_st = {"pronta": "green3", "andamento": "yellow3", "fila": "grey58", "cancelada": "red3"}[t["status"]]
-        dur = idade(t["inicio"]) if t["status"] == "andamento" else (f"{int((t['fim'] - t['inicio']) // 60)}min" if t["fim"] and t["inicio"] else "")
-        fila.add_row(t["id"], Text(t["agente"], style=COR.get(t["agente"], "grey70")), Text(t["status"], style=cor_st), corta(t["titulo"], 38), dur)
-    if not orq["tarefas"]:
-        fila.add_row("—", "", "", Text("nenhuma tarefa no .orq/", style="grey50"), "")
 
-    # linha do tempo
-    tl = Table.grid(padding=(0, 1))
-    for e in orq["eventos"][-9:][::-1]:
-        de, para = e.get("de", "?"), e.get("para", "?")
-        tl.add_row(Text(time.strftime("%H:%M", time.localtime(e.get("ts", 0))), style="grey50"),
-                   Text.assemble((de[:5], COR.get(de, "grey70")), (" → ", "grey50"), (para[:5], COR.get(para, "grey70"))),
-                   Text(f"[{e.get('tarefa', '-')}] {e.get('tipo', '')}", style="bold" if e.get("tipo") in ("resultado", "aviso", "timeout") else "grey70"),
-                   Text(corta(e.get("resumo", ""), 48), style="grey74"))
-    if not orq["eventos"]:
-        tl.add_row(Text("sem mensagens ainda", style="grey50"))
+# ---------------------------------------------------------------- app
+ABAS = (("agentes", "1 Agentes"), ("fila", "2 Fila"), ("mensagens", "3 Mensagens"), ("prs", "4 PRs"), ("project", "5 Project"), ("cotas", "6 Cotas"))
 
-    # PRs / CI
-    pr_t = Table.grid(padding=(0, 1))
-    for pr in (prs or [])[:5]:
-        checks = pr.get("statusCheckRollup") or []
-        conc = [c.get("conclusion") or c.get("status") for c in checks]
-        if any(x in ("FAILURE", "ERROR", "CANCELLED") for x in conc):
-            ci = Text("✗ ci", style="red3")
-        elif conc and all(x in ("SUCCESS", "SKIPPED", "NEUTRAL") for x in conc):
-            ci = Text("✓ ci", style="green3")
+
+def coleta(sessao: str, caches: dict) -> dict:
+    """Lê tudo o que as abas precisam; cada bloco vira um renderable."""
+    pn = paineis(sessao, "orq")
+    cwd = (pn.get("claude") or pn.get("painel") or {}).get("cwd") or os.getcwd()
+    raiz = Path(sh("git", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir").strip().removesuffix("/.git") or cwd)
+    snaps = snapshots()
+    por_nome: dict = {}
+    for s in snaps:
+        por_nome.setdefault(s.get("session_name") or "", s)
+    orq, cx, si = dados_orq(raiz), dados_codex(raiz), dados_sistema()
+    c_prs = caches.setdefault("prs", Cache(60, lambda: gh_prs(str(raiz), 50)))
+    prs = c_prs.get()
+    proj = caches.setdefault("proj", Cache(120, lambda: gh_project(str(raiz)))).get()
+    try:
+        agy = json.loads((HOME / ".cache/agents-dash/agy-cota.json").read_text())
+    except Exception:
+        agy = {}
+    return {"cabecalho": cabecalho(sessao, raiz, si), "agentes": bloco_agentes(pn, por_nome, orq, cx, raiz), "fila": bloco_fila(orq),
+            "mensagens": bloco_mensagens(orq), "prs": bloco_prs(prs, c_prs.erro), "project": bloco_project(proj), "cotas": bloco_cotas(snaps, cx, agy)}
+
+
+class Cockpit(App):
+    CSS = "#cab { height: 1; } TabbedContent { height: 1fr; } TabPane { padding: 0; }"
+    BINDINGS = [
+        *[Binding(str(n), f"aba('{a}')", f"{n}", show=False) for n, (a, _) in enumerate(ABAS, 1)],
+        Binding("tab", "prox(1)", "próxima aba", show=False, priority=True),
+        Binding("shift+tab", "prox(-1)", "aba anterior", show=False, priority=True),
+        Binding("j", "rola(1)", "desce", show=False),
+        Binding("k", "rola(-1)", "sobe", show=False),
+        Binding("pageup", "pagina(-1)", "pág. acima", show=False),
+        Binding("pagedown", "pagina(1)", "pág. abaixo", show=False),
+        Binding("q", "quit", "sai", show=False),
+    ]
+
+    def __init__(self, sessao: str, modo: str = "painel") -> None:
+        super().__init__()
+        self.sessao, self.modo, self.caches = sessao, modo, {}
+
+    def compose(self) -> ComposeResult:
+        yield Static(id="cab")
+        if self.modo == "dia":
+            yield Static("tela do Dia: Task 5", id="dia")
         else:
-            ci = Text("… ci", style="yellow3")
-        pr_t.add_row(Text(f"#{pr['number']}", style="bold"), ci, Text(corta(pr["title"], 40), style="grey74"))
-    if c_prs.erro:
-        pr_t.add_row(Text(f"⚠ gh: {c_prs.erro}" + (" (lista abaixo desatualizada)" if prs else ""), style="yellow3"))
-    if prs is None:
-        pr_t.add_row(Text("carregando…" if not c_prs.erro else "sem dados ainda", style="grey50"))
-    elif not prs:
-        pr_t.add_row(Text("nenhum PR aberto", style="grey50"))
+            with TabbedContent(initial="agentes"):
+                for aba, titulo in ABAS:
+                    with TabPane(titulo, id=aba), VerticalScroll():
+                        yield Static(id=f"s-{aba}")
+        yield Static(" 1-6 abas · Tab · j/k PgUp/PgDn rola · Alt+1..4 agentes · Alt+5 dia · q sai", id="rod")
 
-    # Project
-    pj = Table.grid(padding=(0, 1))
-    if proj and proj.get("itens") is not None:
-        ordem = ["Em desenvolvimento", "Em análise", "Em staging", "Não começou"]
-        itens = sorted((i for i in proj["itens"] if i.get("status") in ordem), key=lambda i: (ordem.index(i["status"]), i["content"]["number"]))
-        for i in itens[:6]:
-            cor = {"Em desenvolvimento": "yellow3", "Em análise": "steel_blue1", "Em staging": "magenta", "Não começou": "grey58"}[i["status"]]
-            pj.add_row(Text(f"#{i['content']['number']}", style="bold"), Text(i["status"], style=cor), Text(corta(i["content"].get("title"), 34), style="grey74"))
-    else:
-        pj.add_row(Text((proj or {}).get("erro", "carregando…"), style="grey50"))
+    def on_mount(self) -> None:
+        self.atualiza()
+        self.set_interval(INTERVALO, self.atualiza)
 
-    # cabeçalho e rodapé
-    cab = Text()
-    cab.append(f" {sessao} ", style="bold black on yellow1")
-    cab.append(f"  {raiz.name}  ", style="bold")
-    cab.append(f"RAM {si['ram']:.1f}/{si['ram_t']:.1f} GiB  ", style="red3" if si["ram"] > 7 else "green3")
-    if si["livre"] is not None:
-        cab.append(f"C: {si['livre']:.0f} GB  ", style="grey70")
-    cab.append("PG ● ligado" if si["pg"] else "PG ○ parado", style="green3" if si["pg"] else "grey58")
-    cab.append(f"   {time.strftime('%H:%M:%S')}", style="grey50")
-    rod = Text(" 1 claude · 2 codex · 3 agy · 4 logs (foca/amplia) · q sai   — controle tudo pelo ORQUESTRADOR", style="grey58")
+    def atualiza(self) -> None:
+        if self.modo != "painel":
+            return
+        try:
+            d = coleta(self.sessao, self.caches)
+        except Exception as e:  # nunca derruba o painel por um dado estranho
+            d = {"cabecalho": Text(f" {self.sessao}"), **{a: Text(f"erro ao desenhar: {e}", style="red3") for a, _ in ABAS}}
+        self.query_one("#cab", Static).update(d["cabecalho"])
+        for aba, _ in ABAS:
+            self.query_one(f"#s-{aba}", Static).update(d[aba])
 
-    lay = Layout()
-    n_cotas = len(cota.rows) + 2
-    lay.split_column(Layout(cab, size=1), Layout(Panel(cota, title="[bold]cota de todos os planos (% usado)[/]", border_style="yellow3", padding=(0, 1)), size=n_cotas),
-                     Layout(name="cards", size=7), Layout(name="meio", ratio=1), Layout(name="baixo", size=7), Layout(rod, size=1))
-    lay["cards"].split_row(*[Layout(c) for c in cards])
-    lay["meio"].split_row(Layout(Panel(fila, title="[bold]fila de tarefas[/]", border_style="grey42"), ratio=5),
-                          Layout(Panel(tl, title="[bold]mensagens (orquestrador ⇄ agentes)[/]", border_style="grey42"), ratio=6))
-    lay["baixo"].split_row(Layout(Panel(pr_t, title="[bold]PRs / CI[/]", border_style="grey42"), ratio=4),
-                           Layout(Panel(pj, title=f"[bold]Project #{(proj or {}).get('num', '?')}[/]", border_style="grey42"), ratio=4))
-    return lay
+    def _scroll(self) -> VerticalScroll | None:
+        try:
+            pane = self.query_one(TabbedContent).active_pane
+            return pane.query_one(VerticalScroll) if pane else None
+        except Exception:
+            return None
+
+    def action_aba(self, aba: str) -> None:
+        if self.modo == "painel":
+            self.query_one(TabbedContent).active = aba
+
+    def action_prox(self, d: int) -> None:
+        if self.modo != "painel":
+            return
+        ids = [a for a, _ in ABAS]
+        tc = self.query_one(TabbedContent)
+        tc.active = ids[(ids.index(tc.active) + d) % len(ids)]
+
+    def action_rola(self, d: int) -> None:
+        if (v := self._scroll()) is not None:
+            v.scroll_down(animate=False) if d > 0 else v.scroll_up(animate=False)
+
+    def action_pagina(self, d: int) -> None:
+        if (v := self._scroll()) is not None:
+            v.scroll_page_down(animate=False) if d > 0 else v.scroll_page_up(animate=False)
 
 
 def main() -> None:
-    sessao = sessao_alvo()
-    caches: dict = {}
-    fd = sys.stdin.fileno()
-    antigo = termios.tcgetattr(fd) if sys.stdin.isatty() else None
-    try:
-        if antigo:
-            tty.setcbreak(fd)
-        with Live(render(sessao, caches), screen=True, auto_refresh=False) as live:
-            prox = 0.0
-            while True:
-                if time.time() >= prox:
-                    try:
-                        live.update(render(sessao, caches), refresh=True)
-                    except Exception as e:  # nunca derruba o painel por um dado estranho
-                        live.update(Panel(Text(f"erro ao desenhar: {e}", style="red3")), refresh=True)
-                    prox = time.time() + INTERVALO
-                if antigo and select.select([sys.stdin], [], [], 0.2)[0]:
-                    k = sys.stdin.read(1)
-                    if k in ("q", "Q"):
-                        break
-                    papel = {"0": "painel", "1": "claude", "2": "codex", "3": "agy", "4": "logs"}.get(k)
-                    if papel and os.environ.get("TMUX"):
-                        subprocess.run([FOCUS, papel])
-                        prox = 0.0
-                elif not antigo:
-                    time.sleep(0.2)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        if antigo:
-            termios.tcsetattr(fd, termios.TCSADRAIN, antigo)
+    args = sys.argv[1:]
+    dia = "--dia" in args
+    resto = [a for a in args if not a.startswith("--")]
+    sys.argv[1:] = resto  # sessao_alvo lê argv
+    Cockpit(sessao_alvo(), "dia" if dia else "painel").run()
 
 
 if __name__ == "__main__":
