@@ -26,4 +26,11 @@ TMUX="$SOCK,$PID,${SID#\$}" "$HUB/bin/tmux-focus" dia
 # sessão alvo inexistente: sai com 0
 tmux set-environment -t o1 ORQ_SESSION nao-existe
 TMUX="$SOCK,$PID,${SID#\$}" "$HUB/bin/tmux-focus" dia || fail "tmux-focus saiu != 0"
+# sem ORQ_SESSION: cai no padrão crm-dev
+TMUX_DEV_NOSTART=1 TMUX_DEV_NOATTACH=1 "$HUB/bin/tmux-dev" crm-dev /tmp
+tmux new-session -d -s o2
+tmux select-window -t crm-dev:main
+SID2="$(tmux display-message -p -t o2 '#{session_id}')"
+TMUX="$SOCK,$PID,${SID2#\$}" "$HUB/bin/tmux-focus" dia || fail "padrão crm-dev saiu != 0"
+[ "$(tmux display-message -p -t crm-dev '#W')" = dia ] || fail "crm-dev não foi para dia"
 echo OK

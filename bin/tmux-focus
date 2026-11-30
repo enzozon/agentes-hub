@@ -9,7 +9,7 @@ S="$(tmux display-message -p '#S')"
 achar() { tmux list-panes -s -t "$1" -F '#{pane_id} #{@role}' 2>/dev/null | awk -v r="$R" '$2==r{print $1; exit}' || true; }
 P="$(achar "$S")"
 if [ -z "$P" ]; then
-  ALVO="$(tmux show-environment -t "$S" ORQ_SESSION 2>/dev/null | sed -n 's/^ORQ_SESSION=//p')"
+  ALVO="$(tmux show-environment -t "$S" ORQ_SESSION 2>/dev/null | sed -n 's/^ORQ_SESSION=//p' || true)"
   S="${ALVO:-crm-dev}"
   P="$(achar "$S")"
 fi
