@@ -30,7 +30,7 @@ def test_novos_quebrados():
 
 
 def test_coleta_repo_gh_falhando_nao_explode(tmp_path, monkeypatch):
-    monkeypatch.setattr(cockpit_lib, "gh_prs", lambda r: (_ for _ in ()).throw(RuntimeError("gh: not logged in")))
+    monkeypatch.setattr(cockpit_lib, "gh_prs", lambda r, n=6: (_ for _ in ()).throw(RuntimeError("gh: not logged in")))
     r = coleta_repo(tmp_path, 0.0)
     assert r["erro"].startswith("gh") and r["prs_quebrados"] == []
 
