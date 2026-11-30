@@ -26,6 +26,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 from textual.app import App, ComposeResult
+from textual import work
 from textual.binding import Binding
 from textual.containers import VerticalScroll
 from textual.widgets import Static, TabbedContent, TabPane
@@ -85,7 +86,7 @@ def cabecalho(sessao: str, raiz: Path, si: dict) -> Text:
 def bloco_agentes(pn: dict, por_nome: dict, orq: dict, cx: dict, raiz: Path) -> Group:
     """Cards um embaixo do outro; o texto quebra linha (sem truncar)."""
     cards = []
-    for nome, papel, tecla, chave in (("ORQUESTRADOR", "orquestrador", "Alt+1", "orquestrador"), ("CLAUDE executor", "claude", "Alt+2", "executor")):
+    for nome, papel, tecla, chave in (("ORQUESTRADOR", "orquestrador", "janela à esquerda", "orquestrador"), ("CLAUDE executor", "claude", "Alt+1", "executor")):
         c = dados_claude(por_nome.get(chave))
         snap = c.get("snap") or {}
         ctx = (snap.get("context_window") or {}).get("used_percentage")
@@ -113,7 +114,7 @@ def bloco_agentes(pn: dict, por_nome: dict, orq: dict, cx: dict, raiz: Path) -> 
         Text.assemble(("contexto ", "grey58"), barra(s.get("ctx"), 12, (70, 85))),
         Text("› " + (s.get("cmds") or ["—"])[-1], style="grey62"),
         Text("subagentes n/d (provedor não expõe)", style="grey50"),
-    ], pane, "Alt+3"))
+    ], pane, "Alt+2"))
     pane = pn.get("agy")
     hist = [e for e in tail_json(HOME / ".gemini/antigravity-cli/history.jsonl", 200_000) if str(e.get("workspace", "")).startswith(str(raiz))]
     ult_agy = hist[-1].get("timestamp", 0) / 1000 if hist else None
@@ -122,7 +123,7 @@ def bloco_agentes(pn: dict, por_nome: dict, orq: dict, cx: dict, raiz: Path) -> 
         Text.assemble(("contexto ", "grey58"), Text("n/d (agy não expõe) · /clear a cada tarefa", style="grey50")),
         Text("› " + (hist[-1].get("display") if hist else "—"), style="grey62"),
         Text("subagentes n/d (provedor não expõe)", style="grey50"),
-    ], pane, "Alt+4"))
+    ], pane, "Alt+3"))
     return Group(*cards)
 
 
@@ -144,7 +145,7 @@ def bloco_mensagens(orq: dict) -> Table:
     for e in orq["eventos"][-200:][::-1]:
         de, para = e.get("de", "?"), e.get("para", "?")
         tl.add_row(Text(time.strftime("%H:%M", time.localtime(e.get("ts", 0))), style="grey50"),
-                   Text.assemble((de[:5], COR.get(de, "grey70")), (" → ", "grey50"), (para[:5], COR.get(para, "grey70"))),
+                   Text.assemble((de, COR.get(de, "grey70")), (" → ", "grey50"), (para, COR.get(para, "grey70"))),
                    Text(f"[{e.get('tarefa', '-')}] {e.get('tipo', '')}", style="bold" if e.get("tipo") in ("resultado", "aviso", "timeout") else "grey70"),
                    Text(e.get("resumo", ""), style="grey74"))
     if not orq["eventos"]:
@@ -285,12 +286,19 @@ class Cockpit(App):
         self.set_interval(INTERVALO, self.atualiza)
 
     def atualiza(self) -> None:
-        if self.modo != "painel":
-            return
+        if self.modo == "painel":
+            self._coleta_bg()
+
+    @work(thread=True, exclusive=True)
+    def _coleta_bg(self) -> None:
+        # coleta fora da thread da UI: sh/gh lentos não travam a rolagem
         try:
             d = coleta(self.sessao, self.caches)
         except Exception as e:  # nunca derruba o painel por um dado estranho
             d = {"cabecalho": Text(f" {self.sessao}"), **{a: Text(f"erro ao desenhar: {e}", style="red3") for a, _ in ABAS}}
+        self.call_from_thread(self._aplica, d)
+
+    def _aplica(self, d: dict) -> None:
         self.query_one("#cab", Static).update(d["cabecalho"])
         for aba, _ in ABAS:
             self.query_one(f"#s-{aba}", Static).update(d[aba])
