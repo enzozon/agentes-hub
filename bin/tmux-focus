@@ -1,13 +1,22 @@
 #!/usr/bin/env bash
-# tmux-focus <papel|painel> — foca o painel com @role=<papel> na sessão atual e alterna o zoom.
-#   papel: painel | claude | codex | agy | logs | orquestrador
+# tmux-focus <papel> — foca o painel com @role=<papel>: na sessão atual ou, se não houver,
+# na sessão de execução (ORQ_SESSION da sessão atual, padrão crm-dev).
+#   papel: painel | dia | claude | codex | agy | logs | orquestrador
+# painel e dia são janelas em tela cheia (só troca de janela); os outros alternam o zoom.
 set -euo pipefail
-R="${1:?uso: tmux-focus <claude|codex|agy|logs|painel>}"
+R="${1:?uso: tmux-focus <painel|dia|claude|codex|agy|logs>}"
 S="$(tmux display-message -p '#S')"
-P="$(tmux list-panes -s -t "$S" -F '#{pane_id} #{@role}' | awk -v r="$R" '$2==r{print $1; exit}')"
-[ -n "$P" ] || { tmux display-message "painel '$R' não existe em $S"; exit 0; }
+achar() { tmux list-panes -s -t "$1" -F '#{pane_id} #{@role}' 2>/dev/null | awk -v r="$R" '$2==r{print $1; exit}' || true; }
+P="$(achar "$S")"
+if [ -z "$P" ]; then
+  ALVO="$(tmux show-environment -t "$S" ORQ_SESSION 2>/dev/null | sed -n 's/^ORQ_SESSION=//p')"
+  S="${ALVO:-crm-dev}"
+  P="$(achar "$S")"
+fi
+[ -n "$P" ] || { tmux display-message "painel '$R' não existe (sessão $S)"; exit 0; }
 W="$(tmux display-message -p -t "$P" '#{window_id}')"
 tmux select-window -t "$W"
+case "$R" in painel|dia) exit 0;; esac
 if [ "$(tmux display-message -p -t "$P" '#{pane_active}')" = 1 ]; then
   tmux resize-pane -Z -t "$P"                 # já focado: alterna zoom (volta à grade)
 else
