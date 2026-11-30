@@ -1,0 +1,65 @@
+#!/usr/bin/env -S uv run --quiet --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["rich"]
+# ///
+# dia-coleta — coleta do Dia sem IA: PRs com CI vermelho, issues paradas, fila e erros → dia.json.
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+AQUI = Path(__file__).resolve().parent
+sys.path.insert(0, str(AQUI))
+sys.path.insert(0, str(AQUI.parent / "painel"))
+import cockpit_lib as c  # noqa: E402
+
+
+def repos() -> list[Path]:
+    out: list[Path] = []
+    try:
+        ult = Path((c.HOME / ".config/agentes-hub/ultimo-dev").read_text().strip())
+        if ult.is_dir():
+            out.append(ult)
+    except OSError:
+        pass
+    git = c.sh("git", "rev-parse", "--path-format=absolute", "--git-common-dir", cwd=str(AQUI)).strip()
+    if git:
+        out.append(Path(git).parent)  # worktree → repo principal
+    vistos, uniq = set(), []
+    for p in out:
+        r = p.resolve()
+        if r not in vistos:
+            vistos.add(r)
+            uniq.append(r)
+    return uniq
+
+
+def main() -> None:
+    agora = time.time()
+    try:
+        antes = json.loads(c.DIA_JSON.read_text())
+    except (OSError, ValueError):
+        antes = None
+    dados = {"ts": agora, "repos": [c.coleta_repo(r, agora) for r in repos()]}
+    novos = c.novos_quebrados(antes, dados)
+    for chave in novos:
+        repo, _, num = chave.rpartition("#")
+        r = next(r for r in dados["repos"] if r["repo"] == repo)
+        ch = next(p["checks"] for p in r["prs_quebrados"] if str(p["numero"]) == num)
+        c.registra_erro("coleta", "erro", f"CI vermelho em {chave}: {', '.join(ch)}")
+    dados["erros"] = c.erros_desde(86400)
+    c.DIA_JSON.parent.mkdir(parents=True, exist_ok=True)
+    tmp = c.DIA_JSON.with_suffix(".tmp")
+    tmp.write_text(json.dumps(dados, ensure_ascii=False))
+    os.replace(tmp, c.DIA_JSON)
+    c.poda_erros()
+    resumo = AQUI / "dia-resumo"
+    if novos and resumo.exists():
+        subprocess.Popen([str(resumo), "--motivo", "ci"], start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+main()

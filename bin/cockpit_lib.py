@@ -296,7 +296,7 @@ def tarefa_atual(orq: dict, agente: str) -> dict | None:
 # ---------------------------------------------------------------- GitHub (cache)
 def gh_prs(raiz: str):
     try:
-        r = subprocess.run(["gh", "pr", "list", "--state", "open", "--limit", "6", "--json", "number,title,headRefName,statusCheckRollup,isDraft"],
+        r = subprocess.run(["gh", "pr", "list", "--state", "open", "--limit", "6", "--json", "number,title,headRefName,statusCheckRollup,isDraft,updatedAt"],
                            capture_output=True, text=True, timeout=15, cwd=raiz)
         if r.returncode != 0:
             raise RuntimeError(r.stderr.strip()[:80] or "gh falhou")
@@ -389,3 +389,72 @@ def poda_erros(dias: int = 7, agora: float | None = None, arq: Path = ERROS) -> 
     tmp.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in manter), encoding="utf-8")
     os.replace(tmp, arq)
     return total - len(manter)
+
+
+# ---------------------------------------------------------------- Dia (coleta sem IA)
+DIA_JSON = HOME / ".cache/agents-dash/dia.json"
+_RUIM = {"FAILURE", "ERROR", "CANCELLED"}
+
+
+def ci_quebrado(pr: dict) -> list[str]:
+    return [c.get("name") or c.get("context") or "?" for c in pr.get("statusCheckRollup") or []
+            if (c.get("conclusion") or c.get("state")) in _RUIM]
+
+
+def ultimo_movimento(issue: dict, prs: list[dict], refs: dict[str, float]) -> float:
+    n = issue["number"]
+    vals = [_ts(issue.get("updatedAt")) or 0.0]
+    vals += [_ts(p.get("updatedAt")) or 0.0 for p in prs if (p.get("headRefName") or "").startswith(f"feat/{n}-")]
+    vals += [v for k, v in refs.items() if k.startswith(f"origin/feat/{n}-")]
+    return max(vals)
+
+
+def paradas(itens: list[dict], issues: list[dict], prs: list[dict], refs: dict[str, float],
+            agora: float, dias: float = 2) -> list[dict]:
+    por_num = {i["number"]: i for i in issues}
+    out = []
+    for it in itens:
+        c = it.get("content") or {}
+        issue = por_num.get(c.get("number"))
+        if issue is None or it.get("status") == "Concluída":  # sem issue aberta = fechada
+            continue
+        d = (agora - ultimo_movimento(issue, prs, refs)) / 86400
+        if d > dias:
+            out.append({"numero": issue["number"], "titulo": c.get("title") or issue.get("title", ""),
+                        "status": it.get("status"), "dias": int(d)})
+    return sorted(out, key=lambda x: -x["dias"])
+
+
+def coleta_repo(raiz: Path, agora: float) -> dict:
+    r: dict = {"repo": raiz.name, "prs_quebrados": [], "paradas": [], "fila": [], "erro": None}
+    try:
+        prs = gh_prs(str(raiz))
+        for p in prs:
+            ch = ci_quebrado(p)
+            if ch:
+                falhas = [_ts(c.get("completedAt")) or 0.0 for c in p.get("statusCheckRollup") or []
+                          if (c.get("conclusion") or c.get("state")) in _RUIM]
+                r["prs_quebrados"].append({"numero": p["number"], "titulo": p["title"], "checks": ch,
+                                           "desde": max(falhas) or _ts(p.get("updatedAt")) or agora})
+        issues = json.loads(sh("gh", "issue", "list", "--state", "open", "--json", "number,title,updatedAt",
+                               "--limit", "100", cwd=str(raiz), timeout=15) or "[]")
+        refs = {}
+        for ln in sh("git", "for-each-ref", "refs/remotes/origin/feat/",
+                     "--format=%(refname:short) %(committerdate:unix)", cwd=str(raiz)).splitlines():
+            nome, _, t = ln.rpartition(" ")
+            if t.isdigit():
+                refs[nome] = float(t)
+        itens = (gh_project(str(raiz)).get("itens") or [])
+        r["paradas"] = paradas(itens, issues, prs, refs, agora)
+        r["fila"] = [{"numero": (i.get("content") or {}).get("number"), "titulo": (i.get("content") or {}).get("title"),
+                      "status": i.get("status")} for i in itens if i.get("status") not in ("Concluída", None)]
+    except Exception as e:
+        r["erro"] = mask(str(e))[:200]
+    return r
+
+
+def novos_quebrados(antes: dict | None, agora: dict) -> list[str]:
+    def chaves(d):
+        return {f"{r['repo']}#{p['numero']}" for r in (d or {}).get("repos", []) for p in r.get("prs_quebrados", [])}
+    ant = chaves(antes)
+    return sorted(k for k in chaves(agora) if k not in ant)
