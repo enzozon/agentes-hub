@@ -179,6 +179,9 @@ def dados_claude(snap: dict | None) -> dict:
         r["mtime"] = tp.stat().st_mtime
         pend, ult = {}, []
         for e in tail_json(tp):
+            # só mensagens da conversa: "api-request-blob" repete o tool_use depois do resultado
+            if e.get("type") not in ("assistant", "user"):
+                continue
             m = e.get("message") or {}
             for c in m.get("content") or [] if isinstance(m.get("content"), list) else []:
                 if not isinstance(c, dict):

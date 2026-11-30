@@ -34,7 +34,8 @@ from textual.containers import VerticalScroll
 from textual.widgets import Static, TabbedContent, TabPane
 
 INTERVALO = 2.0
-ESPERA_RE = re.compile(r"Do you want|Allow (this|command)|Approve|approval|\(y/n\)|❯ 1\.|Yes, allow|Esc to cancel|permission", re.I)
+# Pedido de permissão real (menu de aprovação). Sem "esc to cancel": é o rodapé do agy trabalhando.
+ESPERA_RE = re.compile(r"Do you want to|Would you like to|Allow (this|command)|Approve (this|command)|\(y/n\)|[❯›>] ?1\. (Yes|Allow)|Yes, allow", re.I)
 
 from cockpit_lib import (  # noqa: E402
     COR, DIA_JSON, HOME, RESUMO_JSON, Cache, ate, barra, cotas_claude, dados_claude, dados_codex, dados_orq, dados_sistema,
@@ -49,7 +50,9 @@ SEMAFORO = {"trabalhando": ("●", "bold green3"), "esperando você": ("●", "b
 def semaforo(pane: dict | None, ocupado: bool, mtime: float | None, erro: bool = False) -> str:
     if not pane:
         return "ausente"
-    if ESPERA_RE.search(tela(pane)[-1200:]):
+    # só o rodapé: o texto da tarefa/saída mais acima pode citar "permission", "approve" etc.
+    rodape = "\n".join([ln for ln in tela(pane).splitlines() if ln.strip()][-12:])
+    if ESPERA_RE.search(rodape):
         return "esperando você"
     if erro:
         return "erro"
