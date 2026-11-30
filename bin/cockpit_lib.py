@@ -420,7 +420,7 @@ def paradas(itens: list[dict], issues: list[dict], prs: list[dict], refs: dict[s
             continue
         d = (agora - ultimo_movimento(issue, prs, refs)) / 86400
         if d > dias:
-            out.append({"numero": issue["number"], "titulo": c.get("title") or issue.get("title", ""),
+            out.append({"numero": issue["number"], "titulo": mask(c.get("title") or issue.get("title", "")),
                         "status": it.get("status"), "dias": int(d)})
     return sorted(out, key=lambda x: -x["dias"])
 
@@ -447,7 +447,7 @@ def coleta_repo(raiz: Path, agora: float) -> dict:
             if ch:
                 falhas = [_ts(c.get("completedAt")) or 0.0 for c in p.get("statusCheckRollup") or []
                           if (c.get("conclusion") or c.get("state")) in _RUIM]
-                r["prs_quebrados"].append({"numero": p["number"], "titulo": p["title"], "checks": ch,
+                r["prs_quebrados"].append({"numero": p["number"], "titulo": mask(p["title"]), "checks": [mask(x) for x in ch],
                                            "desde": max(falhas) or _ts(p.get("updatedAt")) or agora})
         issues = gh_issues(str(raiz))
         refs = {}  # falha do git = sem refs, tolerada
@@ -515,6 +515,7 @@ def trava_ok(arq: Path, segundos: float, agora: float) -> bool:
 
 
 def atualiza_secao(nota: str, corpo: str, hoje: str) -> str:
+    corpo = re.sub(r"(?m)^#{1,2} ", "### ", corpo)  # título da IA não pode abrir outra seção ##
     bloco = f"{SECAO}\n\n{corpo.strip()}\n"
     if not nota.strip():
         return f"---\ntype: daily\ndate: {hoje}\ntags: [daily]\nai-first: true\n---\n\n{bloco}"

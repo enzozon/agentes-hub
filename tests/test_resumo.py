@@ -106,3 +106,27 @@ def test_resumo_lock_ocupado_nao_chama_claude(tmp_path, monkeypatch):
         fcntl.flock(f, fcntl.LOCK_EX)
         assert m.main(["--motivo", "manual"]) == 0
     assert not marca.exists() and not arq.exists()
+
+
+def test_atualiza_secao_corpo_com_titulos_nao_acumula():
+    nota = ""
+    for t in ("A", "B", "C"):
+        nota = atualiza_secao(nota, f"## Título {t}\n1. {t}", "2026-11-29")
+    assert nota.count("## Cockpit do dia") == 1 and "1. C" in nota and "1. A" not in nota and "1. B" not in nota
+
+
+def test_resumo_falha_guarda_ts_texto(tmp_path, monkeypatch):
+    m, arq = _carrega(tmp_path, monkeypatch)
+    monkeypatch.setenv("PATH", "/nonexistent")
+    arq.write_text(json.dumps({"ts": 5, "estado": "ok", "motivo": "", "texto": "antigo"}))
+    m.main(["--motivo", "manual"])
+    r = json.loads(arq.read_text())
+    assert r["estado"] == "falhou" and r["texto"] == "antigo" and r["ts_texto"] == 5
+
+
+def test_resumo_ok_grava_ts_texto(tmp_path, monkeypatch):
+    m, arq = _carrega(tmp_path, monkeypatch)
+    _fake_claude(tmp_path, monkeypatch, tmp_path / "chamou")
+    m.main(["--motivo", "ci"])
+    r = json.loads(arq.read_text())
+    assert r["ts_texto"] == r["ts"]

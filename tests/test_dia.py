@@ -1,3 +1,4 @@
+import json
 import cockpit_lib
 from cockpit_lib import ci_quebrado, coleta_repo, herda_quebrados, novos_quebrados, paradas
 
@@ -69,3 +70,16 @@ def test_fila_vem_do_orq(tmp_path, monkeypatch):
     fila = res["fila"]
     assert sorted((f["id"], f["agente"], f["status"], f["titulo"]) for f in fila) == [
         ("a", "-", "fila", "Fazer A"), ("c", "codex", "andamento", "Rodando")]
+
+
+def test_coleta_repo_mascara_titulos_e_checks(tmp_path, monkeypatch):
+    cpf = "123.456.789-09"
+    pr = {"number": 1, "title": f"fix {cpf}", "updatedAt": "2026-01-01T00:00:00Z",
+          "statusCheckRollup": [{"name": f"ci {cpf}", "conclusion": "FAILURE"}]}
+    monkeypatch.setattr(cockpit_lib, "gh_prs", lambda r, n=6: [pr])
+    monkeypatch.setattr(cockpit_lib, "gh_issues", lambda r: [{"number": 2, "title": "t", "updatedAt": "2026-01-01T00:00:00Z"}])
+    monkeypatch.setattr(cockpit_lib, "gh_project", lambda r: {"itens": [
+        {"status": "Em análise", "content": {"number": 2, "title": f"par {cpf}"}}]})
+    res = coleta_repo(tmp_path, 1e10)
+    assert res["paradas"] and res["prs_quebrados"]
+    assert cpf not in json.dumps(res)

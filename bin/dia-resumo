@@ -28,8 +28,10 @@ def grava(estado: str, motivo: str, gatilho: str, texto: str | None = None) -> N
         ant = json.loads(c.RESUMO_JSON.read_text())
     except (OSError, ValueError):
         ant = {}
-    out = {"ts": time.time(), "estado": estado, "motivo": motivo, "gatilho": gatilho,
-           "texto": ant.get("texto", "") if texto is None else texto}
+    agora = time.time()
+    out = {"ts": agora, "estado": estado, "motivo": motivo, "gatilho": gatilho,
+           "texto": ant.get("texto", "") if texto is None else texto,
+           "ts_texto": agora if texto is not None else ant.get("ts_texto", ant.get("ts"))}  # hora do último texto ok
     c.RESUMO_JSON.parent.mkdir(parents=True, exist_ok=True)
     tmp = c.RESUMO_JSON.with_suffix(".tmp")
     tmp.write_text(json.dumps(out, ensure_ascii=False))
