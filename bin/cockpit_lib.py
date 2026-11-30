@@ -320,8 +320,18 @@ def gh_prs_painel(raiz: str) -> dict:
             raise RuntimeError(r.stderr.strip()[:80] or "gh falhou")
         return json.loads(r.stdout or "[]")
 
+    # repos fora do painel: um por linha (nome ou dono/nome) em ~/.config/agents-dash/prs-ignorar
+    try:
+        ign = {ln.strip() for ln in (HOME / ".config/agents-dash/prs-ignorar").read_text().splitlines() if ln.strip() and not ln.startswith("#")}
+    except OSError:
+        ign = set()
+
+    def fora(nwo: str) -> bool:
+        return nwo in ign or nwo.split("/", 1)[1] in ign
+
     repos = sorted({p["repository"]["nameWithOwner"] for p in gh_json(
         "search", "prs", "--owner", dono, "--state", "open", "--limit", "50", "--json", "repository")})
+    repos = [r for r in repos if not fora(r)]
     abertos = []
     for repo in repos:
         for p in gh_json("pr", "list", "-R", repo, "--state", "open", "--limit", "20",
@@ -329,7 +339,7 @@ def gh_prs_painel(raiz: str) -> dict:
             abertos.append({**p, "repo": repo.split("/", 1)[1]})
     mesclados = [{**p, "repo": p["repository"]["name"]} for p in gh_json(
         "search", "prs", "--owner", dono, "--merged", "--sort", "updated", "--limit", "10",
-        "--json", "number,title,repository,closedAt")]
+        "--json", "number,title,repository,closedAt") if not fora(p["repository"]["nameWithOwner"])]
     abertos.sort(key=lambda p: p.get("updatedAt") or "", reverse=True)
     mesclados.sort(key=lambda p: p.get("closedAt") or "", reverse=True)
     return {"abertos": abertos, "mesclados": mesclados}
