@@ -16,7 +16,7 @@ Cockpit dos agentes no WSL: Claude Code + OpenAI Codex + Antigravity (`agy`) lad
 | `bin/tmux-focus <papel>` | Foca/amplia um painel pelo papel (usado por `Alt+1..4` e pelo painel) |
 | `bin/agy-task <Tn>` / `bin/agy-wait <Tn>` | Delegam `.tasks/<Tn>.md` ao painel do agy e esperam o `.done` |
 | `bin/agentes-limpar [--tudo]` | Encerra processos órfãos do Codex (brokers de worktrees apagados; `--tudo` inclui o daemon) |
-| `tmux/agentes-hub.conf` | Cores por agente, barra de atalhos, `Alt+1..4` / `Alt+0` / `Alt+5` |
+| `tmux/agentes-hub.conf` | Cores por agente, barra de atalhos, `Alt+1..4` / `Alt+0` (painel) / `Alt+5` (dia) |
 | `skills/maestro/SKILL.md` | Skill `/maestro` (copiar para `.claude/skills/maestro/` de cada projeto) |
 
 ## Instalar
