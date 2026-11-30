@@ -476,3 +476,51 @@ def novos_quebrados(antes: dict | None, agora: dict) -> list[str]:
         return {f"{r['repo']}#{p['numero']}" for r in (d or {}).get("repos", []) for p in r.get("prs_quebrados", [])}
     ant = chaves(antes)
     return sorted(k for k in chaves(agora) if k not in ant)
+
+
+# ---------------------------------------------------------------- Dia (resumo da IA)
+RESUMO_JSON = HOME / ".cache/agents-dash/dia-resumo.json"
+SECAO = "## Cockpit do dia"
+
+
+def entrada_prompt(dia: dict) -> dict:
+    """Só campos da lista permitida vão para a IA; todo texto passa por mask."""
+    def m(v):
+        return mask(str(v)) if isinstance(v, str) else v
+    pick = lambda d, ks: {k: m(d.get(k)) for k in ks}  # noqa: E731
+    return {
+        "repos": [{**pick(r, ("repo", "erro")),
+                   "prs_quebrados": [{**pick(p, ("numero", "titulo", "desde")), "checks": [m(c) for c in p.get("checks") or []]}
+                                     for p in r.get("prs_quebrados") or []],
+                   "paradas": [pick(p, ("numero", "titulo", "status", "dias")) for p in r.get("paradas") or []]}
+                  for r in dia.get("repos") or []],
+        "erros": [pick(e, ("ts", "origem", "nivel", "texto")) for e in dia.get("erros") or []],
+    }
+
+
+def cota_bloqueia(snaps: list[dict], agora: float) -> str | None:
+    frescos = [s for s in snaps if agora - (s.get("_written_at") or s["_mtime"]) <= 3600]
+    for c in cotas_claude(frescos).values():
+        for jan, rot, lim in (("seven_day", "7d", 85), ("five_hour", "5h", 90)):
+            if jan in c and c[jan]["pct"] > lim:
+                return f"cota alta ({rot} {c[jan]['pct']:.0f}%)"
+    return None
+
+
+def trava_ok(arq: Path, segundos: float, agora: float) -> bool:
+    try:
+        return agora - arq.stat().st_mtime > segundos
+    except OSError:
+        return True
+
+
+def atualiza_secao(nota: str, corpo: str, hoje: str) -> str:
+    bloco = f"{SECAO}\n\n{corpo.strip()}\n"
+    if not nota.strip():
+        return f"---\ntype: daily\ndate: {hoje}\ntags: [daily]\nai-first: true\n---\n\n{bloco}"
+    m = re.search(rf"^{re.escape(SECAO)}[ \t]*$", nota, re.M)
+    if not m:
+        return nota.rstrip("\n") + "\n\n" + bloco
+    prox = re.search(r"^## ", nota[m.end():], re.M)
+    fim = m.end() + prox.start() if prox else len(nota)
+    return nota[:m.start()] + bloco + ("\n" + nota[fim:] if prox else "")
