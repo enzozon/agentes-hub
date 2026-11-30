@@ -10,6 +10,7 @@ e reset); fila de tarefas e linha do tempo de mensagens do .orq/; PRs/CI; cards 
 Lê só arquivos locais e o gh (cache). Nunca lê credenciais.
 
 Teclas: 1-6 abas · Tab/Shift+Tab · j/k PgUp/PgDn rolam · q sai (Alt+1..5 do tmux focam agentes/dia)
+      (modo --dia: r refaz o resumo)
 Uso: agents-dash [sessão] [--dia]   (padrão: sessão tmux atual, senão crm-dev)
 """
 from __future__ import annotations
@@ -17,6 +18,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -35,7 +37,7 @@ INTERVALO = 2.0
 ESPERA_RE = re.compile(r"Do you want|Allow (this|command)|Approve|approval|\(y/n\)|❯ 1\.|Yes, allow|Esc to cancel|permission", re.I)
 
 from cockpit_lib import (  # noqa: E402
-    COR, HOME, Cache, ate, barra, cotas_claude, dados_claude, dados_codex, dados_orq, dados_sistema,
+    COR, DIA_JSON, HOME, RESUMO_JSON, Cache, ate, barra, cotas_claude, dados_claude, dados_codex, dados_orq, dados_sistema,
     gh_project, gh_prs, idade, paineis, sessao_alvo, sh, snapshots, tail_json, tarefa_atual, tela,
 )
 
@@ -228,6 +230,60 @@ def bloco_cotas(snaps: list, cx: dict, agy: dict) -> Table:
     return cota
 
 
+# ---------------------------------------------------------------- dia
+DIAS_SEMANA = ("seg", "ter", "qua", "qui", "sex", "sáb", "dom")  # fixo: não depende do locale do sistema
+
+
+def le_json(caminho: Path) -> dict | None:
+    try:
+        d = json.loads(caminho.read_text())
+        return d if isinstance(d, dict) else None
+    except Exception:
+        return None
+
+
+def bloco_dia(dia: dict | None, resumo: dict | None, agora: float) -> Group:
+    if not dia:
+        return Group(Text("coletando… (dia-coleta ainda não rodou)", style="grey50"))
+    lt = time.localtime(agora)
+    cab = Text(f"DIA · {DIAS_SEMANA[lt.tm_wday]} {time.strftime('%d/%m', lt)}", style="bold")
+    r = resumo or {}
+    hora = time.strftime("%H:%M", time.localtime(r.get("ts", 0)))
+    est = r.get("estado")
+    if est == "pausado":
+        cab.append(f"   resumo pausado: {r.get('motivo', '')}", style="yellow3")
+    elif est == "falhou":
+        cab.append(f"   resumo de {hora} (falhou: {r.get('motivo', '')})", style="red3")
+    elif est == "ok":
+        cab.append(f"   resumo da IA: {hora}", style="grey58")
+    repos = [x for x in dia.get("repos") or [] if isinstance(x, dict)]
+
+    def secao(titulo: str, chave: str, linha) -> list:
+        out = [Text(""), Text(titulo, style="bold yellow1")]
+        for rp in repos:
+            out.append(Text(f"  {rp.get('repo', '?')}", style="bold steel_blue1"))
+            if rp.get("erro"):
+                out.append(Text(f"    gh: {str(rp['erro']).removeprefix('gh: ')}", style="yellow3"))
+                continue
+            itens = rp.get(chave) or []
+            out += [linha(i) for i in itens] or [Text("    nada", style="grey50")]
+        return out
+
+    def pr(i: dict) -> Text:
+        h = max(0, int((agora - (i.get("desde") or agora)) // 3600))
+        return Text(f"    #{i.get('numero')} {i.get('titulo', '')} · {', '.join(i.get('checks') or [])} · há {h // 24}d" if h >= 24 else
+                    f"    #{i.get('numero')} {i.get('titulo', '')} · {', '.join(i.get('checks') or [])} · há {h}h", style="red3")
+
+    def parada(i: dict) -> Text:
+        return Text(f"    #{i.get('numero')} {i.get('titulo', '')} · {i.get('status', '')} · {i.get('dias')}d", style="grey74")
+
+    erros = [Text(f"  {time.strftime('%H:%M', time.localtime(e.get('ts', 0)))} {e.get('origem', '?')} [{e.get('nivel', '')}] {e.get('texto', '')}",
+                  style="red3" if e.get("nivel") == "erro" else "yellow3") for e in dia.get("erros") or [] if isinstance(e, dict)]
+    return Group(cab, Text(""), Text("O QUE FAZER PRIMEIRO", style="bold yellow1"), Text(r.get("texto") or "sem resumo ainda", style="" if r.get("texto") else "grey50"),
+                 *secao("PRs QUEBRADOS", "prs_quebrados", pr), *secao("ISSUES PARADAS (sem movimento > 2 dias)", "paradas", parada),
+                 Text(""), Text("ERROS 24h", style="bold yellow1"), *(erros or [Text("  nenhum", style="grey50")]))
+
+
 # ---------------------------------------------------------------- app
 ABAS = (("agentes", "1 Agentes"), ("fila", "2 Fila"), ("mensagens", "3 Mensagens"), ("prs", "4 PRs"), ("project", "5 Project"), ("cotas", "6 Cotas"))
 
@@ -264,6 +320,7 @@ class Cockpit(App):
         Binding("pageup", "pagina(-1)", "pág. acima", show=False),
         Binding("pagedown", "pagina(1)", "pág. abaixo", show=False),
         Binding("q", "quit", "sai", show=False),
+        Binding("r", "refaz", "refaz resumo", show=False),
     ]
 
     def __init__(self, sessao: str, modo: str = "painel") -> None:
@@ -273,13 +330,15 @@ class Cockpit(App):
     def compose(self) -> ComposeResult:
         yield Static(id="cab")
         if self.modo == "dia":
-            yield Static("tela do Dia: Task 5", id="dia")
+            with VerticalScroll(id="dia-scroll"):
+                yield Static(id="dia")
         else:
             with TabbedContent(initial="agentes"):
                 for aba, titulo in ABAS:
                     with TabPane(titulo, id=aba), VerticalScroll():
                         yield Static(id=f"s-{aba}")
-        yield Static(" 1-6 abas · Tab · j/k PgUp/PgDn rola · Alt+1..4 agentes · Alt+5 dia · q sai", id="rod")
+        yield Static(" j/k PgUp/PgDn rola · r refaz resumo · Alt+0 painel · q sai" if self.modo == "dia" else
+                     " 1-6 abas · Tab · j/k PgUp/PgDn rola · Alt+1..4 agentes · Alt+5 dia · q sai", id="rod")
 
     def on_mount(self) -> None:
         self.atualiza()
@@ -288,6 +347,22 @@ class Cockpit(App):
     def atualiza(self) -> None:
         if self.modo == "painel":
             self._coleta_bg()
+        else:  # leitura de 2 JSON pequenos: barato, direto na thread da UI
+            self.query_one("#dia", Static).update(bloco_dia(le_json(DIA_JSON), le_json(RESUMO_JSON), time.time()))
+
+    def action_refaz(self) -> None:
+        if self.modo != "dia":
+            return
+        alvo = Path(os.path.realpath(__file__)).parent / "dia-resumo"
+        if not os.access(alvo, os.X_OK):
+            self.notify(f"dia-resumo não executável: {alvo}", severity="error")
+            return
+        try:
+            subprocess.Popen([str(alvo), "--motivo", "manual"], start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.notify("refazendo resumo…")
+        except OSError as e:
+            self.notify(f"falha ao rodar dia-resumo: {e}", severity="error")
 
     @work(thread=True, exclusive=True)
     def _coleta_bg(self) -> None:
@@ -305,6 +380,8 @@ class Cockpit(App):
 
     def _scroll(self) -> VerticalScroll | None:
         try:
+            if self.modo == "dia":
+                return self.query_one("#dia-scroll", VerticalScroll)
             pane = self.query_one(TabbedContent).active_pane
             return pane.query_one(VerticalScroll) if pane else None
         except Exception:

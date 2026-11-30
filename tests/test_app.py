@@ -62,3 +62,36 @@ def test_rotulos_dos_cards(monkeypatch, tmp_path):
 async def test_modo_dia_sobe():
     async with Cockpit("crm-dev-teste", "dia").run_test(size=(80, 24)) as pilot:
         await pilot.press("q")
+
+
+bloco_dia = agents_dash.bloco_dia
+
+
+def test_dia_sem_dados():
+    assert "coletando" in render_texto(bloco_dia(None, None, 0), 80)
+
+
+def test_dia_completo():
+    dia = {"ts": 0, "erros": [{"ts": 0, "origem": "vigia", "nivel": "aviso", "texto": "codex relançado"}],
+           "repos": [{"repo": "crm-schmid", "erro": None, "prs_quebrados": [{"numero": 27, "titulo": "chore", "checks": ["ci"], "desde": 0}],
+                      "paradas": [{"numero": 10, "titulo": "Descoberta", "status": "Em análise", "dias": 4}]},
+                     {"repo": "agentes-hub", "erro": "gh: not logged in", "prs_quebrados": [], "paradas": []}]}
+    res = {"ts": 0, "estado": "pausado", "motivo": "cota alta (7d 89%)", "texto": "1. Corrigir #27", "gatilho": "agenda"}
+    t = render_texto(bloco_dia(dia, res, 3600), 80)
+    for s in ("O QUE FAZER PRIMEIRO", "1. Corrigir #27", "#27", "#10", "4d", "codex relançado", "gh: not logged in", "pausado"):
+        assert s in t
+
+
+async def test_dia_abre_em_80x24(monkeypatch, tmp_path):
+    monkeypatch.setattr(agents_dash, "DIA_JSON", tmp_path / "nao-existe.json")
+    monkeypatch.setattr(agents_dash, "RESUMO_JSON", tmp_path / "invalido.json")
+    (tmp_path / "invalido.json").write_text("{x")
+    chamadas = []
+    monkeypatch.setattr(agents_dash.subprocess, "Popen", lambda *a, **k: chamadas.append(a))
+    app = Cockpit("x", "dia")
+    async with app.run_test(size=(80, 24)) as pilot:
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert "coletando" in render_texto(app.query_one("#dia").content, 80)
+        await pilot.press("pagedown", "k", "r")
+        assert chamadas and chamadas[0][0][1:] == ["--motivo", "manual"]
