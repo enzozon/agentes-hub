@@ -294,9 +294,9 @@ def tarefa_atual(orq: dict, agente: str) -> dict | None:
 
 
 # ---------------------------------------------------------------- GitHub (cache)
-def gh_prs(raiz: str):
+def gh_prs(raiz: str, limite: int = 6):
     try:
-        r = subprocess.run(["gh", "pr", "list", "--state", "open", "--limit", "6", "--json", "number,title,headRefName,statusCheckRollup,isDraft,updatedAt"],
+        r = subprocess.run(["gh", "pr", "list", "--state", "open", "--limit", str(limite), "--json", "number,title,headRefName,statusCheckRollup,isDraft,updatedAt"],
                            capture_output=True, text=True, timeout=15, cwd=raiz)
         if r.returncode != 0:
             raise RuntimeError(r.stderr.strip()[:80] or "gh falhou")
@@ -428,7 +428,7 @@ def paradas(itens: list[dict], issues: list[dict], prs: list[dict], refs: dict[s
 def coleta_repo(raiz: Path, agora: float) -> dict:
     r: dict = {"repo": raiz.name, "prs_quebrados": [], "paradas": [], "fila": [], "erro": None}
     try:
-        prs = gh_prs(str(raiz))
+        prs = gh_prs(str(raiz), 30)
         for p in prs:
             ch = ci_quebrado(p)
             if ch:
@@ -446,8 +446,8 @@ def coleta_repo(raiz: Path, agora: float) -> dict:
                 refs[nome] = float(t)
         itens = (gh_project(str(raiz)).get("itens") or [])
         r["paradas"] = paradas(itens, issues, prs, refs, agora)
-        r["fila"] = [{"numero": (i.get("content") or {}).get("number"), "titulo": (i.get("content") or {}).get("title"),
-                      "status": i.get("status")} for i in itens if i.get("status") not in ("Concluída", None)]
+        r["fila"] = [{"id": t["id"], "agente": t["agente"], "status": t["status"], "titulo": mask(t["titulo"])}
+                     for t in dados_orq(raiz)["tarefas"] if t["status"] in ("fila", "andamento")]
     except Exception as e:
         r["erro"] = mask(str(e))[:200]
     return r

@@ -33,3 +33,19 @@ def test_coleta_repo_gh_falhando_nao_explode(tmp_path, monkeypatch):
     monkeypatch.setattr(cockpit_lib, "gh_prs", lambda r: (_ for _ in ()).throw(RuntimeError("gh: not logged in")))
     r = coleta_repo(tmp_path, 0.0)
     assert r["erro"].startswith("gh") and r["prs_quebrados"] == []
+
+
+def test_fila_vem_do_orq(tmp_path, monkeypatch):
+    monkeypatch.setattr(cockpit_lib, "gh_prs", lambda r, n=6: [])
+    monkeypatch.setattr(cockpit_lib, "gh_project", lambda r: {"itens": []})
+    assert coleta_repo(tmp_path, 0.0)["fila"] == []  # sem .orq/
+    t = tmp_path / ".orq/tarefas"
+    t.mkdir(parents=True)
+    (t / "a.md").write_text("# Fazer A\n")
+    (t / "b.md").write_text("# Feita\n")
+    (t / "b.resultado.md").write_text("ok")
+    (t / "c.md").write_text("# Rodando\n")
+    (t / "c.agente").write_text("codex")
+    fila = coleta_repo(tmp_path, 0.0)["fila"]
+    assert sorted((f["id"], f["agente"], f["status"], f["titulo"]) for f in fila) == [
+        ("a", "-", "fila", "Fazer A"), ("c", "codex", "andamento", "Rodando")]
