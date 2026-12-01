@@ -12,7 +12,7 @@ fail() { echo "FALHOU: $*" >&2; exit 1; }
 TMUX_DEV_NOSTART=1 TMUX_DEV_NOATTACH=1 "$HUB/bin/tmux-dev" t1 /tmp
 [ "$(tmux list-windows -t t1 -F '#W' | paste -sd' ')" = "painel dia main logs" ] || fail "janelas de t1"
 tmux list-panes -s -t t1 -F '#{@role}' | grep -qx dia || fail "sem @role dia"
-[ "$(tmux list-panes -t t1:main | wc -l)" = 3 ] || fail "main sem 3 panes"
+[ "$(tmux list-panes -t t1:main | wc -l)" = 4 ] || fail "main sem 4 panes"
 tmux list-panes -s -t t1 -F '#{@role}' | grep -x -e claude -e codex -e agy | wc -l | grep -qx 3 || fail "papéis dos agentes"
 
 # foco entre sessões: o cliente está em o1, ORQ_SESSION=t1 → seleciona t1:dia
