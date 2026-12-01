@@ -55,7 +55,9 @@ def main():
         pass
 
     modelo = (d.get("model") or {}).get("display_name") or "?"
-    ctx = (d.get("context_window") or {}).get("used_percentage")
+    # % sobre o limite em que compacta (AGENTS_CTX_JANELA), não sobre a janela de 1M do modelo
+    tokens = (d.get("context_window") or {}).get("total_input_tokens")
+    ctx = 100 * tokens / int(os.environ.get("AGENTS_CTX_JANELA", 300_000)) if tokens else None
     rl = d.get("rate_limits") or {}
     h5 = (rl.get("five_hour") or {})
     d7 = (rl.get("seven_day") or {})

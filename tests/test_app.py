@@ -55,10 +55,19 @@ def test_rotulos_dos_cards(monkeypatch, tmp_path):
     monkeypatch.setattr(agents_dash, "HOME", tmp_path)
     orq = {"tarefas": [], "eventos": []}
     txt = render_texto(agents_dash.bloco_agentes({}, {}, orq, {}, tmp_path), 100)
-    for nome, tecla in (("CLAUDE executor", "Alt+1"), ("CODEX", "Alt+2"), ("AGY", "Alt+3"), ("ORQUESTRADOR", "janela à esquerda")):
+    for nome, tecla in (("CLAUDE executor", "Alt+1"), ("CODEX", "Alt+2"), ("AGY", "Alt+3"), ("AGY2", "Alt+6"), ("ORQUESTRADOR", "janela à esquerda")):
         i = txt.index(nome)
         assert tecla in txt[i:txt.index("\n", txt.index("╰", i))]
     assert "Alt+4" not in txt
+    assert agents_dash.AGY2_MODELO in txt
+
+
+def test_contexto_do_orquestrador_sobre_300k(monkeypatch, tmp_path):
+    monkeypatch.setattr(agents_dash, "HOME", tmp_path)
+    snap = {"context_window": {"total_input_tokens": 150_000, "context_window_size": 1_000_000, "used_percentage": 15}}
+    txt = render_texto(agents_dash.bloco_agentes({}, {"orquestrador": snap}, {"tarefas": [], "eventos": []}, {}, tmp_path), 100)
+    orq = txt[txt.index("ORQUESTRADOR"):txt.index("CLAUDE executor")]
+    assert "50%" in orq and "15%" not in orq
 
 
 async def test_modo_dia_sobe():

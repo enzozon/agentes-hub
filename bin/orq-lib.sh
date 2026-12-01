@@ -20,7 +20,7 @@ orq_evento() { # orq_evento <dir .orq> <de> <para> <tarefa> <tipo> <resumo>
 }
 orq_vault_emit() { # orq_vault_emit <de> <para> <tarefa> <tipo> <resumo> — Codex/agy aparecem no painel do vault; falha nunca quebra o orq
   local ag="" prov="" ve v ac
-  for ac in "$1" "$2"; do case "$ac" in codex) ag=codex; prov=openai ;; agy) ag=agy; prov=google ;; esac; done
+  for ac in "$1" "$2"; do case "$ac" in codex) ag=codex; prov=openai ;; agy|agy2) ag=agy; prov=google ;; esac; done
   [ -n "$ag" ] || return 0
   case "$4" in envio) ac="início" ;; resultado) ac="fim" ;; *) return 0 ;; esac
   for v in ${ORQ_VAULTS:-/mnt/c/Users/user/Documents/Schmid-Conhecimento /mnt/c/Users/user/Documents/DevVault}; do
@@ -32,7 +32,7 @@ orq_vault_emit() { # orq_vault_emit <de> <para> <tarefa> <tipo> <resumo> — Cod
   return 0
 }
 orq_painel() { # orq_painel <papel> — pane_id do painel com @role=<papel> na sessão
-  tmux list-panes -s -t "$ORQ_SESSION" -F '#{pane_id} #{@role}' 2>/dev/null | awk -v r="$1" '$2==r{print $1; exit}'
+  tmux list-panes -s -t "$ORQ_SESSION" -F '#{pane_id} #{@role}' 2>/dev/null | awk -v r="$1" '$2==r{print $1; exit}' || true # sessão ausente: vazio (o chamador avisa)
 }
 orq_valida_id() { [[ "$1" =~ ^[A-Za-z0-9_-]{1,40}$ ]] || { echo "id inválido '$1'" >&2; exit 2; }; }
 orq_limite() { python3 -I "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/orq_limite.py" "$@"; }

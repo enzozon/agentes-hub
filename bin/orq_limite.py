@@ -24,7 +24,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-ORDEM = ("codex", "agy", "claude")
+ORDEM = ("codex", "agy", "agy2", "claude")  # agy2 = Claude via agy (cota Claude da conta Google)
 SEM_HORA_MIN = 60
 SECAO_LOG = "## Limites dos provedores (orq)"
 DEVVAULT_PADRAO = "/mnt/c/Users/user/Documents/DevVault"

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# orq-task <claude|codex|agy> <id> [--manter-contexto]
+# orq-task <claude|codex|agy|agy2> <id> [--manter-contexto]
 #   Envia .orq/tarefas/<id>.md ao painel do agente na sessão tmux (ORQ_SESSION, padrão crm-dev).
 #   Antes, zera o contexto do agente (/clear em todos), a menos que --manter-contexto.
 #   O agente responde em .orq/tarefas/<id>.resultado.md. Espere com: orq-wait <id> [timeout].
 set -euo pipefail
 . "$(dirname "$(readlink -f "$0")")/orq-lib.sh"
-AG="${1:?uso: orq-task <claude|codex|agy> <id> [--manter-contexto]}"; ID="${2:?id}"; orq_valida_id "$ID"
-case "$AG" in claude|codex|agy) ;; *) echo "agente inválido: $AG" >&2; exit 2 ;; esac
+AG="${1:?uso: orq-task <claude|codex|agy|agy2> <id> [--manter-contexto]}"; ID="${2:?id}"; orq_valida_id "$ID"
+case "$AG" in claude|codex|agy|agy2) ;; *) echo "agente inválido: $AG" >&2; exit 2 ;; esac
 D="$(orq_dir)"; T="$D/tarefas/$ID.md"; R="$D/tarefas/$ID.resultado.md"
 [ -f "$T" ] || { echo "orq-task: $T não existe" >&2; exit 1; }
 if VOLTA="$(orq_limite status "$AG" --orq "$D")"; then
@@ -15,7 +15,7 @@ fi
 P="$(orq_painel "$AG")"; [ -n "$P" ] || { echo "orq-task: painel '$AG' não encontrado na sessão $ORQ_SESSION (rode dev)" >&2; exit 1; }
 # o painel precisa estar rodando o agente (não um shell) e o agente não pode ter outra tarefa aberta
 CMD="$(tmux display-message -p -t "$P" '#{pane_current_command}')"
-case "$AG:$CMD" in claude:claude|claude:node|codex:codex|codex:node|agy:agy) ;; *)
+case "$AG:$CMD" in claude:claude|claude:node|codex:codex|codex:node|agy:agy|agy2:agy) ;; *)
   echo "orq-task: o painel '$AG' está rodando '$CMD', não o agente. Use /orq reinicia $AG" >&2; exit 1 ;; esac
 if [ "${3:-}" != --manter-contexto ]; then
   for a in "$D"/tarefas/*.agente; do
@@ -27,13 +27,13 @@ if [ "${3:-}" != --manter-contexto ]; then
 fi
 orq_limite limpa "$AG" --orq "$D" || true
 rm -f "$R"; echo "$AG" > "$D/tarefas/$ID.agente"; date +%s > "$D/tarefas/$ID.inicio"
-pronto_re() { case "$AG" in codex) echo 'Ask Codex|^› ' ;; claude) echo '^❯ |Try "' ;; agy) echo '^> |for shortcuts' ;; esac; }
+pronto_re() { case "$AG" in codex) echo 'Ask Codex|^› ' ;; claude) echo '^❯ |Try "' ;; agy|agy2) echo '^> |for shortcuts' ;; esac; }
 espera_pronto() { # até 20 s pelo prompt vazio do agente
   local _; for _ in $(seq 1 40); do
     tmux capture-pane -p -t "$P" | tail -8 | grep -qE "$(pronto_re)" && return 0; sleep 0.5
   done; return 1
 }
-ocupado_re() { case "$AG" in codex) echo 'esc to interrupt|Working \(' ;; claude) echo 'esc to interrupt' ;; agy) echo 'esc to cancel' ;; esac; }
+ocupado_re() { case "$AG" in codex) echo 'esc to interrupt|Working \(' ;; claude) echo 'esc to interrupt' ;; agy|agy2) echo 'esc to cancel' ;; esac; }
 envia() { # envia o texto e confirma que o agente começou; senão, Enter de novo
   local marca="$2" _ tela
   tmux send-keys -t "$P" -l "$1"; sleep 0.8; tmux send-keys -t "$P" Enter
