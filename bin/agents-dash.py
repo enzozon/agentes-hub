@@ -9,7 +9,7 @@ Mostra: semáforo, tarefa atual, contexto e última ação de cada agente; cota 
 e reset); fila de tarefas e linha do tempo de mensagens do .orq/; PRs/CI; cards do Project; subagentes.
 Lê só arquivos locais e o gh (cache). Nunca lê credenciais.
 
-Teclas: 1-6 abas · Tab/Shift+Tab · j/k PgUp/PgDn rolam · q sai (Alt+1..5 do tmux focam agentes/dia)
+Teclas: 1-6 abas · Tab/Shift+Tab · j/k PgUp/PgDn rolam · q sai (Alt+1..4 agentes · Alt+5 logs · Alt+6 dia)
       (modo --dia: r refaz o resumo)
 Uso: agents-dash [sessão] [--dia]   (padrão: sessão tmux atual, senão crm-dev)
 """
@@ -127,7 +127,7 @@ def bloco_agentes(pn: dict, por_nome: dict, orq: dict, cx: dict, raiz: Path) -> 
     ], pane, "Alt+2"))
     hist = [e for e in tail_json(HOME / ".gemini/antigravity-cli/history.jsonl", 200_000) if str(e.get("workspace", "")).startswith(str(raiz))]
     ult_agy = hist[-1].get("timestamp", 0) / 1000 if hist else None  # histórico único das duas instâncias do agy
-    for nome, papel, tecla, extra in (("AGY", "agy", "Alt+3", None), ("AGY2", "agy2", "Alt+6", f"modelo {AGY2_MODELO} · cota Claude/GPT da conta Google do agy")):
+    for nome, papel, tecla, extra in (("AGY", "agy", "Alt+3", None), ("AGY2", "agy2", "Alt+4", f"modelo {AGY2_MODELO} · cota Claude/GPT da conta Google do agy")):
         pane, t = pn.get(papel), tarefa_atual(orq, papel)
         ls = [Text.assemble(("tarefa  ", "grey58"), linha_tarefa(t)),
               Text.assemble(("contexto ", "grey58"), Text("n/d (agy não expõe) · /clear a cada tarefa", style="grey50"))]
@@ -391,7 +391,7 @@ class Cockpit(App):
                     with TabPane(titulo, id=aba), VerticalScroll():
                         yield Static(id=f"s-{aba}")
         yield Static(" j/k PgUp/PgDn rola · r refaz resumo · Alt+0 painel · q sai" if self.modo == "dia" else
-                     " 1-6 abas · Tab · j/k PgUp/PgDn rola · Alt+1..4 agentes · Alt+5 dia · q sai", id="rod")
+                     " 1-6 abas · Tab · j/k PgUp/PgDn rola · Alt+1..4 agentes · Alt+5 logs · Alt+6 dia · q sai", id="rod")
 
     def on_mount(self) -> None:
         self.atualiza()

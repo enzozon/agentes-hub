@@ -13,10 +13,10 @@ Cockpit dos agentes no WSL: Claude Code + OpenAI Codex + Antigravity (`agy`) lad
 | `bin/dia-resumo --motivo {agenda,ci,manual}` | Resumo do dia com Haiku (`claude -p`); grava `dia-resumo.json` e a seção `## Cockpit do dia` do daily do DevVault |
 | `bin/erro-registra <origem> <nível> <texto…>` | Registra um erro no log do cockpit |
 | `bin/claude-statusline` | Statusline do Claude (modelo, contexto, limites 5 h/7 d) + snapshot para o painel |
-| `bin/tmux-focus <papel>` | Foca/amplia um painel pelo papel (usado por `Alt+0..5` e pelo painel) |
+| `bin/tmux-focus <papel>` | Foca/amplia um painel pelo papel (usado por `Alt+0..6` e pelo painel) |
 | `bin/agy-task <Tn>` / `bin/agy-wait <Tn>` | Delegam `.tasks/<Tn>.md` ao painel do agy e esperam o `.done` |
 | `bin/agentes-limpar [--tudo]` | Encerra processos órfãos do Codex (brokers de worktrees apagados; `--tudo` inclui o daemon) |
-| `tmux/agentes-hub.conf` | Cores por agente, barra de atalhos, `Alt+1..4` / `Alt+0` (painel) / `Alt+5` (dia) |
+| `tmux/agentes-hub.conf` | Cores por agente, barra de atalhos, `Alt+0` painel, `Alt+1..4` agentes, `Alt+5` logs, `Alt+6` dia |
 | `skills/maestro/SKILL.md` | Skill `/maestro` (copiar para `.claude/skills/maestro/` de cada projeto) |
 
 ## Instalar
@@ -33,14 +33,14 @@ A statusline é ligada no `settings.json` do Claude (no claude-config):
 
 ## Atalhos
 
-- `Alt+1` claude · `Alt+2` codex · `Alt+3` agy · `Alt+4` logs: foca e amplia; de novo volta à grade
-- `Alt+0`: painel de controle (janela `painel`). `Alt+5`: tela do Dia (janela `dia`). Também funcionam na sessão `orq` (trocam a janela do `crm-dev`).
+- `Alt+1` claude · `Alt+2` codex (janela `agentes1`) · `Alt+3` agy · `Alt+4` agy2 (janela `agentes2`) · `Alt+5` logs: foca e amplia; de novo volta às 2 colunas da janela
+- `Alt+0`: painel de controle (janela `painel`). `Alt+6`: tela do Dia (janela `dia`). Também funcionam na sessão `orq` (trocam a janela do `crm-dev`).
 - No painel: `1`–`6` escolhem a aba (Agentes, Fila, Mensagens, PRs, Project, Cotas), `Tab`/`Shift+Tab` alternam, `j`/`k`, `PgUp`/`PgDn` e a roda do mouse rolam, `q` sai.
 - Sessão antiga não ganha a janela `dia`: `tmux kill-session -t crm-dev` e `dev` de novo.
 
 ## Cockpit do dia
 
-`agents-dash [sessão] --dia` (`Alt+5`) mostra o que fazer primeiro, PRs quebrados, issues paradas há mais de 2 dias e erros das últimas 24 h; `r` refaz o resumo. O `dia-coleta` junta os dados sem IA; o `dia-resumo` chama o Haiku, usa trava (ci 1 h, manual 60 s), pula se o Claude estiver acima de 85% (7 d) ou 90% (5 h), mascara CPF/e-mail e grava em `99-Daily-Logs/AAAA-MM-DD.md` (`DEVVAULT_DIR` troca o caminho).
+`agents-dash [sessão] --dia` (`Alt+6`) mostra o que fazer primeiro, PRs quebrados, issues paradas há mais de 2 dias e erros das últimas 24 h; `r` refaz o resumo. O `dia-coleta` junta os dados sem IA; o `dia-resumo` chama o Haiku, usa trava (ci 1 h, manual 60 s), pula se o Claude estiver acima de 85% (7 d) ou 90% (5 h), mascara CPF/e-mail e grava em `99-Daily-Logs/AAAA-MM-DD.md` (`DEVVAULT_DIR` troca o caminho).
 
 ## Espelho no Windows
 

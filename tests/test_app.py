@@ -55,10 +55,10 @@ def test_rotulos_dos_cards(monkeypatch, tmp_path):
     monkeypatch.setattr(agents_dash, "HOME", tmp_path)
     orq = {"tarefas": [], "eventos": []}
     txt = render_texto(agents_dash.bloco_agentes({}, {}, orq, {}, tmp_path), 100)
-    for nome, tecla in (("CLAUDE executor", "Alt+1"), ("CODEX", "Alt+2"), ("AGY", "Alt+3"), ("AGY2", "Alt+6"), ("ORQUESTRADOR", "janela à esquerda")):
+    for nome, tecla in (("CLAUDE executor", "Alt+1"), ("CODEX", "Alt+2"), ("AGY", "Alt+3"), ("AGY2", "Alt+4"), ("ORQUESTRADOR", "janela à esquerda")):
         i = txt.index(nome)
         assert tecla in txt[i:txt.index("\n", txt.index("╰", i))]
-    assert "Alt+4" not in txt
+    assert "Alt+5" not in txt
     assert agents_dash.AGY2_MODELO in txt
 
 
