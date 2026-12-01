@@ -33,6 +33,7 @@ relanca() { # relanca <sessão> <papel> <comando>
   esac
 }
 relanca orq orquestrador "claude --append-system-prompt-file $HUB/prompts/orquestrador.md --autocompact 300000 -n orquestrador"
-relanca "$EXEC" claude "claude --append-system-prompt-file $HUB/prompts/executor.md --autocompact 200000 -n executor"
+relanca "$EXEC" claude "claude --append-system-prompt-file $HUB/prompts/executor.md --autocompact 300000 -n executor"
 relanca "$EXEC" codex codex
 relanca "$EXEC" agy agy
+relanca "$EXEC" agy2 "agy --model ${AGY2_MODELO:-claude-opus-5-5-high}"

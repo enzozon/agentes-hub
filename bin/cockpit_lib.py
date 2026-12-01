@@ -19,10 +19,17 @@ sys.path.append(str(Path(__file__).resolve().parent.parent / "painel"))
 from serve import mask  # noqa: E402  (guarda LGPD: CPF/e-mail)
 
 HOME = Path.home()
-COR = {"orquestrador": "dark_orange", "claude": "orange1", "codex": "green3", "agy": "steel_blue1", "logs": "grey70"}
+COR = {"orquestrador": "dark_orange", "claude": "orange1", "codex": "green3", "agy": "steel_blue1", "agy2": "medium_purple1", "logs": "grey70"}
 SNAPS = HOME / ".cache/agents-dash/claude"
+AGY2_MODELO = os.environ.get("AGY2_MODELO", "claude-opus-5-5-high")  # tmux-dev sobe o agy2 com este modelo
+JANELA = int(os.environ.get("AGENTS_CTX_JANELA", 300_000))  # limite em que os agentes compactam
 
 # ---------------------------------------------------------------- utilidades
+def ctx_pct(tokens: float | None) -> float | None:
+    """% do contexto sobre JANELA (onde compacta), não sobre a janela do modelo."""
+    return 100 * tokens / JANELA if tokens else None
+
+
 def sh(*args: str, timeout: float = 4, cwd: str | None = None) -> str:
     try:
         return subprocess.run(args, capture_output=True, text=True, timeout=timeout, cwd=cwd).stdout
@@ -243,8 +250,8 @@ def dados_codex(raiz: Path) -> dict:
                 if p.get("rate_limits"):
                     s["rl"], s["rl_ts"] = p["rate_limits"], _ts(e.get("timestamp")) or s["mtime"]
                 info = p.get("info") or {}
-                if info.get("model_context_window") and (info.get("last_token_usage") or {}).get("input_tokens"):
-                    s["ctx"] = 100 * info["last_token_usage"]["input_tokens"] / info["model_context_window"]
+                if (info.get("last_token_usage") or {}).get("input_tokens"):
+                    s["ctx"] = ctx_pct(info["last_token_usage"]["input_tokens"])
             elif pt == "task_started":
                 s["ocupado"] = True
             elif pt == "task_complete":

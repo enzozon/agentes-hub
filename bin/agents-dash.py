@@ -3,7 +3,7 @@
 # requires-python = ">=3.12"
 # dependencies = ["rich>=13", "textual>=8.2,<9"]
 # ///
-"""agents-dash — painel ao vivo do orquestrador e dos executores (claude, codex, agy).
+"""agents-dash — painel ao vivo do orquestrador e dos executores (claude, codex, agy, agy2).
 
 Mostra: semáforo, tarefa atual, contexto e última ação de cada agente; cota das contas (com idade do dado
 e reset); fila de tarefas e linha do tempo de mensagens do .orq/; PRs/CI; cards do Project; subagentes.
@@ -39,8 +39,8 @@ INTERVALO = 2.0
 ESPERA_RE = re.compile(r"Do you want to|Would you like to|Allow (this|command)|Approve (this|command)|\(y/n\)|[❯›>] ?1\. (Yes|Allow)|Yes, allow", re.I)
 
 from cockpit_lib import (  # noqa: E402
-    COR, DIA_JSON, HOME, RESUMO_JSON, Cache, ate, barra, cotas_claude, dados_claude, dados_codex, dados_orq, dados_sistema,
-    gh_project, gh_prs_painel, idade, paineis, sessao_alvo, sh, snapshots, tail_json, tarefa_atual, tela,
+    AGY2_MODELO, COR, DIA_JSON, HOME, RESUMO_JSON, Cache, ate, barra, cotas_claude, dados_claude, dados_codex, dados_orq, dados_sistema,
+    ctx_pct, gh_project, gh_prs_painel, idade, paineis, sessao_alvo, sh, snapshots, tail_json, tarefa_atual, tela,
 )
 
 # ---------------------------------------------------------------- render
@@ -99,7 +99,7 @@ def bloco_agentes(pn: dict, por_nome: dict, orq: dict, cx: dict, raiz: Path) -> 
     for nome, papel, tecla, chave in (("ORQUESTRADOR", "orquestrador", "janela à esquerda", "orquestrador"), ("CLAUDE executor", "claude", "Alt+1", "executor")):
         c = dados_claude(por_nome.get(chave))
         snap = c.get("snap") or {}
-        ctx = (snap.get("context_window") or {}).get("used_percentage")
+        ctx = ctx_pct((snap.get("context_window") or {}).get("total_input_tokens"))
         pane = pn.get(papel)
         est = semaforo(pane, bool(c.get("rodando")), c.get("mtime"))
         n_and = len([t for t in orq["tarefas"] if t["status"] == "andamento"])
@@ -125,15 +125,16 @@ def bloco_agentes(pn: dict, por_nome: dict, orq: dict, cx: dict, raiz: Path) -> 
         Text("› " + (s.get("cmds") or ["—"])[-1], style="grey62"),
         Text("subagentes n/d (provedor não expõe)", style="grey50"),
     ], pane, "Alt+2"))
-    pane = pn.get("agy")
     hist = [e for e in tail_json(HOME / ".gemini/antigravity-cli/history.jsonl", 200_000) if str(e.get("workspace", "")).startswith(str(raiz))]
-    ult_agy = hist[-1].get("timestamp", 0) / 1000 if hist else None
-    cards.append(card("AGY", "agy", semaforo(pane, tarefa_atual(orq, "agy") is not None, ult_agy), [
-        Text.assemble(("tarefa  ", "grey58"), linha_tarefa(tarefa_atual(orq, "agy"))),
-        Text.assemble(("contexto ", "grey58"), Text("n/d (agy não expõe) · /clear a cada tarefa", style="grey50")),
-        Text("› " + (hist[-1].get("display") if hist else "—"), style="grey62"),
-        Text("subagentes n/d (provedor não expõe)", style="grey50"),
-    ], pane, "Alt+3"))
+    ult_agy = hist[-1].get("timestamp", 0) / 1000 if hist else None  # histórico único das duas instâncias do agy
+    for nome, papel, tecla, extra in (("AGY", "agy", "Alt+3", None), ("AGY2", "agy2", "Alt+6", f"modelo {AGY2_MODELO} · cota Claude/GPT da conta Google do agy")):
+        pane, t = pn.get(papel), tarefa_atual(orq, papel)
+        ls = [Text.assemble(("tarefa  ", "grey58"), linha_tarefa(t)),
+              Text.assemble(("contexto ", "grey58"), Text("n/d (agy não expõe) · /clear a cada tarefa", style="grey50"))]
+        if extra:
+            ls.append(Text(extra, style="grey70"))
+        ls += [Text("› " + (hist[-1].get("display") if hist else "—"), style="grey62"), Text("subagentes n/d (provedor não expõe)", style="grey50")]
+        cards.append(card(nome, papel, semaforo(pane, t is not None, ult_agy if papel == "agy" or t else None), ls, pane, tecla))
     return Group(*cards)
 
 
@@ -261,7 +262,7 @@ def bloco_cotas(snaps: list, cx: dict, agy: dict) -> Table:
                  cel("5h", (cxrl.get("primary") or {}).get("used_percent"), (cxrl.get("primary") or {}).get("resets_at")),
                  cel("7d", (cxrl.get("secondary") or {}).get("used_percent"), (cxrl.get("secondary") or {}).get("resets_at")),
                  Text(f"dado de {idade(cx.get('rl_ts'))}" if cx.get("rl_ts") else "sem dado", style="grey50"))
-    for chave, rot in (("gemini", "Google agy · Gemini"), ("claude_gpt", "Google agy · Claude/GPT")):
+    for chave, rot in (("gemini", "Google agy · Gemini"), ("claude_gpt", "Google agy · Claude/GPT (agy2)")):
         g = (agy.get("grupos") or {}).get(chave) or {}
         u5 = 100 - g["5h"]["restante"] if "5h" in g else None
         u7 = 100 - g["semana"]["restante"] if "semana" in g else None

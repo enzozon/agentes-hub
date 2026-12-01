@@ -3,7 +3,8 @@ import os
 import subprocess
 from pathlib import Path
 
-from cockpit_lib import erros_desde, poda_erros, registra_erro
+import cockpit_lib
+from cockpit_lib import ctx_pct, erros_desde, poda_erros, registra_erro
 
 BIN = Path(__file__).resolve().parent.parent / "bin"
 
@@ -88,3 +89,38 @@ def test_prs_painel_ignora_repos(monkeypatch, tmp_path):
     d = cockpit_lib.gh_prs_painel("/x")
     assert [p["repo"] for p in d["abertos"]] == ["crm-schmid"]
     assert [p["repo"] for p in d["mesclados"]] == ["crm-schmid"]
+
+
+def test_ctx_sobre_300k():
+    assert cockpit_lib.JANELA == int(os.environ.get("AGENTS_CTX_JANELA", 300_000))
+    assert ctx_pct(cockpit_lib.JANELA / 2) == 50
+    assert ctx_pct(0) is None and ctx_pct(None) is None
+
+
+def test_ctx_codex_sobre_300k(monkeypatch, tmp_path):
+    monkeypatch.setattr(cockpit_lib, "HOME", tmp_path)
+    d = tmp_path / ".codex/sessions/2026"
+    d.mkdir(parents=True)
+    linhas = [{"type": "session_meta", "payload": {"cwd": str(tmp_path), "originator": "codex_cli"}},
+              {"type": "event_msg", "payload": {"type": "token_count", "info": {
+                  "model_context_window": 1_000_000, "last_token_usage": {"input_tokens": 75_000}}}}]
+    (d / "rollout-x.jsonl").write_text("\n".join(json.dumps(x) for x in linhas) + "\n")
+    assert cockpit_lib.dados_codex(tmp_path)["painel"]["ctx"] == ctx_pct(75_000)
+
+
+def test_statusline_ctx_sobre_300k(tmp_path):
+    env = {**os.environ, "HOME": str(tmp_path), "AGENTS_CTX_JANELA": "300000"}
+    entrada = json.dumps({"session_id": "s", "context_window": {"total_input_tokens": 150_000, "used_percentage": 15}})
+    out = subprocess.run([BIN / "claude-statusline"], input=entrada, env=env, capture_output=True, text=True, check=True).stdout
+    assert "50%" in out and "15%" not in out
+
+
+def test_orq_task_aceita_agy2(tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / ".orq/tarefas").mkdir(parents=True)
+    (tmp_path / ".orq/tarefas/t1.md").write_text("# t\n")
+    env = {**os.environ, "ORQ_SESSION": "sessao-que-nao-existe-h26"}
+    r = subprocess.run([BIN / "orq-task", "agy2", "t1"], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert r.returncode == 1 and "painel 'agy2' não encontrado" in r.stderr
+    r = subprocess.run([BIN / "orq-task", "agy3", "t1"], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert r.returncode == 2

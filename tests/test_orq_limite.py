@@ -63,9 +63,11 @@ def test_proximo_livre():
     fut, pas = (agora + timedelta(hours=1)).isoformat(), (agora - timedelta(minutes=1)).isoformat()
     assert proximo_livre({}, agora, set()) == "codex"
     assert proximo_livre({"codex": {"volta": fut}}, agora, set()) == "agy"
-    assert proximo_livre({"codex": {"volta": fut}}, agora, {"agy"}) == "claude"
+    assert proximo_livre({"codex": {"volta": fut}}, agora, {"agy"}) == "agy2"
+    assert proximo_livre({"codex": {"volta": fut}}, agora, {"agy", "agy2"}) == "claude"
     assert proximo_livre({"codex": {"volta": pas}}, agora, set()) == "codex"  # volta vencida
-    assert proximo_livre({"codex": {"volta": fut}, "agy": {"volta": fut}}, agora, {"claude"}) is None
+    assert proximo_livre({"codex": {"volta": fut}, "agy": {"volta": fut}}, agora, {"claude"}) == "agy2"
+    assert proximo_livre({"codex": {"volta": fut}, "agy": {"volta": fut}, "agy2": {"volta": fut}}, agora, {"claude"}) is None
 
 
 def test_cli_detecta_registra_uma_vez(tmp_path, monkeypatch, capsys):
@@ -79,7 +81,7 @@ def test_cli_detecta_registra_uma_vez(tmp_path, monkeypatch, capsys):
     assert capsys.readouterr().out.startswith("ja\t")
     assert orq_limite.main(["status", "agy", "--orq", str(tmp_path)]) == 0
     assert orq_limite.main(["livre", "--excluir", "codex", "--orq", str(tmp_path)]) == 0
-    assert capsys.readouterr().out.strip().endswith("claude")
+    assert capsys.readouterr().out.strip().endswith("agy2")
     monkeypatch.setattr("sys.stdin", __import__("io").StringIO("tudo bem"))
     assert orq_limite.main(["detecta", "codex", "--orq", str(tmp_path)]) == 1
 
