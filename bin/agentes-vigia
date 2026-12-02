@@ -37,3 +37,40 @@ relanca "$EXEC" claude "claude --append-system-prompt-file $HUB/prompts/executor
 relanca "$EXEC" codex codex
 relanca "$EXEC" agy agy
 relanca "$EXEC" agy2 "agy --model ${AGY2_MODELO:-claude-opus-5-5-high}"
+
+# reanima: tarefa delegada sem resultado e painel parado (tela igual por 3 verificações = 3 min)
+# → manda o agente continuar (até 3 vezes por tarefa). Pedido de permissão na tela: nunca
+# responde; só avisa (regra: permissões não se aprovam pelo tmux).
+reanima() {
+  local T="$DIR/.orq/tarefas" a id ag p tela h f n
+  [ -d "$T" ] || return 0
+  for a in "$T"/*.agente; do
+    [ -e "$a" ] || continue
+    id="$(basename "$a" .agente)"; ag="$(cat "$a")"
+    [ -s "$T/$id.resultado.md" ] || [ -e "$T/$id.cancelada" ] && { rm -f "$EST/parado-$id"; continue; }
+    [ -n "$(find "$T/$id.inicio" -mmin +4 2>/dev/null)" ] || continue
+    p="$(tmux list-panes -s -t "$EXEC" -F '#{pane_id} #{@role}' | awk -v r="$ag" '$2==r{print $1; exit}')"; [ -n "$p" ] || continue
+    tela="$(tmux capture-pane -p -t "$p" | sed '/^\s*$/d' | head -n -5)"   # sem a barra de status (relógio/cota)
+    f="$EST/parado-$id"
+    if grep -qiE 'do you want|allow|approve|permiss|\(y/n\)|yes, and' <<<"$(tail -12 <<<"$tela")"; then
+      [ "$(sed -n 3p "$f" 2>/dev/null)" = avisado ] || {
+        "$HUB/bin/notificar" "Agente pede permissão" "$ag ($id) espera aprovação — resolva sem aprovar pelo tmux" >/dev/null 2>&1 || true
+        printf '0\n\navisado\n' > "$f"; }
+      continue
+    fi
+    h="$(md5sum <<<"$tela" | cut -c1-12)"
+    if [ "$(sed -n 2p "$f" 2>/dev/null)" != "$h" ]; then printf '0\n%s\n%s\n' "$h" "$(sed -n 3p "$f" 2>/dev/null | grep -E '^[0-9]+$' || echo 0)" > "$f"; continue; fi
+    n=$(( $(sed -n 1p "$f") + 1 ))
+    if [ "$n" -lt 3 ]; then sed -i "1s/.*/$n/" "$f"; continue; fi
+    k=$(( $(sed -n 3p "$f" 2>/dev/null | grep -E '^[0-9]+$' || echo 0) + 1 ))
+    if [ "$k" -gt 3 ]; then
+      [ "$k" -eq 4 ] && "$HUB/bin/notificar" "Agente parado" "$ag ($id) parou 3 vezes; veja o painel" >/dev/null 2>&1 || true
+      printf '0\n%s\n%s\n' "$h" "$k" > "$f"; continue
+    fi
+    tmux send-keys -t "$p" -l "Continue a tarefa $id de onde parou (pedido em .orq/tarefas/$id.md). Se algo te bloqueou, contorne dentro das regras ou explique no resultado. Ao terminar, grave .orq/tarefas/$id.resultado.md."
+    sleep 1; tmux send-keys -t "$p" Enter
+    printf '0\n\n%s\n' "$k" > "$f"
+    "$HUB/bin/orq-evento" reanima "$ag parado em $id; mandei continuar ($k/3)" "$id" >/dev/null 2>&1 || true
+  done
+}
+(cd "$DIR" && reanima)
