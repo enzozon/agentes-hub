@@ -230,3 +230,9 @@ def test_item10_dt_naive_com_agora_aware(tmp_path):
     (tmp_path / "limites.json").write_text(json.dumps({"codex": {"volta": fut_naive}}), encoding="utf-8")
     assert orq_limite.main(["status", "codex", "--orq", str(tmp_path)]) == 0
     assert orq_limite.main(["volta-min", "--orq", str(tmp_path)]) == 0
+
+
+def test_cota_terceiros_do_agy():
+    agora = datetime(2026, 12, 3, 10, 0)
+    r = orq_limite.detectar("⚠ Third-party quota reached. Please switch to Gemini models or upgrade your\nsubscription. Resets in\n4h52m5s.\nError ID: x", agora)
+    assert r and r["volta"] == agora + timedelta(hours=4, minutes=52, seconds=5)

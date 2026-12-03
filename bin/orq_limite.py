@@ -31,7 +31,7 @@ DEVVAULT_PADRAO = "/mnt/c/Users/user/Documents/DevVault"
 
 SINAIS = re.compile(
     r"hit your (?:session |weekly |usage )?limit|usage limit reached|\d+-hour limit reached"
-    r"|RESOURCE_EXHAUSTED|exhausted your capacity|quota (?:limit )?(?:exceeded|exhausted)"
+    r"|RESOURCE_EXHAUSTED|exhausted your capacity|quota (?:limit )?(?:exceeded|exhausted|reached)"
     r"|(?:API Error|HTTP|status|error)[:\s]+429\b|\b429\b.{0,30}(?:Too Many Requests|RESOURCE_EXHAUSTED|rate|quota)"
     r"|rate.?limit(?:ed| exceeded)",
     re.IGNORECASE,

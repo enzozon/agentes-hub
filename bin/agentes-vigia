@@ -58,6 +58,8 @@ reanima() {
         printf '0\n\navisado\n' > "$f"; }
       continue
     fi
+    # sem cota: não insistir; registra em limites.json e o orq-wait passa a tarefa ao próximo agente livre
+    if python3 -I "$HUB/bin/orq_limite.py" detecta "$ag" --orq "$DIR/.orq" <<<"$(tail -15 <<<"$tela")" >/dev/null 2>&1; then rm -f "$f"; continue; fi
     h="$(md5sum <<<"$tela" | cut -c1-12)"
     if [ "$(sed -n 2p "$f" 2>/dev/null)" != "$h" ]; then printf '0\n%s\n%s\n' "$h" "$(sed -n 3p "$f" 2>/dev/null | grep -E '^[0-9]+$' || echo 0)" > "$f"; continue; fi
     n=$(( $(sed -n 1p "$f") + 1 ))
