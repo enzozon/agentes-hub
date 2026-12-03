@@ -7,13 +7,18 @@ D="$(orq_dir)"; R="$D/tarefas/$ID.resultado.md"; AG="$(cat "$D/tarefas/$ID.agent
 BIN="$(dirname "$(readlink -f "$0")")"
 AUTOR="$(cat "$D/tarefas/$ID.autor" 2>/dev/null || true)" # quem implementou (tarefa de revisão): nunca revisa a si mesmo
 fallback() { # fallback <agentes a excluir> — passa a tarefa ao próximo agente livre; 1 = nenhum
-  local exc="$1,$AUTOR" novo flag
+  local exc="$1,$AUTOR" novo flag pa
   while novo="$(orq_limite livre --orq "$D" --excluir "$exc")"; do
     flag=""
     if [ "$novo" = "$AG" ]; then
       flag=--manter-contexto # voltou a cota do mesmo agente: reenvia sem /clear
     fi
     if "$BIN/orq-task" "$novo" "$ID" ${flag:+"$flag"}; then
+      if [ "$novo" != "$AG" ] && pa="$(orq_painel "$AG")" && [ -n "$pa" ]; then
+        # o antigo retomaria sozinho quando a cota voltar (claude "continue automatically") e
+        # dois agentes editariam o mesmo worktree: interrompe e limpa o contexto dele
+        tmux send-keys -t "$pa" Escape; sleep 1; tmux send-keys -t "$pa" -l "/clear"; sleep 1; tmux send-keys -t "$pa" Enter
+      fi
       orq_evento "$D" orquestrador "$novo" "$ID" fallback "$ID: $AG → $novo"
       orq_limite log fallback "$ID: $AG → $novo" || true
       AG="$novo"; fim=$(( $(date +%s) + TO )) # prazo recomeça com o novo agente
