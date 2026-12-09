@@ -41,6 +41,10 @@ relanca "$EXEC" agy2 "agy --model ${AGY2_MODELO:-claude-opus-5-5-high}"
 # reanima: tarefa delegada sem resultado e painel parado (tela igual por 3 verificações = 3 min)
 # → manda o agente continuar (até 3 vezes por tarefa). Pedido de permissão na tela: nunca
 # responde; só avisa (regra: permissões não se aprovam pelo tmux).
+repassa() { # repassa <id> <agente sem cota> — 0 repassada · 1 ninguém livre (fica em <id>.aguardando)
+  python3 -I "$HUB/bin/orq_limite.py" repassa "$1" --de "$2" --autor "$(cat "$DIR/.orq/tarefas/$1.autor" 2>/dev/null || true)" \
+    --orq "$DIR/.orq" >/dev/null 2>&1 || true
+}
 reanima() {
   local T="$DIR/.orq/tarefas" a id ag p tela h f n
   [ -d "$T" ] || return 0
@@ -48,6 +52,8 @@ reanima() {
     [ -e "$a" ] || continue
     id="$(basename "$a" .agente)"; ag="$(cat "$a")"
     [ -s "$T/$id.resultado.md" ] || [ -e "$T/$id.cancelada" ] && { rm -f "$EST/parado-$id"; continue; }
+    # esperando a cota de alguém voltar (ninguém estava livre): tenta de novo; o repassa respeita a hora
+    if [ -e "$T/$id.aguardando" ]; then repassa "$id" "$ag"; continue; fi
     [ -n "$(find "$T/$id.inicio" -mmin +4 2>/dev/null)" ] || continue
     p="$(tmux list-panes -s -t "$EXEC" -F '#{pane_id} #{@role}' | awk -v r="$ag" '$2==r{print $1; exit}')"; [ -n "$p" ] || continue
     tela="$(tmux capture-pane -p -t "$p" | sed '/^\s*$/d' | head -n -5)"   # sem a barra de status (relógio/cota)
@@ -58,8 +64,16 @@ reanima() {
         printf '0\n\navisado\n' > "$f"; }
       continue
     fi
-    # sem cota: não insistir; registra em limites.json e o orq-wait passa a tarefa ao próximo agente livre
-    if python3 -I "$HUB/bin/orq_limite.py" detecta "$ag" --orq "$DIR/.orq" <<<"$(tail -15 <<<"$tela")" >/dev/null 2>&1; then rm -f "$f"; continue; fi
+    # sem cota: não insistir; registra em limites.json e passa a tarefa ao próximo agente livre
+    # (mesmo código e lock por tarefa do orq-wait: os dois juntos repassam uma vez só)
+    if out="$(python3 -I "$HUB/bin/orq_limite.py" detecta "$ag" --orq "$DIR/.orq" <<<"$(tail -15 <<<"$tela")" 2>/dev/null)"; then
+      rm -f "$f"
+      if [ "${out%%$'\t'*}" = novo ]; then
+        IFS=$'\t' read -r _ hora _ <<<"$out"
+        "$HUB/bin/orq-evento" limite "$ag bloqueado até $hora" "$id" >/dev/null 2>&1 || true
+      fi
+      repassa "$id" "$ag"; continue
+    fi
     h="$(md5sum <<<"$tela" | cut -c1-12)"
     if [ "$(sed -n 2p "$f" 2>/dev/null)" != "$h" ]; then printf '0\n%s\n%s\n' "$h" "$(sed -n 3p "$f" 2>/dev/null | grep -E '^[0-9]+$' || echo 0)" > "$f"; continue; fi
     n=$(( $(sed -n 1p "$f") + 1 ))

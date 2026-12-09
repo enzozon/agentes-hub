@@ -9,6 +9,10 @@ CLI (estado em <.orq>/limites.json; diretório por --orq, $ORQ_DIR ou ./.orq):
   orq_limite.py status <agente> [--orq D]         imprime HH:MM da volta e sai 0 se bloqueado; senão sai 1.
   orq_limite.py volta-min [--excluir a,b] [--orq D]  imprime o epoch da menor volta futura; sai 1 se nenhuma.
   orq_limite.py log <tipo> <resumo>               linha no daily log do DevVault ($ORQ_DEVVAULT); ignora se não existir.
+  orq_limite.py repassa <id> --de <agente> [--autor a] [--orq D]
+                                                   passa a tarefa do agente sem cota ao próximo livre (lock por tarefa).
+                                                   0 = repassada (imprime o novo) · 1 = ninguém livre (imprime o epoch
+                                                   da espera; fica em <id>.aguardando) · 3 = nada a fazer (imprime o atual).
 Só stdlib.
 """
 from __future__ import annotations
@@ -20,6 +24,7 @@ import json
 import os
 import re
 import sys
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -33,11 +38,11 @@ SINAIS = re.compile(
     r"hit your (?:session |weekly |usage )?limit|usage limit reached|\d+-hour limit reached"
     r"|RESOURCE_EXHAUSTED|exhausted your capacity|quota (?:limit )?(?:exceeded|exhausted|reached)"
     r"|(?:API Error|HTTP|status|error)[:\s]+429\b|\b429\b.{0,30}(?:Too Many Requests|RESOURCE_EXHAUSTED|rate|quota)"
-    r"|rate.?limit(?:ed| exceeded)",
+    r"|rate.?limit(?:ed| exceeded| reached)",
     re.IGNORECASE,
 )
 HORA = re.compile(
-    r"(?:try again at|resets?(?: at)?)\s+(\d{1,2})(?::(\d{2}))?(?:\s*([ap])\.?\s*m\b\.?)?(?:\s*\(([\w/+-]+)\))?",
+    r"(?:try again at|continue automatically at|resets?(?: at)?)\s+(\d{1,2})(?::(\d{2}))?(?:\s*([ap])\.?\s*m\b\.?)?(?:\s*\(([\w/+-]+)\))?",
     re.IGNORECASE,
 )
 _UNIDADE = r"(?:days?|hours?|minutes?|seconds?|d|h|m|s)(?![a-zA-Z])"
@@ -187,6 +192,115 @@ def registrar_log(tipo: str, resumo: str, agora: datetime, vault: Path) -> bool:
     return True
 
 
+AVISO_REPASSE = (
+    "continuação: o agente {de} parou sem cota; confira o que já existe no worktree "
+    "(`git status`/`git log`) e termine."
+)
+
+
+def _ocupados(tarefas: Path, menos: str) -> set[str]:
+    """Agentes com outra tarefa em andamento (sem resultado e não cancelada)."""
+    occ = set()
+    for a in tarefas.glob("*.agente"):
+        ide = a.name[: -len(".agente")]
+        if ide == menos or (tarefas / f"{ide}.cancelada").exists():
+            continue
+        r = tarefas / f"{ide}.resultado.md"
+        if not (r.exists() and r.stat().st_size):
+            occ.add(a.read_text(encoding="utf-8").strip())
+    return occ
+
+
+def _evento(orq: Path, para: str, tarefa: str, tipo: str, resumo: str) -> None:
+    linha = {"ts": round(datetime.now().timestamp(), 1), "de": "orquestrador", "para": para,
+             "tarefa": tarefa, "tipo": tipo, "resumo": resumo[:300]}
+    with (orq / "eventos.jsonl").open("a", encoding="utf-8") as f:
+        f.write(json.dumps(linha, ensure_ascii=False) + "\n")
+
+
+def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, interromper, notificar) -> tuple[int, str]:
+    """Passa <ide> de `de` (sem cota) ao próximo agente livre. Lock por tarefa: orq-wait e vigia juntos
+    repassam uma vez só. enviar(ag, ide, manter) -> bool; interromper(ag); notificar(msg)."""
+    t = orq / "tarefas"
+    t.mkdir(parents=True, exist_ok=True)
+    with (t / f"{ide}.repasse.lock").open("a+", encoding="utf-8") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        ag_arq, esp = t / f"{ide}.agente", t / f"{ide}.aguardando"
+        atual = ag_arq.read_text(encoding="utf-8").strip() if ag_arq.exists() else ""
+        res = t / f"{ide}.resultado.md"
+        if atual != de or (res.exists() and res.stat().st_size) or (t / f"{ide}.cancelada").exists():
+            return 3, atual  # já repassada por outro, pronta ou cancelada
+        try:
+            ate = int(esp.read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            ate = 0
+        if ate > agora.timestamp():
+            return 1, str(ate)  # ninguém livre ainda: espera a menor volta sem repetir o aviso
+        estado = _ler(orq)
+        exc = {autor} | _ocupados(t, ide)
+        avisado = False
+        while (novo := proximo_livre(estado, agora, exc)):
+            mesmo = novo == de  # a cota do próprio agente voltou: reenvia sem /clear
+            if not mesmo and not avisado:
+                avisado = True
+                pedido = t / f"{ide}.md"
+                with pedido.open("a", encoding="utf-8") as f:
+                    f.write(f"\n\n## Continuação (repasse automático)\n{AVISO_REPASSE.format(de=de)}\n")
+            if enviar(novo, ide, mesmo):
+                esp.unlink(missing_ok=True)
+                if not mesmo:
+                    interromper(de)  # o antigo retomaria sozinho quando a cota voltar: dois no mesmo worktree
+                _evento(orq, novo, ide, "fallback", f"{ide}: {de} → {novo}")
+                notificar(f"{ide}: {de} sem cota → {novo}")
+                return 0, novo
+            exc.add(novo)
+        voltas = [v for ag, e in estado.items() if ag != autor and (v := _dt((e or {}).get("volta"))) and v > agora]
+        ate = int(min(voltas).timestamp()) if voltas else int(agora.timestamp()) + 3600
+        esp.write_text(str(ate), encoding="utf-8")
+        hhmm = datetime.fromtimestamp(ate).strftime("%H:%M")
+        _evento(orq, "orquestrador", ide, "fallback", f"{ide}: sem provedor livre ({de} bloqueado); espera até {hhmm}")
+        notificar(f"{ide}: sem provedor livre até {hhmm}")
+        return 1, str(ate)
+
+
+def _repassar_cli(orq: Path, argv: list[str], agora: datetime) -> int:
+    import subprocess
+
+    def opt(nome: str) -> str:
+        return argv[argv.index(nome) + 1] if nome in argv and argv.index(nome) + 1 < len(argv) else ""
+
+    binario = Path(__file__).resolve().parent
+    cwd = orq.resolve().parent  # orq-task/notificar acham o .orq pelo repositório do diretório atual
+
+    def enviar(ag: str, ide: str, manter: bool) -> bool:
+        cmd = [str(binario / "orq-task"), ag, ide] + (["--manter-contexto"] if manter else [])
+        return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True).returncode == 0
+
+    def interromper(ag: str) -> None:
+        sessao = os.environ.get("ORQ_SESSION", "crm-dev")
+        r = subprocess.run(["tmux", "list-panes", "-s", "-t", sessao, "-F", "#{pane_id} #{@role}"],
+                           capture_output=True, text=True)
+        pane = next((ln.split()[0] for ln in r.stdout.splitlines() if ln.split()[1:] == [ag]), "")
+        if pane:  # Escape + /clear, como o orq-wait fazia
+            for k in (["Escape"], ["-l", "/clear"], ["Enter"]):
+                subprocess.run(["tmux", "send-keys", "-t", pane, *k])
+                time.sleep(1)
+
+    def notificar(msg: str) -> None:
+        subprocess.run([str(binario / "notificar"), "Orquestrador", msg], cwd=cwd, capture_output=True)
+        vault = os.environ.get("ORQ_DEVVAULT", DEVVAULT_PADRAO).strip()
+        if vault:
+            registrar_log("fallback", msg, agora, Path(vault))
+
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", argv[1]):
+        print(f"id inválido '{argv[1]}'", file=sys.stderr)
+        return 2
+    cod, saida = repassar(orq, argv[1], opt("--de"), opt("--autor"), agora, enviar, interromper, notificar)
+    if saida:
+        print(saida)
+    return cod
+
+
 def main(argv: list[str]) -> int:
     agora = datetime.now().astimezone()
     cmd = argv[0] if argv else ""
@@ -196,6 +310,8 @@ def main(argv: list[str]) -> int:
             registrar_log(argv[1], argv[2], agora, Path(vault))
         return 0
     orq = _orq_dir(argv)
+    if cmd == "repassa" and len(argv) >= 2 and "--de" in argv:
+        return _repassar_cli(orq, argv, agora)
     if cmd == "detecta" and len(argv) >= 2:
         ag, texto = argv[1], sys.stdin.read()
         r = detectar(texto, agora)
