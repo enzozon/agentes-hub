@@ -57,6 +57,9 @@ Painel web (`painel/`) que mostra, ao vivo e em 3D, os agentes (Claude, Codex, a
 - Testes: `cd painel && uv run --with pytest pytest -q`.
 - Fumaça das 10 páginas (Windows, Node ≥ 22, Chrome; notebook na tomada, senão o fps fica limitado a 30): com o painel no ar, `node painel/tests/smoke.mjs [--live] [--base http://127.0.0.1:8788] [--secs 5] [--only id,id] [--out dir]` abre um Chrome novo por página e imprime `id fps=… p95=… erros=…`; sai com 1 se alguma página tiver menos de 50 fps ou qualquer erro de console.
 
+## Modelo por tarefa
+O `orq-task` troca o modelo do executor pelo nível da tarefa: linha `nivel: leve|medio|pesado` no pedido ou `--nivel <n>` (padrão `medio`). **leve**: protótipo, texto, doc, ajuste pequeno · **medio**: CRUD, tela, testes · **pesado**: regra de negócio, segurança, migração crítica, depuração difícil. O mapa agente × nível fica em `config/modelos.toml` (editável); detalhes em `docs/comandos-orquestrador.md`.
+
 ## Fluxo de mudanças
 
 Branch `feat/<issue>-<slug>` → PR → check `ci` (shellcheck, ruff, tmux, gitleaks) + revisão do Codex → merge automático (`gh pr merge --auto --squash`). Push direto na `main` é bloqueado.

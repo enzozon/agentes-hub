@@ -1,0 +1,41 @@
+# Modelo de cada executor por nível da tarefa (lido pelo orq-task; edite à vontade).
+# Nível: linha `nivel: leve|medio|pesado` no pedido (.orq/tarefas/<id>.md) ou `orq-task ... --nivel <n>`; padrão medio.
+#   leve   = protótipo, texto, doc, ajuste pequeno
+#   medio  = CRUD, tela, testes
+#   pesado = regra de negócio, segurança, migração crítica, depuração difícil
+# `comando` é o que o orq-task digita no painel depois do /clear; {modelo} vira o valor do nível.
+# comando vazio = agente sem troca (o orq-task só avisa).
+
+[claude]
+# Claude Code: `/model <alias>` troca direto, sem seletor.
+comando = "/model {modelo}"
+leve = "haiku"
+medio = "sonnet"
+pesado = "opus"
+
+[codex]
+# Codex TUI: `/model <id> --reasoning=<low|medium|high|xhigh|max|ultra>` troca direto
+# (fonte: codex-rs/tui/src/chatwidget/model_command.rs; ids/descrições em ~/.codex/models_cache.json, codex-cli 0.175).
+# gpt-6-luna = "Fast and affordable model for easier tasks"; gpt-6.2-sol = "go-to model for coding";
+# gpt-6.2-astra = "most capable model for complex coding".
+comando = "/model {modelo}"
+leve = "gpt-6-luna --reasoning=medium"
+medio = "gpt-6.2-sol --reasoning=medium"
+pesado = "gpt-6.2-astra --reasoning=high"
+
+[agy]
+# Antigravity CLI 1.5.27: `/model <id>` troca direto (changelog do agy); ids em `agy models`.
+# Fonte do custo: https://antigravity.google/docs/plans e /pricing — Hydrogen é o modelo base (único no plano
+# grátis; "executor" no Orchestrator); Neon e Carbon são os "flagship" (Carbon = "planner"). A doc não publica
+# custo por modelo: a ordem abaixo é inferida dessas descrições.
+comando = "/model {modelo}"
+leve = "gemini-4-hydrogen-low"
+medio = "gemini-4-hydrogen-high"
+pesado = "gemini-4-carbon-high"
+
+[agy2]
+# Claude via agy (mesmo `/model <id>`). O agy não oferece Haiku: leve usa Sonnet com esforço baixo.
+comando = "/model {modelo}"
+leve = "claude-sonnet-5-5-low"
+medio = "claude-sonnet-5-5-medium"
+pesado = "claude-opus-5-5-high"

@@ -47,6 +47,19 @@ Você digita **só na janela do Orquestrador** (esquerda). A janela `crm-dev` (d
 | Codex | compacta a 200 mil (`model_auto_compact_token_limit`); `/new` antes de cada tarefa |
 | agy | sem opção de compactação; `/clear` antes de cada tarefa |
 
+## Modelo por tarefa (nível)
+- O pedido pode ter a linha `nivel: leve|medio|pesado`; `orq-task <agente> <id> --nivel <n>` vale mais que ela; sem nenhum, `medio`.
+- Depois do `/clear`, o `orq-task` digita no painel o comando de troca de `config/modelos.toml` (`/model <id>` em claude, agy e agy2; `/model <id> --reasoning=<esforço>` no codex) e registra o evento `modelo`. Com `--manter-contexto` só troca se vier `--nivel`.
+- Quando usar: **leve** = protótipo, texto, doc, ajuste pequeno · **medio** = CRUD, tela, testes · **pesado** = regra de negócio, segurança, migração crítica, depuração difícil.
+- Mapa padrão (edite o arquivo; `comando = ""` deixa o agente sem troca):
+
+| Agente | leve | medio | pesado |
+|---|---|---|---|
+| claude | haiku | sonnet | opus |
+| codex | gpt-6-luna (medium) | gpt-6.2-sol (medium) | gpt-6.2-astra (high) |
+| agy | gemini-4-hydrogen-low | gemini-4-hydrogen-high | gemini-4-carbon-high |
+| agy2 | claude-sonnet-5-5-low | claude-sonnet-5-5-medium | claude-opus-5-5-high |
+
 ## Limite de cota e fallback
 - Enquanto espera uma tarefa, o `orq-wait` olha o painel do agente a cada ~30 s (`orq_checa_limite`). Mensagem de cota esgotada (Codex, Claude, agy/Gemini) → grava `.orq/limites.json` com a hora de volta (sem hora na mensagem: +60 min), evento `limite` e linha no daily log do DevVault (seção *Limites dos provedores (orq)*).
 - A tarefa passa sozinha ao próximo agente livre (ordem codex → agy → claude, nunca para quem implementou, se houver `.orq/tarefas/<id>.autor`): evento `fallback`. Sem ninguém livre: aviso do Windows e espera até a primeira cota voltar.
