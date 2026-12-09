@@ -42,10 +42,11 @@ from cockpit_lib import (  # noqa: E402
     AGY2_MODELO, COR, DIA_JSON, HOME, RESUMO_JSON, Cache, ate, barra, cotas_claude, dados_claude, dados_codex, dados_orq, dados_sistema,
     ctx_pct, gh_project, gh_prs_painel, idade, paineis, sessao_alvo, sh, snapshots, tail_json, tarefa_atual, tela,
 )
+import orq_limite  # noqa: E402
 
 # ---------------------------------------------------------------- render
 SEMAFORO = {"trabalhando": ("●", "bold green3"), "esperando você": ("●", "bold yellow1 blink"), "ocioso": ("○", "grey58"),
-            "erro": ("●", "bold red3"), "ausente": ("✕", "red3")}
+            "erro": ("●", "bold red3"), "ausente": ("✕", "red3"), "sem cota": ("◐", "bold red3")}
 
 
 TRABALHANDO_RE = re.compile(r"esc to (interr|canc)", re.I)
@@ -66,11 +67,29 @@ def semaforo(pane: dict | None, ocupado: bool, mtime: float | None, erro: bool =
     return "ocioso"
 
 
-def card(nome: str, papel: str, estado: str, linhas: list, pane: dict | None, tecla: str) -> Panel:
+def sem_cota(papel: str, orq: dict, limites: dict, agora: datetime | None = None) -> tuple[str, Text] | None:
+    """Agente com cota bloqueada (.orq/limites.json): rótulo "sem cota até HH:MM" e a situação da tarefa dele."""
+    e = limites.get(papel) or {}
+    volta = orq_limite._dt(e.get("volta"))
+    if not (volta and volta > (agora or datetime.now().astimezone())):
+        return None
+    rotulo = f"sem cota até {volta:%H:%M}"
+    t = tarefa_atual(orq, papel)
+    if t:
+        return rotulo, Text(f"{t['id']} · {t['titulo']} · aguardando cota", style="bold yellow3")
+    desde = orq_limite._dt(e.get("desde"))
+    for ev in reversed(orq["eventos"]):  # repasse feito depois do bloqueio (orq-wait ou agentes-vigia)
+        m = re.fullmatch(rf"(\S+): {re.escape(papel)} → (\S+)", ev.get("resumo", ""))
+        if ev.get("tipo") == "fallback" and m and (not desde or ev.get("ts", 0) >= desde.timestamp()):
+            return rotulo, Text(f"{m[1]} · repassada → {m[2]}", style="grey62")
+    return rotulo, linha_tarefa(None)
+
+
+def card(nome: str, papel: str, estado: str, linhas: list, pane: dict | None, tecla: str, rotulo: str | None = None) -> Panel:
     ic, st = SEMAFORO[estado]
     titulo = Text()
     titulo.append(f" {nome} ", style=f"bold black on {COR[papel]}")
-    titulo.append(f" {ic} {estado} ", style=st)
+    titulo.append(f" {ic} {rotulo or estado} ", style=st)
     sub = f"[grey58]{tecla}[/]" + ("  [bold yellow]● em foco[/]" if pane and pane["active"] else "")
     return Panel(Group(*linhas), title=titulo, title_align="left", subtitle=sub, subtitle_align="right", border_style=COR[papel], padding=(0, 1))
 
@@ -96,6 +115,7 @@ def cabecalho(sessao: str, raiz: Path, si: dict) -> Text:
 def bloco_agentes(pn: dict, por_nome: dict, orq: dict, cx: dict, raiz: Path) -> Group:
     """Cards um embaixo do outro; o texto quebra linha (sem truncar)."""
     cards = []
+    limites = orq_limite._ler(raiz / ".orq")
     for nome, papel, tecla, chave in (("ORQUESTRADOR", "orquestrador", "janela à esquerda", "orquestrador"), ("CLAUDE executor", "claude", "Alt+1", "executor")):
         c = dados_claude(por_nome.get(chave))
         snap = c.get("snap") or {}
@@ -116,25 +136,31 @@ def bloco_agentes(pn: dict, por_nome: dict, orq: dict, cx: dict, raiz: Path) -> 
                 ls.append(Text(f"  {'✓' if sa.get('fim') else '…'} {sa.get('tipo', '?')} · {sa.get('desc', '')}" + (" (terminou)" if sa.get("fim") else ""), style="grey74"))
         elif papel == "claude":
             ls.append(Text("subagentes: nenhum", style="grey50"))
-        cards.append(card(nome, papel, est, ls, pane, tecla))
+        sc = sem_cota(papel, orq, limites)
+        if sc:
+            ls[0] = Text.assemble(("tarefa  ", "grey58"), sc[1])
+        cards.append(card(nome, papel, "sem cota" if sc else est, ls, pane, tecla, sc and sc[0]))
     s = cx.get("painel") or {}
     pane = pn.get("codex")
-    cards.append(card("CODEX", "codex", semaforo(pane, s.get("ocupado", False), s.get("mtime")), [
-        Text.assemble(("tarefa  ", "grey58"), linha_tarefa(tarefa_atual(orq, "codex"))),
+    sc = sem_cota("codex", orq, limites)
+    cards.append(card("CODEX", "codex", "sem cota" if sc else semaforo(pane, s.get("ocupado", False), s.get("mtime")), [
+        Text.assemble(("tarefa  ", "grey58"), sc[1] if sc else linha_tarefa(tarefa_atual(orq, "codex"))),
         Text.assemble(("contexto ", "grey58"), barra(s.get("ctx"), 12, (70, 85))),
         Text("› " + (s.get("cmds") or ["—"])[-1], style="grey62"),
         Text("subagentes n/d (provedor não expõe)", style="grey50"),
-    ], pane, "Alt+2"))
+    ], pane, "Alt+2", sc and sc[0]))
     hist = [e for e in tail_json(HOME / ".gemini/antigravity-cli/history.jsonl", 200_000) if str(e.get("workspace", "")).startswith(str(raiz))]
     ult_agy = hist[-1].get("timestamp", 0) / 1000 if hist else None  # histórico único das duas instâncias do agy
     for nome, papel, tecla, extra in (("AGY", "agy", "Alt+3", None), ("AGY2", "agy2", "Alt+4", f"modelo {AGY2_MODELO} · cota Claude/GPT da conta Google do agy")):
         pane, t = pn.get(papel), tarefa_atual(orq, papel)
-        ls = [Text.assemble(("tarefa  ", "grey58"), linha_tarefa(t)),
+        sc = sem_cota(papel, orq, limites)
+        ls = [Text.assemble(("tarefa  ", "grey58"), sc[1] if sc else linha_tarefa(t)),
               Text.assemble(("contexto ", "grey58"), Text("n/d (agy não expõe) · /clear a cada tarefa", style="grey50"))]
         if extra:
             ls.append(Text(extra, style="grey70"))
         ls += [Text("› " + (hist[-1].get("display") if hist else "—"), style="grey62"), Text("subagentes n/d (provedor não expõe)", style="grey50")]
-        cards.append(card(nome, papel, semaforo(pane, t is not None, ult_agy if papel == "agy" or t else None), ls, pane, tecla))
+        est = "sem cota" if sc else semaforo(pane, t is not None, ult_agy if papel == "agy" or t else None)
+        cards.append(card(nome, papel, est, ls, pane, tecla, sc and sc[0]))
     return Group(*cards)
 
 

@@ -15,6 +15,7 @@ Cockpit dos agentes no WSL: Claude Code + OpenAI Codex + Antigravity (`agy`) lad
 | `bin/claude-statusline` | Statusline do Claude (modelo, contexto, limites 5 h/7 d) + snapshot para o painel |
 | `bin/tmux-focus <papel>` | Foca/amplia um painel pelo papel (usado por `Alt+0..6` e pelo painel) |
 | `bin/agy-task <Tn>` / `bin/agy-wait <Tn>` | Delegam `.tasks/<Tn>.md` ao painel do agy e esperam o `.done` |
+| `bin/agentes-vigia` / `bin/orq_limite.py` | Vigia (timer de 1 min): relança agentes caídos, reanima parados e, se um agente fica sem cota, repassa a tarefa ao próximo livre (`orq_limite.py repassa`, lock por tarefa; o `orq-wait` usa o mesmo código). Painel mostra "sem cota até HH:MM". Detalhes em `docs/comandos-orquestrador.md` |
 | `bin/agentes-limpar [--tudo]` | Encerra processos órfãos do Codex (brokers de worktrees apagados; `--tudo` inclui o daemon) |
 | `tmux/agentes-hub.conf` | Cores por agente, barra de atalhos, `Alt+0` painel, `Alt+1..4` agentes, `Alt+5` logs, `Alt+6` dia |
 | `skills/maestro/SKILL.md` | Skill `/maestro` (copiar para `.claude/skills/maestro/` de cada projeto) |

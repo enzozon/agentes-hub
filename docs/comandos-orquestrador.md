@@ -48,8 +48,11 @@ Você digita **só na janela do Orquestrador** (esquerda). A janela `crm-dev` (d
 | agy | sem opção de compactação; `/clear` antes de cada tarefa |
 
 ## Limite de cota e fallback
-- Enquanto espera uma tarefa, o `orq-wait` olha o painel do agente a cada ~30 s (`orq_checa_limite`). Mensagem de cota esgotada (Codex, Claude, agy/Gemini) → grava `.orq/limites.json` com a hora de volta (sem hora na mensagem: +60 min), evento `limite` e linha no daily log do DevVault (seção *Limites dos provedores (orq)*).
-- A tarefa passa sozinha ao próximo agente livre (ordem codex → agy → claude, nunca para quem implementou, se houver `.orq/tarefas/<id>.autor`): evento `fallback`. Sem ninguém livre: aviso do Windows e espera até a primeira cota voltar.
+- Quem detecta: o `agentes-vigia` (a cada 1 min, mesmo sem ninguém num `orq-wait`) e o `orq-wait` (a cada ~30 s). Mensagem de cota esgotada (Claude Code, Codex, agy/Gemini) → grava `.orq/limites.json` com a hora de volta (de "Resets in 3h8m", "resets at 5pm", "try again at 2:06 PM"; sem hora na mensagem: +60 min), evento `limite` e linha no daily log do DevVault (seção *Limites dos provedores (orq)*).
+- Os dois chamam o mesmo código: `bin/orq_limite.py repassa <id> --de <agente> [--autor a]`. A tarefa passa ao próximo agente **livre** (sem cota bloqueada e sem outra tarefa em andamento; ordem codex → agy → agy2 → claude; nunca para quem implementou, se houver `.orq/tarefas/<id>.autor`). O pedido ganha a seção *Continuação (repasse automático)* ("o agente X parou sem cota; confira `git status`/`git log` e termine"), o painel do antigo recebe Escape + `/clear`, evento `fallback` e `notificar`.
+- Lock por tarefa (`.orq/tarefas/<id>.repasse.lock`): vigia e `orq-wait` juntos repassam uma vez só; quem chega depois vê o `.agente` já trocado e não faz nada (código 3).
+- Ninguém livre: evento, aviso do Windows e a tarefa fica em `.orq/tarefas/<id>.aguardando` (epoch da menor volta). Vigia/`orq-wait` tentam de novo depois dessa hora; se a cota do próprio agente voltou, reenvia a ele com `--manter-contexto`.
+- Painel (`agents-dash`): agente bloqueado aparece como "sem cota até HH:MM" (não "trabalhando"); a tarefa dele, como "aguardando cota" ou "repassada → Y".
 - `orq-task` recusa (código 3) agente sem cota. Consultas: `bin/orq_limite.py livre [--excluir a,b]` · `bin/orq_limite.py status <agente>`.
 
 ## Avisos

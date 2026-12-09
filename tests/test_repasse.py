@@ -1,0 +1,178 @@
+"""Fallback de cota sem orq-wait: orq_limite.repassar (usado pelo agentes-vigia e pelo orq-wait) e o painel."""
+import json
+import threading
+import time
+from datetime import datetime, timedelta
+
+import orq_limite
+from conftest import agents_dash, render_texto
+from orq_limite import AVISO_REPASSE, detectar, repassar
+
+AGORA = datetime(2026, 12, 9, 11, 31).astimezone()
+
+
+def _orq(tmp_path, limites: dict, tarefas: dict[str, str]):
+    """tarefas: id -> agente (em andamento, sem resultado)."""
+    orq = tmp_path / ".orq"
+    (orq / "tarefas").mkdir(parents=True)
+    (orq / "limites.json").write_text(json.dumps(limites), encoding="utf-8")
+    for ide, ag in tarefas.items():
+        (orq / "tarefas" / f"{ide}.md").write_text(f"# tarefa {ide}\n", encoding="utf-8")
+        (orq / "tarefas" / f"{ide}.agente").write_text(ag, encoding="utf-8")
+    return orq
+
+
+def _bloq(volta: datetime) -> dict:
+    return {"desde": AGORA.isoformat(), "volta": volta.isoformat()}
+
+
+class Fakes:
+    def __init__(self, orq, recusa=()):
+        self.orq, self.recusa, self.envios, self.interrompidos, self.avisos = orq, set(recusa), [], [], []
+
+    def enviar(self, ag, ide, manter):
+        time.sleep(0.05)  # janela para a corrida no teste do lock
+        if ag in self.recusa:
+            return False
+        self.envios.append((ag, ide, manter))
+        (self.orq / "tarefas" / f"{ide}.agente").write_text(ag, encoding="utf-8")  # o que o orq-task faz
+        return True
+
+    def args(self):
+        return self.enviar, self.interrompidos.append, self.avisos.append
+
+
+def _eventos(orq):
+    return [json.loads(ln) for ln in (orq / "eventos.jsonl").read_text(encoding="utf-8").splitlines()]
+
+
+def test_vigia_repassa_tarefa_ao_proximo_livre(tmp_path):
+    orq = _orq(tmp_path, {"agy": _bloq(AGORA + timedelta(hours=3))}, {"t170q": "agy", "t9": "codex"})
+    f = Fakes(orq)
+    cod, novo = repassar(orq, "t170q", "agy", "", AGORA, *f.args())
+    # codex ocupado com t9 e agy sem cota: vai ao agy2
+    assert (cod, novo) == (0, "agy2")
+    assert f.envios == [("agy2", "t170q", False)] and f.interrompidos == ["agy"]
+    assert AVISO_REPASSE.format(de="agy") in (orq / "tarefas" / "t170q.md").read_text(encoding="utf-8")
+    ev = _eventos(orq)[-1]
+    assert ev["tipo"] == "fallback" and ev["resumo"] == "t170q: agy → agy2" and ev["para"] == "agy2"
+    assert f.avisos and "agy2" in f.avisos[0]
+
+
+def test_nunca_para_o_autor_e_pula_quem_recusa(tmp_path):
+    orq = _orq(tmp_path, {"codex": _bloq(AGORA + timedelta(hours=1))}, {"r1": "codex"})
+    f = Fakes(orq, recusa={"agy"})
+    assert repassar(orq, "r1", "codex", "agy2", AGORA, *f.args()) == (0, "claude")
+    assert [e[0] for e in f.envios] == ["claude"]
+    assert (orq / "tarefas" / "r1.md").read_text(encoding="utf-8").count("Continuação") == 1
+
+
+def test_cota_do_proprio_agente_voltou_reenvia_sem_clear(tmp_path):
+    orq = _orq(tmp_path, {"codex": _bloq(AGORA - timedelta(minutes=1))}, {"t1": "codex"})
+    f = Fakes(orq)
+    assert repassar(orq, "t1", "codex", "", AGORA, *f.args()) == (0, "codex")
+    assert f.envios == [("codex", "t1", True)] and f.interrompidos == []
+    assert "Continuação" not in (orq / "tarefas" / "t1.md").read_text(encoding="utf-8")
+
+
+def test_lock_orq_wait_e_vigia_juntos_repassam_uma_vez(tmp_path):
+    orq = _orq(tmp_path, {"codex": _bloq(AGORA + timedelta(hours=1))}, {"t2": "codex"})
+    f = Fakes(orq)
+    res = []
+    th = [threading.Thread(target=lambda: res.append(repassar(orq, "t2", "codex", "", AGORA, *f.args())))
+          for _ in range(2)]
+    for t in th:
+        t.start()
+    for t in th:
+        t.join()
+    assert len(f.envios) == 1
+    assert sorted(r[0] for r in res) == [0, 3]  # o segundo vê a tarefa já com o agy
+    assert len([e for e in _eventos(orq) if e["tipo"] == "fallback"]) == 1
+
+
+def test_ninguem_livre_fica_na_fila_ate_a_menor_volta(tmp_path):
+    voltas = {ag: AGORA + timedelta(hours=h) for ag, h in (("codex", 3), ("agy", 2), ("agy2", 4), ("claude", 5))}
+    orq = _orq(tmp_path, {ag: _bloq(v) for ag, v in voltas.items()}, {"t3": "agy"})
+    f = Fakes(orq)
+    cod, ate = repassar(orq, "t3", "agy", "", AGORA, *f.args())
+    assert cod == 1 and int(ate) == int(voltas["agy"].timestamp())
+    assert (orq / "tarefas" / "t3.aguardando").read_text() == ate
+    assert f.envios == [] and len(f.avisos) == 1 and "sem provedor livre" in _eventos(orq)[-1]["resumo"]
+    # nova verificação antes da volta: espera calada (sem novo aviso)
+    assert repassar(orq, "t3", "agy", "", AGORA + timedelta(minutes=5), *f.args())[0] == 1
+    assert len(f.avisos) == 1
+    # cota do agy voltou: reenvia a ele mesmo e limpa a espera
+    depois = voltas["agy"] + timedelta(minutes=1)
+    assert repassar(orq, "t3", "agy", "", depois, *f.args()) == (0, "agy")
+    assert not (orq / "tarefas" / "t3.aguardando").exists()
+
+
+def test_tarefa_pronta_ou_ja_repassada_nada_faz(tmp_path):
+    orq = _orq(tmp_path, {"agy": _bloq(AGORA + timedelta(hours=1))}, {"t4": "codex", "t5": "agy"})
+    (orq / "tarefas" / "t5.resultado.md").write_text("ok", encoding="utf-8")
+    f = Fakes(orq)
+    assert repassar(orq, "t4", "agy", "", AGORA, *f.args()) == (3, "codex")
+    assert repassar(orq, "t5", "agy", "", AGORA, *f.args()) == (3, "agy")
+    assert f.envios == []
+
+
+def test_cli_repassa_id_invalido(tmp_path):
+    assert orq_limite.main(["repassa", "../x", "--de", "agy", "--orq", str(tmp_path)]) == 2
+
+
+# ---------------------------------------------------------------- painel
+def _orq_painel(tarefas, eventos):
+    return {"tarefas": tarefas, "eventos": eventos}
+
+
+def test_painel_sem_cota_e_tarefa_repassada():
+    agora = datetime.now().astimezone()
+    volta = agora + timedelta(hours=3)
+    lim = {"agy": {"desde": (agora - timedelta(minutes=2)).isoformat(), "volta": volta.isoformat()}}
+    orq = _orq_painel([{"id": "t170q", "agente": "agy2", "status": "andamento", "titulo": "x", "inicio": None}],
+                      [{"ts": agora.timestamp() - 60, "tipo": "fallback", "resumo": "t170q: agy → agy2"}])
+    rot, linha = agents_dash.sem_cota("agy", orq, lim)
+    assert rot == f"sem cota até {volta:%H:%M}" and linha.plain == "t170q · repassada → agy2"
+    assert agents_dash.sem_cota("agy2", orq, lim) is None
+    card = agents_dash.card("AGY", "agy", "sem cota", [linha], None, "Alt+3", rot)
+    txt = render_texto(card)
+    assert "sem cota até" in txt and "trabalhando" not in txt
+
+
+def test_painel_aguardando_cota():
+    agora = datetime.now().astimezone()
+    lim = {"codex": {"volta": (agora + timedelta(hours=1)).isoformat()}}
+    orq = _orq_painel([{"id": "t7", "agente": "codex", "status": "andamento", "titulo": "y", "inicio": None}], [])
+    assert agents_dash.sem_cota("codex", orq, lim)[1].plain.endswith("aguardando cota")
+    lim["codex"]["volta"] = (agora - timedelta(minutes=1)).isoformat()  # volta vencida: não bloqueia
+    assert agents_dash.sem_cota("codex", orq, lim) is None
+
+
+# ---------------------------------------------------------------- mensagens reais (limites.json/eventos.jsonl)
+def test_regex_mensagens_reais_de_todos_os_provedores():
+    agora = datetime(2026, 12, 9, 11, 0)
+    casos = {
+        # agy/Gemini
+        "xpand) ⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 3h8m58s.":
+            agora + timedelta(hours=3, minutes=8, seconds=58),
+        "5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 4h53m0s. Err":
+            agora + timedelta(hours=4, minutes=53),
+        "o.md. ⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits.":
+            None,
+        "[API Error: 429 RESOURCE_EXHAUSTED] Resource has been exhausted": None,
+        # Claude Code
+        "merica/Sao_Paulo) ● Usage limit reached · set to continue automatically at 12:30am ▸ plugin panel hidden":
+            datetime(2026, 12, 10, 0, 30),
+        "You've hit your limit · resets 3pm (America/Sao_Paulo)": None,  # hora com fuso: ver test_orq_limite
+        "Claude usage limit reached. Your limit will reset at 5:30 PM.": datetime(2026, 12, 9, 17, 30),
+        # Codex
+        "m:t98-rev] ■ You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/ explore/pro), visit "
+        "https://chatgpt.com/settings/usage to purchase more credits or try again at 2:06 PM.": datetime(2026, 12, 9, 14, 6),
+        "stream error: exceeded retry limit, last status: 429 Too Many Requests": None,
+        "Rate limit reached for gpt-5 in organization. Please try again in 20s.": agora + timedelta(seconds=20),
+    }
+    for texto, volta in casos.items():
+        r = detectar(texto, agora)
+        assert r is not None, texto
+        if volta is not None:
+            assert r["volta"] == volta, texto
