@@ -108,11 +108,18 @@ def test_ctx_codex_sobre_300k(monkeypatch, tmp_path):
     assert cockpit_lib.dados_codex(tmp_path)["painel"]["ctx"] == ctx_pct(75_000)
 
 
-def test_statusline_ctx_sobre_300k(tmp_path):
+def test_statusline_ctx_usa_used_percentage(tmp_path):
     env = {**os.environ, "HOME": str(tmp_path), "AGENTS_CTX_JANELA": "300000"}
-    entrada = json.dumps({"session_id": "s", "context_window": {"total_input_tokens": 150_000, "used_percentage": 15}})
+    entrada = json.dumps({"session_id": "s", "context_window": {"total_input_tokens": 339_000, "used_percentage": 85}})
     out = subprocess.run([BIN / "claude-statusline"], input=entrada, env=env, capture_output=True, text=True, check=True).stdout
-    assert "50%" in out and "15%" not in out
+    assert "85%" in out and "113%" not in out
+
+
+def test_statusline_ctx_sem_used_percentage_cai_na_janela(tmp_path):
+    env = {**os.environ, "HOME": str(tmp_path), "AGENTS_CTX_JANELA": "300000"}
+    entrada = json.dumps({"session_id": "s", "context_window": {"total_input_tokens": 150_000}})
+    out = subprocess.run([BIN / "claude-statusline"], input=entrada, env=env, capture_output=True, text=True, check=True).stdout
+    assert "50%" in out
 
 
 def test_orq_task_aceita_agy2(tmp_path):
