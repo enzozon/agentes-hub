@@ -91,4 +91,4 @@ reanima() {
 }
 (cd "$DIR" && reanima)
 # revezamento do orquestrador a ~70% de contexto (desligar: ORQ_REVEZAR=0)
-[ "${ORQ_REVEZAR:-1}" = 0 ] || "$HUB/bin/orq-revezar" >/dev/null 2>&1 || true
+[ "${ORQ_REVEZAR:-1}" = 0 ] || timeout 60 "$HUB/bin/orq-revezar" >/dev/null 2>&1 || true

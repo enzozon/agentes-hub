@@ -6,8 +6,10 @@ estado foi atualizado e o painel responde REVEZAR-PRONTO, ocioso e sem caixa de 
 manda /clear e o prompt de retomada. Idempotente; estado em ~/.cache/orq-revezar/<sessão>.json.
 Rodado a cada minuto pelo agentes-vigia (ORQ_REVEZAR=0 desliga). Painel: ORQ_PAINEL ou título.
 """
+import fcntl
 import json
 import os
+import secrets
 import re
 import subprocess
 import sys
@@ -17,15 +19,22 @@ from pathlib import Path
 HUB_BIN = Path(__file__).resolve().parent
 PEDIDO = ("[revezamento] Contexto em {n}%. Chegue num ponto calmo: não lance nada novo; espere ou anote no "
           ".orq/estado.md cada subagente e shell em andamento (id, worktree, próximo passo). Atualize o "
-          ".orq/estado.md e o relatório (artefato) e então responda só: REVEZAR-PRONTO")
+          ".orq/estado.md e o relatório (artefato) e então responda só com o código que está no final desta "
+          "mensagem: {cod}")
 RETOMADA = ("Sessão nova após revezamento. Leia .orq/estado.md, o MEMORY.md e o relatório (artefato) e continue "
             "o trabalho de onde parou; recrie a ronda (cron) se ela não existir.")
-PERMISSAO = re.compile(r"do you want|❯ 1\. Yes|\(y/n\)|yes, and|allow this", re.I)
-PRONTO = re.compile(r"^\s*[●⏺•]?\s*REVEZAR-PRONTO\s*$", re.M)
+DIALOGO = re.compile(r"do you want|❯\s*\d\.|^\s*\d\.\s+(yes|no)\b|\(y/n\)|yes, and|allow|approve|permission|"
+                     r"trust|plan mode|proceed\?|esc to cancel|enter to confirm|select", re.I | re.M)
+PROMPT = re.compile(r"^[\s│|]*[❯>]\s?(.*?)[\s│|]*$")
+LIMPA = re.compile(r"^[│|❯>●⏺•\s]+|[│|\s]+$")
+IDADE_MAX = 120
 
 
 def tmux(*a):
-    r = subprocess.run(["tmux", *a], capture_output=True, text=True)
+    try:
+        r = subprocess.run(["tmux", *a], capture_output=True, text=True, timeout=10)
+    except (subprocess.TimeoutExpired, OSError):
+        return ""
     return r.stdout if r.returncode == 0 else ""
 
 
@@ -62,10 +71,50 @@ def snapshot(pane):
             d = json.loads(f.read_text())
         except (OSError, ValueError):
             continue
-        if d.get("tmux_pane") == pane and (melhor is None or d.get("_written_at", 0) > melhor.get("_written_at", 0)):
+        t = d.get("_written_at", 0)
+        if d.get("tmux_pane") != pane or time.time() - t > IDADE_MAX:
+            continue
+        if melhor is None or t > melhor.get("_written_at", 0):
             melhor = d
-            melhor.setdefault("session_id", f.stem)
+            melhor["session_id"] = Path(str(d.get("session_id") or f.stem)).name
     return melhor
+
+
+def parado(t):
+    """Sem trabalho em curso, caixa de entrada vazia e nenhum diálogo na tela."""
+    linhas = t.splitlines()[-15:]
+    corpo = "\n".join(linhas)
+    if "esc to interrupt" in corpo.lower() or DIALOGO.search(corpo):
+        return False
+    for ln in reversed(linhas):
+        m = PROMPT.match(ln)
+        if m:
+            return m.group(1).strip() == ""
+    return False
+
+
+def ocioso(pane):
+    """Duas capturas com intervalo iguais e paradas. Devolve (ok, última captura)."""
+    t1 = tela(pane)
+    if not parado(t1):
+        return False, t1
+    time.sleep(float(os.environ.get("ORQ_REVEZAR_INTERVALO", 3)))
+    t2 = tela(pane)
+    return t1 == t2 and parado(t2), t2
+
+
+def pronto(t, pedido, cod):
+    """Linha exatamente igual ao código, depois do último eco (mesmo quebrado) do pedido."""
+    linhas = [LIMPA.sub("", ln) for ln in t.splitlines()]
+    alvo = re.sub(r"\s+", "", pedido)
+    acc, fim = "", -1
+    for i, ln in enumerate(linhas):
+        acc += re.sub(r"\s+", "", ln)
+        if acc.endswith(alvo):
+            fim = i
+    if fim < 0 and "[revezamento]" in "".join(linhas):
+        return False  # eco parcial: não dá para separar da resposta
+    return any(ln == cod for ln in linhas[fim + 1:])
 
 
 def main():
@@ -75,59 +124,83 @@ def main():
     d = snapshot(pane)
     if not d:
         return
+    if "claude" not in tmux("display-message", "-p", "-t", pane, "#{pane_current_command}").lower():
+        return
     pct = (d.get("context_window") or {}).get("used_percentage")
     cwd = (d.get("workspace") or {}).get("current_dir") or d.get("cwd") or ""
-    sid = d.get("session_id") or "sem-sessao"
-    limiar = float(os.environ.get("ORQ_REVEZAR_PCT", 70))
-    arq = Path.home() / ".cache/orq-revezar" / f"{sid}.json"
-    try:
-        st = json.loads(arq.read_text())
-    except (OSError, ValueError):
-        st = {}
-    etapa = st.get("etapa")
-    if etapa == "feito" or pct is None or not cwd:
+    sid = d["session_id"]
+    if pct is None or not cwd:
         return
-    estado_md = Path(cwd) / ".orq/estado.md"
+    limiar = float(os.environ.get("ORQ_REVEZAR_PCT", 70))
+    dir_ = Path.home() / ".cache/orq-revezar"
+    dir_.mkdir(parents=True, exist_ok=True)
+    lock = open(dir_ / "lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return
+    arq = dir_ / f"{sid}.json"
+    try:
+        st = json.loads(arq.read_text()) if arq.exists() else {}
+        if not isinstance(st, dict):
+            return
+    except (OSError, ValueError):
+        return  # estado corrompido: não reenvia nada
+    etapa = st.get("etapa")
+    if etapa not in (None, "pedido", "limpando"):
+        return  # feito, enviando (envio interrompido) ou desconhecida
 
     def salva():
-        arq.parent.mkdir(parents=True, exist_ok=True)
-        arq.write_text(json.dumps(st))
+        tmp = arq.with_suffix(".tmp")
+        tmp.write_text(json.dumps(st))
+        os.replace(tmp, arq)
 
     def mtime():
         try:
-            return estado_md.stat().st_mtime
+            return (Path(cwd) / ".orq/estado.md").stat().st_mtime
         except OSError:
             return 0
 
-    t1 = tela(pane)
-    if PERMISSAO.search(t1):
-        evento(cwd, "revezamento", "caixa de permissão aberta no orquestrador; nada enviado")
-        return
-
+    ok, t = ocioso(pane)
     if etapa is None:
         if pct < limiar:
             return
-        envia(pane, PEDIDO.format(n=round(pct)))
-        st.update(etapa="pedido", hora=time.time(), mtime=mtime())
+        if not ok:
+            evento(cwd, "revezamento", "orquestrador ocupado ou com diálogo aberto; nada enviado")
+            return
+        cod = "REVEZAR-PRONTO-" + secrets.token_hex(3)
+        st.update(etapa="enviando", hora=time.time(), mtime=mtime(), codigo=cod,
+                  pedido=PEDIDO.format(n=round(pct), cod=cod))
+        salva()
+        envia(pane, st["pedido"])
+        st["etapa"] = "pedido"
         salva()
         evento(cwd, "revezamento", f"contexto em {round(pct)}%: pedi para salvar o estado")
         return
 
-    # etapa == pedido
-    if mtime() <= st.get("mtime", 0) or not PRONTO.search("\n".join(t1.splitlines()[-15:])):
-        if time.time() - st.get("hora", 0) > 2700 and not st.get("lembrou"):
-            st["lembrou"] = True
+    if etapa == "pedido":
+        if not (mtime() > st.get("mtime", 0) and pronto(t, st["pedido"], st["codigo"])):
+            if time.time() - st.get("hora", 0) > 2700 and not st.get("lembrou"):
+                st["lembrou"] = True
+                salva()
+                try:
+                    subprocess.run([str(HUB_BIN / "notificar"), "Revezamento parado",
+                                    "orquestrador não confirmou o código de revezamento há 45 min"],
+                                   capture_output=True, timeout=10)
+                except Exception:
+                    pass
+                evento(cwd, "revezamento", "45 min sem confirmação; lembrete enviado")
+            return
+        if not ok:
+            return
+        envia(pane, "/clear")
+        time.sleep(float(os.environ.get("ORQ_REVEZAR_ESPERA", 5)))
+        if tela(pane) == t:  # /clear ainda não surtiu efeito: tenta a retomada na próxima rodada
+            st["etapa"] = "limpando"
             salva()
-            subprocess.run([str(HUB_BIN / "notificar"), "Revezamento parado", "orquestrador não confirmou REVEZAR-PRONTO há 45 min"],
-                           capture_output=True)
-            evento(cwd, "revezamento", "45 min sem REVEZAR-PRONTO; lembrete enviado")
+            return
+    elif not ok or "[revezamento]" in t:  # limpando
         return
-    time.sleep(float(os.environ.get("ORQ_REVEZAR_INTERVALO", 3)))
-    t2 = tela(pane)
-    if t2 != t1 or PERMISSAO.search(t2):
-        return  # ainda trabalhando
-    envia(pane, "/clear")
-    time.sleep(float(os.environ.get("ORQ_REVEZAR_ESPERA", 5)))
     envia(pane, RETOMADA)
     st.update(etapa="feito", hora=time.time())
     salva()
