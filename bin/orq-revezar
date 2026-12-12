@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""orq-revezar — revezamento automático do orquestrador (painel tmux "orquestrador").
+
+Contexto >= ORQ_REVEZAR_PCT (70): pede para salvar o estado (.orq/estado.md); quando o
+estado foi atualizado e o painel responde REVEZAR-PRONTO, ocioso e sem caixa de permissão,
+manda /clear e o prompt de retomada. Idempotente; estado em ~/.cache/orq-revezar/<sessão>.json.
+Rodado a cada minuto pelo agentes-vigia (ORQ_REVEZAR=0 desliga). Painel: ORQ_PAINEL ou título.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HUB_BIN = Path(__file__).resolve().parent
+PEDIDO = ("[revezamento] Contexto em {n}%. Chegue num ponto calmo: não lance nada novo; espere ou anote no "
+          ".orq/estado.md cada subagente e shell em andamento (id, worktree, próximo passo). Atualize o "
+          ".orq/estado.md e o relatório (artefato) e então responda só: REVEZAR-PRONTO")
+RETOMADA = ("Sessão nova após revezamento. Leia .orq/estado.md, o MEMORY.md e o relatório (artefato) e continue "
+            "o trabalho de onde parou; recrie a ronda (cron) se ela não existir.")
+PERMISSAO = re.compile(r"do you want|❯ 1\. Yes|\(y/n\)|yes, and|allow this", re.I)
+PRONTO = re.compile(r"^\s*[●⏺•]?\s*REVEZAR-PRONTO\s*$", re.M)
+
+
+def tmux(*a):
+    r = subprocess.run(["tmux", *a], capture_output=True, text=True)
+    return r.stdout if r.returncode == 0 else ""
+
+
+def envia(pane, texto):
+    tmux("send-keys", "-t", pane, "-l", texto)
+    tmux("send-keys", "-t", pane, "Enter")
+
+
+def tela(pane):
+    return tmux("capture-pane", "-p", "-t", pane)
+
+
+def evento(cwd, tipo, texto):
+    try:
+        subprocess.run([str(HUB_BIN / "orq-evento"), tipo, texto], cwd=cwd, capture_output=True, timeout=10)
+    except Exception:
+        pass
+
+
+def acha_painel():
+    if os.environ.get("ORQ_PAINEL"):
+        return os.environ["ORQ_PAINEL"]
+    for ln in tmux("list-panes", "-a", "-F", "#{pane_id}\t#{pane_title}").splitlines():
+        pid, _, titulo = ln.partition("\t")
+        if "orquestrador" in titulo.lower():
+            return pid
+    return None
+
+
+def snapshot(pane):
+    melhor = None
+    for f in (Path.home() / ".cache/agents-dash/claude").glob("*.json"):
+        try:
+            d = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        if d.get("tmux_pane") == pane and (melhor is None or d.get("_written_at", 0) > melhor.get("_written_at", 0)):
+            melhor = d
+            melhor.setdefault("session_id", f.stem)
+    return melhor
+
+
+def main():
+    pane = acha_painel()
+    if not pane:
+        return
+    d = snapshot(pane)
+    if not d:
+        return
+    pct = (d.get("context_window") or {}).get("used_percentage")
+    cwd = (d.get("workspace") or {}).get("current_dir") or d.get("cwd") or ""
+    sid = d.get("session_id") or "sem-sessao"
+    limiar = float(os.environ.get("ORQ_REVEZAR_PCT", 70))
+    arq = Path.home() / ".cache/orq-revezar" / f"{sid}.json"
+    try:
+        st = json.loads(arq.read_text())
+    except (OSError, ValueError):
+        st = {}
+    etapa = st.get("etapa")
+    if etapa == "feito" or pct is None or not cwd:
+        return
+    estado_md = Path(cwd) / ".orq/estado.md"
+
+    def salva():
+        arq.parent.mkdir(parents=True, exist_ok=True)
+        arq.write_text(json.dumps(st))
+
+    def mtime():
+        try:
+            return estado_md.stat().st_mtime
+        except OSError:
+            return 0
+
+    t1 = tela(pane)
+    if PERMISSAO.search(t1):
+        evento(cwd, "revezamento", "caixa de permissão aberta no orquestrador; nada enviado")
+        return
+
+    if etapa is None:
+        if pct < limiar:
+            return
+        envia(pane, PEDIDO.format(n=round(pct)))
+        st.update(etapa="pedido", hora=time.time(), mtime=mtime())
+        salva()
+        evento(cwd, "revezamento", f"contexto em {round(pct)}%: pedi para salvar o estado")
+        return
+
+    # etapa == pedido
+    if mtime() <= st.get("mtime", 0) or not PRONTO.search("\n".join(t1.splitlines()[-15:])):
+        if time.time() - st.get("hora", 0) > 2700 and not st.get("lembrou"):
+            st["lembrou"] = True
+            salva()
+            subprocess.run([str(HUB_BIN / "notificar"), "Revezamento parado", "orquestrador não confirmou REVEZAR-PRONTO há 45 min"],
+                           capture_output=True)
+            evento(cwd, "revezamento", "45 min sem REVEZAR-PRONTO; lembrete enviado")
+        return
+    time.sleep(float(os.environ.get("ORQ_REVEZAR_INTERVALO", 3)))
+    t2 = tela(pane)
+    if t2 != t1 or PERMISSAO.search(t2):
+        return  # ainda trabalhando
+    envia(pane, "/clear")
+    time.sleep(float(os.environ.get("ORQ_REVEZAR_ESPERA", 5)))
+    envia(pane, RETOMADA)
+    st.update(etapa="feito", hora=time.time())
+    salva()
+    evento(cwd, "revezamento", "sessão limpa; retomada enviada")
+
+
+if __name__ == "__main__":
+    main()
