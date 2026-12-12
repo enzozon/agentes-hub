@@ -55,9 +55,12 @@ def main():
         pass
 
     modelo = (d.get("model") or {}).get("display_name") or "?"
-    # % sobre o limite em que compacta (AGENTS_CTX_JANELA), não sobre a janela de 1M do modelo
-    tokens = (d.get("context_window") or {}).get("total_input_tokens")
-    ctx = 100 * tokens / int(os.environ.get("AGENTS_CTX_JANELA", 300_000)) if tokens else None
+    # used_percentage vem do próprio Claude Code (sobre a janela efetiva); a conta antiga
+    # (total_input_tokens / janela fixa) passava de 100% quando a janela real era outra
+    cw = d.get("context_window") or {}
+    ctx = cw.get("used_percentage")
+    if ctx is None and cw.get("total_input_tokens"):
+        ctx = 100 * cw["total_input_tokens"] / int(os.environ.get("AGENTS_CTX_JANELA", 300_000))
     rl = d.get("rate_limits") or {}
     h5 = (rl.get("five_hour") or {})
     d7 = (rl.get("seven_day") or {})
