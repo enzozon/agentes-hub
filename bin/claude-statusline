@@ -45,6 +45,7 @@ def main():
     conta = os.environ.get("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude")
     d["_account_dir"] = conta
     d["_written_at"] = time.time()
+    d["tmux_pane"] = os.environ.get("TMUX_PANE")
     out = Path.home() / ".cache/agents-dash/claude"
     try:
         out.mkdir(parents=True, exist_ok=True)

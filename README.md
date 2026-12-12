@@ -61,6 +61,9 @@ Painel web (`painel/`) que mostra, ao vivo e em 3D, os agentes (Claude, Codex, a
 ## Modelo por tarefa
 O `orq-task` troca o modelo do executor pelo nível da tarefa: linha `nivel: leve|medio|pesado` no pedido ou `--nivel <n>` (padrão `medio`). **leve**: protótipo, texto, doc, ajuste pequeno · **medio**: CRUD, tela, testes · **pesado**: regra de negócio, segurança, migração crítica, depuração difícil. O mapa agente × nível fica em `config/modelos.toml` (editável); detalhes em `docs/comandos-orquestrador.md`.
 
+## Revezamento do orquestrador
+O `bin/orq-revezar` (chamado pelo `agentes-vigia` a cada minuto) vigia o contexto do painel "orquestrador" (ou `ORQ_PAINEL`). A partir de `ORQ_REVEZAR_PCT` (padrão 70) ele pede para salvar `.orq/estado.md` e o relatório; quando o orquestrador responde `REVEZAR-PRONTO`, o estado mudou e o painel está ocioso, manda `/clear` e o prompt de retomada. Nunca envia nada com caixa de permissão aberta; 45 min sem resposta geram um lembrete (sem forçar). Desligar: `ORQ_REVEZAR=0`. Estado em `~/.cache/orq-revezar/`; o snapshot da statusline passou a guardar `tmux_pane`.
+
 ## Fluxo de mudanças
 
 Branch `feat/<issue>-<slug>` → PR → check `ci` (shellcheck, ruff, tmux, gitleaks) + revisão do Codex → merge automático (`gh pr merge --auto --squash`). Push direto na `main` é bloqueado.
