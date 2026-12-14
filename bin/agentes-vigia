@@ -32,8 +32,11 @@ relanca() { # relanca <sessão> <papel> <comando>
   *) rm -f "$f" ;;
   esac
 }
-relanca orq orquestrador "claude --append-system-prompt-file $HUB/prompts/orquestrador.md --autocompact 300000 -n orquestrador"
-relanca "$EXEC" claude "claude --append-system-prompt-file $HUB/prompts/executor.md --autocompact 300000 -n executor"
+# Claude caído volta na última conversa do papel (sem snapshot, abre nova)
+so="$("$HUB/bin/claude-ultima-sessao" orquestrador "$DIR" 2>/dev/null || true)"
+se="$("$HUB/bin/claude-ultima-sessao" executor "$DIR" 2>/dev/null || true)"
+relanca orq orquestrador "claude ${so:+--resume $so }--append-system-prompt-file $HUB/prompts/orquestrador.md --autocompact 300000 -n orquestrador"
+relanca "$EXEC" claude "claude ${se:+--resume $se }--append-system-prompt-file $HUB/prompts/executor.md --autocompact 300000 -n executor"
 relanca "$EXEC" codex codex
 relanca "$EXEC" agy agy
 relanca "$EXEC" agy2 "agy --model ${AGY2_MODELO:-claude-opus-5-5-high}"
