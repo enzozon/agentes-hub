@@ -103,13 +103,18 @@ class Tail:
     def __init__(self, path: Path, orq: bool):
         self.path, self.orq, self.fh = path, orq, None
         # posição fixada na conexão: o que for escrito depois não se perde, mesmo abrindo mais tarde
-        self.start = path.stat().st_size if path.exists() else 0
+        try:
+            self.start = path.stat().st_size
+        except OSError:  # ainda não existe (ou sumiu): lê do início quando aparecer
+            self.start = 0
 
     def lines(self):
         if self.fh is None:
             if not self.path.exists():
                 return
             self.fh = open(self.path, encoding="utf-8", errors="replace")  # noqa: SIM115
+            if self.start > os.fstat(self.fh.fileno()).st_size:  # truncado/rotacionado: arquivo novo
+                self.start = 0
             self.fh.seek(self.start)
         while True:
             pos = self.fh.tell()
