@@ -1,8 +1,8 @@
-<p align="center">
-  <img src="docs/assets/banner.svg" alt="agentes-hub: orquestração multiagente no terminal" width="100%">
-</p>
+<a href="#arquitetura"><img src="docs/assets/banner.svg" alt="agentes-hub: o orquestrador envia tarefas a claude, codex, agy e agy2 e recebe os resultados" width="100%"></a>
 
-<p align="center">
+<p><code>&gt;&gt;</code> <a href="#o-que-é">O que é</a> &nbsp;/&nbsp; <a href="#arquitetura">Arquitetura</a> &nbsp;/&nbsp; <a href="#instalação">Instalação</a> &nbsp;/&nbsp; <a href="#comandos">Comandos</a> &nbsp;/&nbsp; <a href="#painéis">Painéis</a> &nbsp;/&nbsp; <a href="#testes-e-validação">Testes</a></p>
+
+<p>
   <a href="https://github.com/enzozon/agentes-hub/actions/workflows/ci.yml"><img src="https://github.com/enzozon/agentes-hub/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/bash-4EAA25?logo=gnubash&logoColor=white" alt="Bash">
   <img src="https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white" alt="Python 3.12">
@@ -10,20 +10,20 @@
   <img src="https://img.shields.io/badge/Linux%20%C2%B7%20WSL2-333333?logo=linux&logoColor=white" alt="Linux e WSL2">
 </p>
 
-<p align="center">
-  <a href="#o-que-é">O que é</a> ·
-  <a href="#arquitetura">Arquitetura</a> ·
-  <a href="#instalação">Instalação</a> ·
-  <a href="#comandos">Comandos</a> ·
-  <a href="#painéis">Painéis</a> ·
-  <a href="#testes-e-validação">Testes</a>
-</p>
-
 ## O que é
 
 Kit de orquestração multiagente para desenvolvimento de software. Um **orquestrador** (Claude Code) planeja, delega e revisa. Os **executores** (Claude Code, OpenAI Codex, Antigravity `agy` e um segundo `agy` rodando Claude) trabalham lado a lado em painéis tmux, cada um no seu `git worktree`.
 
 Não há servidor intermediário nem API própria: os agentes são as CLIs oficiais rodando no terminal, e a comunicação é feita por arquivos em `<repo>/.orq/`, fora do git.
+
+<table>
+<tr>
+<td align="center" width="25%"><img src="docs/assets/agentes/orquestrador.svg" alt="Símbolo do orquestrador" width="96"><br><b>orquestrador</b><br><sub>planeja, delega, revisa</sub></td>
+<td align="center" width="25%"><img src="docs/assets/agentes/claude.svg" alt="Símbolo do claude" width="96"><br><b>claude</b><br><sub>regra de negócio, segurança</sub></td>
+<td align="center" width="25%"><img src="docs/assets/agentes/codex.svg" alt="Símbolo do codex" width="96"><br><b>codex</b><br><sub>backend, testes, revisão de PR</sub></td>
+<td align="center" width="25%"><img src="docs/assets/agentes/agy.svg" alt="Símbolo do agy" width="96"><br><b>agy · agy2</b><br><sub>frontend, documentação longa</sub></td>
+</tr>
+</table>
 
 | Recurso | Como funciona |
 |---|---|
