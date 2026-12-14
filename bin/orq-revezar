@@ -27,8 +27,8 @@ DIALOGO = re.compile(r"do you want|❯\s*\d\.|^\s*\d\.\s+(yes|no)\b|\(y/n\)|yes,
                      r"trust|plan mode|proceed\?|esc to cancel|enter to confirm|select", re.I | re.M)
 PROMPT = re.compile(r"^[\s│|]*[❯>]\s?(.*?)[\s│|]*$")
 LIMPA = re.compile(r"^[│|❯>●⏺•\s]+|[│|\s]+$")
-ANSI = re.compile(r"\x1b\[[\d;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
-SGR = re.compile(r"\x1b\[([\d;]*)m")
+ANSI = re.compile(r"\x1b\[[\d;:?<>=]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+SGR = re.compile(r"\x1b\[([\d;:]*)m")
 IDADE_MAX = 120
 
 
@@ -51,7 +51,7 @@ def sem_esmaecido(ln):
     for m in SGR.finditer(ln):
         if not dim:
             partes.append(ln[pos:m.start()])
-        ps = [int(x) if x else 0 for x in m.group(1).split(";")]
+        ps = [int(x.split(":")[0] or 0) for x in m.group(1).split(";")]  # 4:3 → 4
         i = 0
         while i < len(ps):
             if ps[i] in (38, 48, 58):  # cor estendida: 5;n ou 2;r;g;b não são atributos
