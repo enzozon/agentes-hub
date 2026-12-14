@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""claude-ultima-sessao <nome> <diretório> — imprime o session_id da conversa mais recente do Claude
+com esse nome (-n) nesse diretório, a partir dos snapshots da statusline (~/.cache/agents-dash/claude).
+Só considera a conta atual (CLAUDE_CONFIG_DIR ou ~/.claude) e transcritos que ainda existem.
+Sem resultado: não imprime nada (o chamador abre conversa nova)."""
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+# o id vai para dentro de um comando de shell (send-keys): só UUID
+ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def ultima(nome: str, diretorio: str, cache: Path, conta: str) -> str | None:
+    alvo = os.path.realpath(diretorio)
+    melhor, quando = None, -1.0
+    for f in cache.glob("*.json"):
+        try:
+            d = json.loads(f.read_text())
+            t = float(d.get("_written_at") or 0)
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+        ws = d.get("workspace") or {}
+        dir_ = ws.get("project_dir") or ws.get("current_dir") or d.get("cwd") or ""
+        if d.get("session_name") != nome or os.path.realpath(dir_) != alvo:
+            continue
+        if os.path.realpath(d.get("_account_dir") or "") != os.path.realpath(conta):
+            continue
+        sid = str(d.get("session_id") or "")
+        if not ID.fullmatch(sid) or not Path(d.get("transcript_path") or "/nao-existe").is_file():
+            continue
+        if t > quando:
+            melhor, quando = sid, t
+    return melhor
+
+
+def main() -> int:
+    if len(sys.argv) != 3:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    conta = os.environ.get("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude")
+    sid = ultima(sys.argv[1], sys.argv[2], Path.home() / ".cache/agents-dash/claude", conta)
+    if sid:
+        print(sid)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

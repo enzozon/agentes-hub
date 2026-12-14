@@ -33,7 +33,10 @@ else
   tmux set-option -p -t "$po" @role orquestrador
   tmux set-option -t "$ORQ" @dev_dir "$D"
   tmux set-option -t "$ORQ" status-left "#[fg=colour16,bg=colour208,bold] ORQUESTRADOR #[default] "
-  tmux send-keys -t "$po" "claude --append-system-prompt-file $HUB/prompts/orquestrador.md --autocompact 300000 -n orquestrador" Enter
+  # retoma a última conversa do orquestrador (ao ligar o notebook ou na recriação pelo vigia); sem ela, abre nova
+  sid="$("$HUB/bin/claude-ultima-sessao" orquestrador "$D" 2>/dev/null || true)"
+  args="--append-system-prompt-file $HUB/prompts/orquestrador.md --autocompact 300000 -n orquestrador"
+  tmux send-keys -t "$po" "${sid:+claude --resume $sid $args || }claude $args" Enter
 fi
 [ "${DEV_SEM_JANELAS:-0}" = 1 ] && { echo "dev: sessões '$ORQ' e '$EXEC' prontas"; exit 0; }
 command -v wt.exe >/dev/null || { echo "dev: wt.exe não encontrado; conecte com: tmux attach -t $ORQ  e  tmux attach -t $EXEC"; exit 0; }
