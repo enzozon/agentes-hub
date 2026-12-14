@@ -3,6 +3,7 @@
 #   esquerda (~40%): ORQUESTRADOR — sessão tmux "orq", o Claude onde você digita
 #   direita  (~60%): crm-dev     — painel ao vivo + executores (claude, codex, agy); só para olhar
 # Já abertas? Não duplica. Diretório padrão: $CRM_DIR ou ~/code/crm-schmid.
+#   DEV_NOVA=1         inicia uma conversa nova ao criar a sessão orq
 #   DEV_SEM_JANELAS=1  só cria as sessões tmux (sem abrir janelas)
 #   DEV_COLS_ORQ / DEV_COLS_EXEC / DEV_ROWS  ajustam o tamanho (em caracteres) das janelas
 set -euo pipefail
@@ -34,13 +35,20 @@ else
   tmux set-option -t "$ORQ" @dev_dir "$D"
   tmux set-option -t "$ORQ" status-left "#[fg=colour16,bg=colour208,bold] ORQUESTRADOR #[default] "
   # retoma a última conversa do orquestrador (ao ligar o notebook ou na recriação pelo vigia); sem ela, abre nova
-  sid="$("$HUB/bin/claude-ultima-sessao" orquestrador "$D" 2>/dev/null || true)"
-  args="--append-system-prompt-file $HUB/prompts/orquestrador.md --autocompact 300000 -n orquestrador"
-  # prompt inicial: retomar e recriar a ronda, se o projeto tiver .orq/ronda.md (o texto não tem aspas simples)
-  ab=""; [ -f "$D/.orq/ronda.md" ] && [ -f "$HUB/prompts/abertura-orquestrador.txt" ] && ab=" '$(tr -d "'\n" < "$HUB/prompts/abertura-orquestrador.txt")'"
+  sid=""
+  if [ "${DEV_NOVA:-0}" != 1 ]; then
+    sid="$("$HUB/bin/claude-ultima-sessao" orquestrador "$D" 2>/dev/null || true)"
+  fi
+  args="--model opus --append-system-prompt-file $HUB/prompts/orquestrador.md --autocompact 300000 -n orquestrador"
+  # prompt inicial no revezamento e nos projetos com ronda configurada
+  ab=""; { [ "${DEV_NOVA:-0}" = 1 ] || [ -f "$D/.orq/ronda.md" ]; } && [ -f "$HUB/prompts/abertura-orquestrador.txt" ] && ab=" '$(tr -d "'\n" < "$HUB/prompts/abertura-orquestrador.txt")'"
   tmux send-keys -t "$po" "${sid:+claude --resume $sid $args$ab || }claude $args$ab" Enter
 fi
 [ "${DEV_SEM_JANELAS:-0}" = 1 ] && { echo "dev: sessões '$ORQ' e '$EXEC' prontas"; exit 0; }
+# chamado por timer (systemd), o PATH não tem os executáveis do Windows
+for d in /mnt/c/Windows/System32 /mnt/c/Windows/System32/WindowsPowerShell/v1.0 /mnt/c/Users/*/AppData/Local/Microsoft/WindowsApps; do
+  [ -d "$d" ] && PATH="$PATH:$d"
+done
 command -v wt.exe >/dev/null || { echo "dev: wt.exe não encontrado; conecte com: tmux attach -t $ORQ  e  tmux attach -t $EXEC"; exit 0; }
 
 # área útil do monitor principal (pixels) → posições; tamanho em caracteres (ajustável)

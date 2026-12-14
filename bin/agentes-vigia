@@ -36,7 +36,7 @@ relanca() { # relanca <sessão> <papel> <comando> [nome da conversa do Claude a 
 }
 # Claude caído volta na última conversa do papel (4º argumento); sem ela, ou se o --resume falhar, abre nova
 ab=""; [ -f "$DIR/.orq/ronda.md" ] && [ -f "$HUB/prompts/abertura-orquestrador.txt" ] && ab=" '$(tr -d "'\n" < "$HUB/prompts/abertura-orquestrador.txt")'"   # retomar + recriar a ronda
-relanca orq orquestrador "claude --append-system-prompt-file $HUB/prompts/orquestrador.md --autocompact 300000 -n orquestrador$ab" orquestrador
+relanca orq orquestrador "claude --model opus --append-system-prompt-file $HUB/prompts/orquestrador.md --autocompact 300000 -n orquestrador$ab" orquestrador
 relanca "$EXEC" claude "claude --append-system-prompt-file $HUB/prompts/executor.md --autocompact 300000 -n executor" executor
 relanca "$EXEC" codex codex
 relanca "$EXEC" agy agy
@@ -95,4 +95,4 @@ reanima() {
 }
 (cd "$DIR" && reanima)
 # revezamento do orquestrador a ~70% de contexto (desligar: ORQ_REVEZAR=0)
-[ "${ORQ_REVEZAR:-1}" = 0 ] || timeout 60 "$HUB/bin/orq-revezar" >/dev/null 2>&1 || true
+[ "${ORQ_REVEZAR:-1}" = 0 ] || timeout 120 "$HUB/bin/orq-revezar" >/dev/null 2>&1 || true
