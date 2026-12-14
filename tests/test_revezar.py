@@ -1,19 +1,34 @@
 """orq-revezar: etapas, idempotência e caixa de permissão (tmux falso por PATH, HOME em tmp)."""
 import fcntl
 import json
+import runpy
 import os
-import textwrap
 import subprocess
+import textwrap
 import time
 
 from conftest import RAIZ
 
 FAKE = """#!/bin/bash
 case "$1" in
-  list-panes) printf '%%1\\torquestrador\\n' ;;
-  display-message) echo claude ;;
+  list-panes)
+    if [[ "$2" == -a ]]; then printf '%%1\\torquestrador\\n'; else echo dia; fi ;;
+  display-message)
+    if [[ "$*" == *session_name* ]]; then echo orq; else echo claude; fi ;;
+  detach-client)
+    printf '%s\\n' "$*" >> "$FAKE_LOG"
+    [[ "${FAKE_FALHA_DETACH:-0}" == 0 ]] ;;
+  kill-session)
+    printf '%s\\n' "$*" >> "$FAKE_LOG"
+    touch "$FAKE_LOG.orq-fechada" ;;
+  has-session)
+    [[ "$*" != "has-session -t orq" || ! -e "$FAKE_LOG.orq-fechada" ]] ;;
+  new-session)
+    printf '%s\\n' "$*" >> "$FAKE_LOG"
+    rm "$FAKE_LOG.orq-fechada"
+    echo '%2' ;;
   capture-pane) cat "$FAKE_TELA"; if [ -f "$FAKE_TELA.2" ]; then cp "$FAKE_TELA.2" "$FAKE_TELA"; rm "$FAKE_TELA.2"; fi ;;
-  send-keys) shift; printf '%s\\n' "$*" >> "$FAKE_LOG"; if [[ "$*" == *" -l /clear" ]]; then printf 'limpo\\n❯ \\n' > "$FAKE_TELA"; fi ;;
+  send-keys) shift; printf '%s\\n' "$*" >> "$FAKE_LOG" ;;
 esac
 """
 
@@ -32,9 +47,10 @@ def _ambiente(tmp_path, pct=75, tela=IDLE, idade=0):
             "context_window": {"used_percentage": pct}}
     (home / ".cache/agents-dash/claude/s1.json").write_text(json.dumps(snap))
     (tmp_path / "tela").write_text(tela)
-    env = {**os.environ, "HOME": str(home), "PATH": f"{bin_}:{os.environ['PATH']}", "FAKE_TELA": str(tmp_path / "tela"),
-           "FAKE_LOG": str(tmp_path / "log"), "ORQ_REVEZAR_INTERVALO": "0", "ORQ_REVEZAR_ESPERA": "0"}
-    env.pop("ORQ_PAINEL", None)
+    env = {**os.environ, "HOME": str(home), "PATH": f"{bin_}:/usr/bin:/bin", "FAKE_TELA": str(tmp_path / "tela"),
+           "FAKE_LOG": str(tmp_path / "log"), "ORQ_REVEZAR_INTERVALO": "0"}
+    for key in ("CLAUDE_CONFIG_DIR", "ORQ_PAINEL", "ORQ_SESSION", "TMUX"):
+        env.pop(key, None)
     return env, home, proj
 
 
@@ -76,14 +92,14 @@ def test_abaixo_do_limiar_nao_faz_nada(tmp_path):
     assert _log(tmp_path) == []
 
 
-def test_sem_mtime_novo_nao_limpa(tmp_path):
+def test_sem_mtime_novo_nao_reabre(tmp_path):
     env, home, proj = _ambiente(tmp_path)
     (proj / ".orq/estado.md").write_text("x")
     _roda(env)
     cod = _st(home)["codigo"]
     (tmp_path / "tela").write_text(f"{cod}\n❯ \n")
     _roda(env)
-    assert not any("/clear" in x for x in _log(tmp_path)) and _st(home)["etapa"] == "pedido"
+    assert not any(x.startswith("detach-client ") for x in _log(tmp_path)) and _st(home)["etapa"] == "pedido"
 
 
 def test_caixa_de_permissao_nao_envia(tmp_path):
@@ -115,16 +131,69 @@ def test_permissao_na_segunda_captura_nao_envia(tmp_path):
     assert _log(tmp_path) == []
 
 
-def test_etapa2_envia_clear_e_retomada(tmp_path):
+def test_etapa2_recria_orq_sem_wt_uma_vez(tmp_path):
     env, home, proj = _ambiente(tmp_path)
+    env.update(ORQ_SESSION="exec-personalizado", TMUX="socket-simulado")
+    transcrito = home / "anterior.jsonl"
+    transcrito.touch()
+    antiga = {
+        "session_id": "11111111-1111-4111-8111-111111111111",
+        "session_name": "orquestrador",
+        "cwd": str(proj),
+        "_account_dir": str(home / ".claude"),
+        "_written_at": time.time(),
+        "transcript_path": str(transcrito),
+    }
+    (home / ".cache/agents-dash/claude/anterior.json").write_text(json.dumps(antiga))
     st, eco = _prepara_etapa2(tmp_path, env, home, proj)
     (tmp_path / "tela").write_text(f"{eco}\n● {st['codigo']}\n❯ \n")
+    anteriores = len(_log(tmp_path))
     _roda(env)
     _roda(env)
-    log = _log(tmp_path)
-    assert sum("/clear" in x for x in log) == 1
-    assert sum("Sessão nova após revezamento" in x for x in log) == 1
+    log = _log(tmp_path)[anteriores:]
+    assert log[:2] == ["detach-client -s exec-personalizado", "kill-session -t orq"]
+    assert log[2].startswith("new-session -d -s orq -n orquestrador ")
+    assert log[2].endswith("ORQ_SESSION=exec-personalizado")
+    assert len(log) == 4
+    assert log[3].startswith("-t %2 claude --append-system-prompt-file ")
+    assert "Orquestrador aberto" in log[3]
     assert _st(home)["etapa"] == "feito"
+    assert "orquestrador recriado com conversa nova" in (proj / ".orq/eventos.jsonl").read_text()
+
+
+def test_etapa2_reabre_janelas_se_wt_disponivel(monkeypatch):
+    modulo = runpy.run_path(str(RAIZ / "bin/orq-revezar"))
+    chamadas = []
+
+    def run(args, *, env=None, **kwargs):
+        chamadas.append((args, env))
+
+    monkeypatch.setattr(modulo["shutil"], "which", lambda nome: "/fake/wt.exe" if nome == "wt.exe" else None)
+    monkeypatch.setattr(modulo["subprocess"], "run", run)
+    modulo["reabre"]("/projeto com espaços", "crm-dev")
+    dev = [str(RAIZ / "bin/dev"), "/projeto com espaços"]
+    assert [args for args, _ in chamadas] == [
+        ["tmux", "detach-client", "-s", "crm-dev"],
+        ["tmux", "kill-session", "-t", "orq"],
+        dev,
+        dev,
+    ]
+    for (_, env), sem_janelas in zip(chamadas[2:], ("1", "0"), strict=True):
+        assert env["DEV_SEM_PULL"] == env["DEV_NOVA"] == "1"
+        assert env["DEV_SEM_JANELAS"] == sem_janelas
+
+
+def test_falha_ao_desconectar_interrompe_o_revezamento(tmp_path):
+    env, home, proj = _ambiente(tmp_path)
+    env["FAKE_FALHA_DETACH"] = "1"
+    st, eco = _prepara_etapa2(tmp_path, env, home, proj)
+    (tmp_path / "tela").write_text(f"{eco}\n● {st['codigo']}\n❯ \n")
+    anteriores = len(_log(tmp_path))
+    _roda(env)
+    _roda(env)
+    assert _log(tmp_path)[anteriores:] == ["detach-client -s crm-dev"]
+    assert _st(home)["etapa"] == "reabrindo"
+    assert "falha ao reabrir o ambiente" in (proj / ".orq/eventos.jsonl").read_text()
 
 
 def test_eco_quebrado_do_pedido_nao_dispara(tmp_path):
@@ -134,15 +203,15 @@ def test_eco_quebrado_do_pedido_nao_dispara(tmp_path):
         st, eco = _prepara_etapa2(tmp_path, env, home, proj, largura)
         (tmp_path / "tela").write_text(f"{eco}\n❯ \n")  # só o eco, código possivelmente sozinho na linha
         _roda(env)
-        assert not any("/clear" in x for x in _log(tmp_path))
+        assert not any(x.startswith("detach-client ") for x in _log(tmp_path))
 
 
-def test_permissao_na_etapa_pedido_nao_limpa(tmp_path):
+def test_permissao_na_etapa_pedido_nao_reabre(tmp_path):
     env, home, proj = _ambiente(tmp_path)
     st, eco = _prepara_etapa2(tmp_path, env, home, proj)
     (tmp_path / "tela").write_text(f"{eco}\n{st['codigo']}\nDo you want to run this?\n❯ 1. Yes\n")
     _roda(env)
-    assert not any("/clear" in x for x in _log(tmp_path))
+    assert not any(x.startswith("detach-client ") for x in _log(tmp_path))
 
 
 def test_lock_ocupado(tmp_path):
@@ -187,4 +256,4 @@ def test_estado_lido_do_projeto_mesmo_com_cwd_em_worktree(tmp_path):
     assert st["mtime"] > 0
     (tmp_path / "tela").write_text(f"{eco}\n● {st['codigo']}\n❯ \n")
     _roda(env)
-    assert sum("/clear" in x for x in _log(tmp_path)) == 1
+    assert _log(tmp_path).count("kill-session -t orq") == 1
