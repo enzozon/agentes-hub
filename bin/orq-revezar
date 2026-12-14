@@ -22,7 +22,7 @@ PEDIDO = ("[revezamento] Contexto em {n}%. Chegue num ponto calmo: não lance na
           ".orq/estado.md e o relatório (artefato) e então responda só com o código que está no final desta "
           "mensagem: {cod}")
 RETOMADA = ("Sessão nova após revezamento. Leia .orq/estado.md, o MEMORY.md e o relatório (artefato) e continue "
-            "o trabalho de onde parou; recrie a ronda (cron) se ela não existir.")
+            "o trabalho de onde parou; recrie a ronda (cron 17,47 * * * *, texto em .orq/ronda.md) se ela não existir.")
 DIALOGO = re.compile(r"do you want|❯\s*\d\.|^\s*\d\.\s+(yes|no)\b|\(y/n\)|yes, and|allow|approve|permission|"
                      r"trust|plan mode|proceed\?|esc to cancel|enter to confirm|select", re.I | re.M)
 PROMPT = re.compile(r"^[\s│|]*[❯>]\s?(.*?)[\s│|]*$")
