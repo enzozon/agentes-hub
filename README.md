@@ -1,75 +1,264 @@
-# agentes-hub
+<p align="center">
+  <img src="docs/assets/banner.svg" alt="agentes-hub: orquestração multiagente no terminal" width="100%">
+</p>
 
-Cockpit dos agentes no WSL: Claude Code + OpenAI Codex + Antigravity (`agy`) lado a lado no tmux, com painel ao vivo e orquestração pelo `/maestro`.
+<p align="center">
+  <a href="https://github.com/enzozon/agentes-hub/actions/workflows/ci.yml"><img src="https://github.com/enzozon/agentes-hub/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <img src="https://img.shields.io/badge/bash-4EAA25?logo=gnubash&logoColor=white" alt="Bash">
+  <img src="https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white" alt="Python 3.12">
+  <img src="https://img.shields.io/badge/tmux-1BB91F?logo=tmux&logoColor=white" alt="tmux">
+  <img src="https://img.shields.io/badge/Linux%20%C2%B7%20WSL2-333333?logo=linux&logoColor=white" alt="Linux e WSL2">
+</p>
 
-## O que tem
+<p align="center">
+  <a href="#o-que-é">O que é</a> ·
+  <a href="#arquitetura">Arquitetura</a> ·
+  <a href="#instalação">Instalação</a> ·
+  <a href="#comandos">Comandos</a> ·
+  <a href="#painéis">Painéis</a> ·
+  <a href="#testes-e-validação">Testes</a>
+</p>
 
-| Arquivo | Para quê |
+## O que é
+
+Kit de orquestração multiagente para desenvolvimento de software. Um **orquestrador** (Claude Code) planeja, delega e revisa. Os **executores** (Claude Code, OpenAI Codex, Antigravity `agy` e um segundo `agy` rodando Claude) trabalham lado a lado em painéis tmux, cada um no seu `git worktree`.
+
+Não há servidor intermediário nem API própria: os agentes são as CLIs oficiais rodando no terminal, e a comunicação é feita por arquivos em `<repo>/.orq/`, fora do git.
+
+| Recurso | Como funciona |
 |---|---|
-| `bin/tmux-dev <sessão> <dir>` | Sessão tmux: janelas `painel`, `dia`, `main` (claude, codex, agy) e `logs` |
-| `bin/agents-dash [sessão]` | Painel ao vivo em 6 abas: Agentes, Fila, Mensagens, PRs, Project, Cotas. Com `--dia`: tela do Dia |
-| `bin/cockpit_lib.py` | Coleta compartilhada do painel e log de erros (`~/.local/state/agentes-hub/erros.jsonl`, 7 dias) |
-| `bin/dia-coleta` | Coleta sem IA para `~/.cache/agents-dash/dia.json` (timer a cada 2 min, definido no claude-config em `bootstrap/80-sempre-ligado.sh`, PR separado) |
-| `bin/dia-resumo --motivo {agenda,ci,manual}` | Resumo do dia com Haiku (`claude -p`); grava `dia-resumo.json` e a seção `## Cockpit do dia` do daily do DevVault |
-| `bin/erro-registra <origem> <nível> <texto…>` | Registra um erro no log do cockpit |
-| `bin/claude-statusline` | Statusline do Claude (modelo, contexto, limites 5 h/7 d) + snapshot para o painel |
-| `bin/tmux-focus <papel>` | Foca/amplia um painel pelo papel (usado por `Alt+0..6` e pelo painel) |
-| `bin/agy-task <Tn>` / `bin/agy-wait <Tn>` | Delegam `.tasks/<Tn>.md` ao painel do agy e esperam o `.done` |
-| `bin/agentes-vigia` / `bin/orq_limite.py` | Vigia (timer de 1 min): relança agentes caídos, reanima parados e, se um agente fica sem cota, repassa a tarefa ao próximo livre (`orq_limite.py repassa`, lock por tarefa; o `orq-wait` usa o mesmo código). Painel mostra "sem cota até HH:MM". Detalhes em `docs/comandos-orquestrador.md` |
-| `bin/agentes-limpar [--tudo]` | Encerra processos órfãos do Codex (brokers de worktrees apagados; `--tudo` inclui o daemon) |
-| `tmux/agentes-hub.conf` | Cores por agente, barra de atalhos, `Alt+0` painel, `Alt+1..4` agentes, `Alt+5` logs, `Alt+6` dia |
-| `skills/maestro/SKILL.md` | Skill `/maestro` (copiar para `.claude/skills/maestro/` de cada projeto) |
+| **Fila de tarefas** | Um arquivo Markdown por pedido, um por resultado e uma linha do tempo em JSONL |
+| **Modelo por tarefa** | O nível `leve`, `medio` ou `pesado` escolhe o modelo de cada executor (`config/modelos.toml`) |
+| **Revezamento de contexto** | A 70% do contexto, o orquestrador salva o estado, é limpo e retoma |
+| **Vigia** | Relança agentes caídos, reanima parados e repassa tarefas de quem ficou sem cota |
+| **Painéis ao vivo** | TUI no terminal (Textual) e painel web em 3D |
+| **Skills** | `/maestro` (fluxo com portões humanos) e `/orq` (controle dos executores) |
 
-## Instalar
+## Arquitetura
+
+### Hub-and-spoke
+
+Toda comunicação passa pelo orquestrador. Executores não falam entre si.
+
+```mermaid
+flowchart LR
+    U([Você]) --> O[Orquestrador<br/>Claude Code]
+    O -->|orq-task| C[claude]
+    O -->|orq-task| X[codex]
+    O -->|orq-task| A[agy]
+    O -->|orq-task| B["agy2 (Claude via agy)"]
+
+    subgraph ORQ[".orq/ no repositório"]
+        T[("tarefas/id.md")]
+        R[("tarefas/id.resultado.md")]
+        E[("eventos.jsonl")]
+    end
+
+    O -.escreve.-> T
+    C & X & A & B -.respondem.-> R
+    R -.orq-wait.-> O
+    O -.-> E
+    E --> P[agents-dash<br/>painel ao vivo]
+```
+
+### Ciclo de uma tarefa
+
+<p align="center">
+  <img src="docs/assets/ciclo-tarefa.svg" alt="Animação: o pedido vai do orquestrador ao executor e o resultado volta" width="100%">
+</p>
+
+```mermaid
+sequenceDiagram
+    actor U as Você
+    participant O as Orquestrador
+    participant E as Executor
+    participant G as GitHub
+
+    U->>O: pedido ou issue
+    O->>O: classifica (pequena, média, crítica) e escreve a spec
+    opt tarefa crítica
+        O->>U: aprovação da spec (portão 1)
+    end
+    O->>E: orq-task com .orq/tarefas/id.md
+    E->>E: implementa no worktree, testa e faz commit
+    E-->>O: id.resultado.md (até 30 linhas)
+    O->>O: valida (lint, testes, gitleaks) e faz revisão cruzada
+    O->>G: push da branch e abertura do PR
+    G-->>O: CI e revisão
+    O->>O: triagem: aplicar, rejeitar ou adiar
+    alt tarefa crítica
+        O->>U: aprovação do merge (portão 2)
+    end
+    O->>G: merge (squash)
+```
+
+Executores nunca fazem push nem merge. Pedidos de permissão na tela nunca são aprovados pelo tmux.
+
+### Revezamento de contexto
+
+`bin/orq-revezar` acompanha o contexto do painel do orquestrador pelo snapshot da statusline. A partir de `ORQ_REVEZAR_PCT` (padrão 70):
+
+```mermaid
+stateDiagram-v2
+    [*] --> observando
+    observando --> pedido: contexto em 70% e painel ocioso
+    pedido --> limpando: estado salvo, código confirmado, envia /clear
+    limpando --> feito: envia o prompt de retomada
+    feito --> [*]
+```
+
+- Só age se o `.orq/estado.md` foi atualizado **e** o orquestrador respondeu com o código único pedido.
+- Não envia nada com o painel ocupado, com rascunho digitado ou com diálogo aberto.
+- Sem confirmação em 45 minutos, apenas avisa. `ORQ_REVEZAR=0` desliga.
+
+### Vigia
+
+`bin/agentes-vigia` é feito para rodar a cada minuto por um agendador, como um `systemd` timer de usuário. O `install.sh` não cria o timer.
+
+```mermaid
+flowchart TD
+    T([timer de 1 min]) --> S{sessões tmux existem?}
+    S -- não --> D[recria o ambiente e avisa]
+    S -- sim --> A{agente caiu para o shell<br/>2 vezes seguidas?}
+    A -- sim --> L[relança o agente]
+    A -- não --> K{tarefa sem resultado}
+    L --> K
+    K -- pede permissão --> N[só notifica]
+    K -- sem cota --> F[repassa ao próximo agente livre]
+    K -- tela parada 3 min --> C[manda continuar, até 3 vezes]
+    N & F & C --> V[orq-revezar]
+```
+
+**Cotas:** a mensagem de limite esgotado é lida no painel e a hora de volta fica em `.orq/limites.json`. A tarefa passa a um executor livre (ordem: codex, agy, agy2, claude), nunca para quem implementou o que está sendo revisado. Se ninguém estiver livre, ela aguarda e é reenviada depois.
+
+## Instalação
+
+**Requisitos:** Linux ou WSL2, `tmux`, `git`, Python 3.12, [`uv`](https://docs.astral.sh/uv/), [`gh`](https://cli.github.com/) autenticado e as CLIs dos agentes que for usar (`claude`, `codex`, `agy`). As notificações e a abertura de janelas pelo `dev` usam recursos do Windows (WSL).
 
 ```bash
-git clone git@github.com:enzozon/agentes-hub.git ~/code/agentes-hub
+git clone https://github.com/enzozon/agentes-hub.git ~/code/agentes-hub
 ~/code/agentes-hub/install.sh
 ```
 
-O `install.sh` é idempotente: liga `bin/*` em `~/.local/bin`, faz o `~/.tmux.conf` carregar `tmux/agentes-hub.conf`, ativa os git hooks e cria o espelho no Windows.
+O `install.sh` é idempotente e não usa `sudo`:
 
-A statusline é ligada no `settings.json` do Claude (no claude-config):
-`"statusLine": {"type": "command", "command": "~/.local/bin/claude-statusline", "refreshInterval": 30}`.
+- cria links de `bin/*` em `~/.local/bin`;
+- instala a skill `/orq` em `~/.claude/skills/`;
+- faz o `~/.tmux.conf` carregar `tmux/agentes-hub.conf`;
+- copia a nota de comandos para o vault Obsidian, se existir.
 
-## Atalhos
+Depois:
 
-- `Alt+1` claude · `Alt+2` codex (janela `agentes1`) · `Alt+3` agy · `Alt+4` agy2 (janela `agentes2`) · `Alt+5` logs: foca e amplia; de novo volta às 2 colunas da janela
-- `Alt+0`: painel de controle (janela `painel`). `Alt+6`: tela do Dia (janela `dia`). Também funcionam na sessão `orq` (trocam a janela do `crm-dev`).
-- No painel: `1`–`6` escolhem a aba (Agentes, Fila, Mensagens, PRs, Project, Cotas), `Tab`/`Shift+Tab` alternam, `j`/`k`, `PgUp`/`PgDn` e a roda do mouse rolam, `q` sai.
-- Sessão antiga não ganha a janela `dia`: `tmux kill-session -t crm-dev` e `dev` de novo.
+1. A skill `/maestro` é versionada por projeto: copie `skills/maestro/` para `.claude/skills/maestro/` do repositório.
+2. Ligue a statusline no `settings.json` do Claude Code (os painéis e o revezamento dependem dela):
 
-## Cockpit do dia
+```json
+"statusLine": { "type": "command", "command": "~/.local/bin/claude-statusline", "refreshInterval": 30 }
+```
 
-`agents-dash [sessão] --dia` (`Alt+6`) mostra o que fazer primeiro, PRs quebrados, issues paradas há mais de 2 dias e erros das últimas 24 h; `r` refaz o resumo. O `dia-coleta` junta os dados sem IA; o `dia-resumo` chama o Haiku, usa trava (ci 1 h, manual 60 s), pula se o Claude estiver acima de 85% (7 d) ou 90% (5 h), mascara CPF/e-mail e grava em `99-Daily-Logs/AAAA-MM-DD.md` (`DEVVAULT_DIR` troca o caminho).
+## Uso rápido
 
-## Espelho no Windows
+```bash
+dev ~/code/meu-projeto        # abre o orquestrador e os executores
+```
 
-O [claude-config](https://github.com/enzozon/claude-config) espelha todos os repositórios (inclusive este) em `C:\Users\<usuário>\Dev` a cada 20 s (`bootstrap/75-espelho-windows.sh`). O espelho próprio por git hooks (`scripts/espelho-windows.sh`, para `C:\Users\<usuário>\ferramentas`) ficou opcional: `AGENTES_HUB_ESPELHO=1 ./install.sh`. Em qualquer caso a cópia é só leitura: edite no WSL.
+No terminal do orquestrador, peça em português: *"implemente a issue #12"*, `status`, `fila`, `mensagens <id>`, `pausa codex`, `cancela <id>`.
 
-## Painel
+A delegação também pode ser feita à mão:
 
-Painel web (`painel/`) que mostra, ao vivo e em 3D, os agentes (Claude, Codex, agy) lendo e escrevendo notas dos vaults Obsidian. É a base visual do futuro terminal multi-provedor.
+```bash
+orq-task codex T1 --nivel pesado   # envia .orq/tarefas/T1.md
+orq-wait T1                        # espera e imprime o resultado
+orq-status                         # fila e últimos eventos
+```
 
-- `bin/painel [--vault V] [--orq D] [--port P]` sobe o servidor em `127.0.0.1:8788` e imprime a URL (não abre o navegador). Padrões: vault `Schmid-Conhecimento` no Windows; `--orq` = `.orq` do repositório atual, se existir.
-- Baralho em `/`; páginas em `/page.html?id=<id>`. Por padrão usa dados simulados; `?src=live` usa `/api/notes` + `/api/events` (junta `<vault>/.tools/events.jsonl` e `.orq/eventos.jsonl`).
-- Teclas do baralho: `←`/`→` navegam, `A` alterna o auto-avanço, `F` tela cheia.
-- LGPD: nenhum conteúdo de nota sai do vault. `/api/notes` lê só o `type` do frontmatter; o servidor descarta campos fora da lista e mascara CPF e e-mail em `query`/`text`.
-- Testes: `cd painel && uv run --with pytest pytest -q`.
-- Fumaça das 10 páginas (Windows, Node ≥ 22, Chrome; notebook na tomada, senão o fps fica limitado a 30): com o painel no ar, `node painel/tests/smoke.mjs [--live] [--base http://127.0.0.1:8788] [--secs 5] [--only id,id] [--out dir]` abre um Chrome novo por página e imprime `id fps=… p95=… erros=…`; sai com 1 se alguma página tiver menos de 50 fps ou qualquer erro de console.
+## Comandos
 
-## Modelo por tarefa
-O `orq-task` troca o modelo do executor pelo nível da tarefa: linha `nivel: leve|medio|pesado` no pedido ou `--nivel <n>` (padrão `medio`). **leve**: protótipo, texto, doc, ajuste pequeno · **medio**: CRUD, tela, testes · **pesado**: regra de negócio, segurança, migração crítica, depuração difícil. O mapa agente × nível fica em `config/modelos.toml` (editável); detalhes em `docs/comandos-orquestrador.md`.
+| Comando | Função |
+|---|---|
+| `dev [dir]` | Monta o ambiente: orquestrador de um lado, painel e executores do outro |
+| `tmux-dev <sessão> <dir>` | Cria a sessão de execução (janelas `painel`, `dia`, `agentes1`, `agentes2`, `logs`) |
+| `tmux-focus <papel>` | Foca ou amplia o painel de um agente |
+| `orq-task <agente> <id>` | Zera o contexto, escolhe o modelo e envia a tarefa |
+| `orq-wait <id> [timeout]` | Espera o resultado (sai com 124 no timeout) |
+| `orq-status [n]` | Tarefas e últimos eventos |
+| `orq-evento <tipo> <texto>` | Registra uma decisão na linha do tempo |
+| `orq-revezar` | Revezamento de contexto do orquestrador |
+| `agentes-vigia` | Uma rodada do vigia |
+| `agentes-limpar [--tudo]` | Encerra processos órfãos do Codex |
+| `agy-task <id>` / `agy-wait <id>` | Delegação ao `agy` pelo protocolo `.tasks/` |
+| `agy-cota` | Lê a cota do Antigravity pelo `/usage` |
+| `agents-dash [sessão] [--dia]` | Painel no terminal |
+| `painel [--vault V] [--orq D]` | Painel web local |
+| `dia-coleta` / `dia-resumo` | Coleta do dia sem IA e resumo com Haiku |
+| `claude-statusline` | Modelo, contexto e limites do plano |
+| `claude-ultima-sessao <nome> <dir>` | ID da última conversa, usado para retomar |
+| `erro-registra` / `notificar` | Log de erros e aviso no desktop |
 
-## Revezamento do orquestrador
-O `bin/orq-revezar` (chamado pelo `agentes-vigia` a cada minuto) vigia o contexto do painel "orquestrador" (ou `ORQ_PAINEL`). A partir de `ORQ_REVEZAR_PCT` (padrão 70) ele pede para salvar `.orq/estado.md` e o relatório; quando o orquestrador responde `REVEZAR-PRONTO`, o estado mudou e o painel está ocioso, manda `/clear` e o prompt de retomada. Nunca envia nada com caixa de permissão aberta; 45 min sem resposta geram um lembrete (sem forçar). Desligar: `ORQ_REVEZAR=0`. Estado em `~/.cache/orq-revezar/`; o snapshot da statusline passou a guardar `tmux_pane`.
+Referência dos comandos do orquestrador: [`docs/comandos-orquestrador.md`](docs/comandos-orquestrador.md).
 
-## Fluxo de mudanças
+### Modelo por tarefa
 
-Branch `feat/<issue>-<slug>` → PR → check `ci` (shellcheck, ruff, tmux, gitleaks) + revisão do Codex → merge automático (`gh pr merge --auto --squash`). Push direto na `main` é bloqueado.
+A linha `nivel:` no pedido, ou `--nivel`, define o modelo (padrão `medio`). O mapa é editável em [`config/modelos.toml`](config/modelos.toml).
+
+| Nível | Quando usar |
+|---|---|
+| `leve` | Protótipo, texto, documentação, ajuste pequeno |
+| `medio` | CRUD, telas, testes |
+| `pesado` | Regra de negócio, segurança, migração crítica, depuração difícil |
+
+## Painéis
+
+### Terminal (`agents-dash`)
+
+Seis abas (Agentes, Fila, Mensagens, PRs, Project, Cotas) com estado de cada agente, contexto, tarefa atual e cota das contas. A opção `--dia` abre a visão do dia: PRs com CI quebrado, issues paradas e erros recentes.
+
+| Atalho | Destino |
+|---|---|
+| `Alt+0` | Painel |
+| `Alt+1` a `Alt+4` | claude, codex, agy, agy2 (amplia; repetir volta) |
+| `Alt+5` / `Alt+6` | Logs / Dia |
+| `1` a `6`, `Tab`, `j`/`k`, `q` | Dentro do painel: abas, rolagem, sair |
+
+### Web (`painel`)
+
+Visualização em 3D, ao vivo, dos agentes lendo e escrevendo notas de um vault Obsidian. Sobe um servidor apenas local e imprime a URL. Usa dados simulados por padrão e eventos reais com `?src=live`. O servidor não expõe o conteúdo das notas e mascara CPF e e-mail nos textos de eventos.
+
+## Testes e validação
+
+```bash
+shellcheck -S warning $(grep -lE '^#!.*(bash|sh)' bin/* scripts/*.sh install.sh .githooks/* tests/test_tmux.sh)
+uvx ruff check bin/agents-dash.py bin/cockpit_lib.py bin/dia-coleta bin/dia-resumo bin/claude-statusline tests
+python3 -m py_compile bin/agents-dash.py bin/cockpit_lib.py bin/dia-coleta bin/dia-resumo bin/claude-statusline
+uv run --with pytest --with pytest-asyncio --with rich --with 'textual>=8.2,<9' pytest -q
+bash tests/test_tmux.sh                                    # servidor tmux isolado
+(cd painel && uv run --with pytest pytest -q)              # painel web
+```
+
+O [workflow de CI](.github/workflows/ci.yml) roda shellcheck, ruff, carga da configuração do tmux, testes e `gitleaks` no histórico completo. Mudanças entram por branch `feat/<issue>-<slug>`, PR, CI verde e revisão.
+
+## Estrutura
+
+```text
+bin/        comandos (bash e Python)
+config/     modelo por nível de tarefa
+docs/       referência de comandos, specs e imagens
+painel/     painel web (servidor Python e páginas)
+prompts/    papéis do orquestrador e dos executores
+scripts/    espelho opcional no Windows
+skills/     maestro e orq
+tests/      pytest e testes de tmux
+tmux/       configuração da sessão
+```
+
+## Segurança
+
+- Os agentes são instruídos a nunca ler `.env*`, arquivos de credenciais ou segredos.
+- Os painéis leem só arquivos locais e consultam o `gh` em modo somente leitura, com cache.
+- Permissões não são aprovadas automaticamente; `--force` e push na `main` estão fora do fluxo.
 
 ## Limites conhecidos
 
-- Os arquivos lidos pelo painel (transcripts do Claude, rollouts do Codex, `history.jsonl` do agy) são internos de cada ferramenta e podem mudar de formato.
-- O agy não grava o uso do plano em arquivo: veja com `/usage` no painel dele.
+- Os arquivos lidos pelo painel (transcripts do Claude Code, rollouts do Codex, histórico do `agy`) são internos de cada ferramenta e podem mudar de formato.
+- O `agy` não grava a cota em arquivo; ela é lida pela tela do `/usage`.
 - O uso do plano do Claude aparece depois da primeira resposta de uma sessão com a statusline ativa.
