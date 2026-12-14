@@ -156,7 +156,7 @@ def test_etapa2_recria_orq_sem_wt_uma_vez(tmp_path):
     assert log[2].startswith("new-session -d -s orq -n orquestrador ")
     assert log[2].endswith("ORQ_SESSION=exec-personalizado")
     assert len(log) == 4
-    assert log[3].startswith("-t %2 claude --append-system-prompt-file ")
+    assert log[3].startswith("-t %2 claude --model opus --append-system-prompt-file ")
     assert "Orquestrador aberto" in log[3]
     assert _st(home)["etapa"] == "feito"
     assert "orquestrador recriado com conversa nova" in (proj / ".orq/eventos.jsonl").read_text()

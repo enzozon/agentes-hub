@@ -39,7 +39,7 @@ else
   if [ "${DEV_NOVA:-0}" != 1 ]; then
     sid="$("$HUB/bin/claude-ultima-sessao" orquestrador "$D" 2>/dev/null || true)"
   fi
-  args="--append-system-prompt-file $HUB/prompts/orquestrador.md --autocompact 300000 -n orquestrador"
+  args="--model opus --append-system-prompt-file $HUB/prompts/orquestrador.md --autocompact 300000 -n orquestrador"
   # prompt inicial no revezamento e nos projetos com ronda configurada
   ab=""; { [ "${DEV_NOVA:-0}" = 1 ] || [ -f "$D/.orq/ronda.md" ]; } && [ -f "$HUB/prompts/abertura-orquestrador.txt" ] && ab=" '$(tr -d "'\n" < "$HUB/prompts/abertura-orquestrador.txt")'"
   tmux send-keys -t "$po" "${sid:+claude --resume $sid $args$ab || }claude $args$ab" Enter
