@@ -16,6 +16,15 @@ Kit de orquestração multiagente para desenvolvimento de software. Um **orquest
 
 Não há servidor intermediário nem API própria: os agentes são as CLIs oficiais rodando no terminal, e a comunicação é feita por arquivos em `<repo>/.orq/`, fora do git.
 
+<table>
+<tr>
+<td align="center" width="25%"><img src="docs/assets/agentes/orquestrador.svg" alt="Símbolo do orquestrador" width="96"><br><b>orquestrador</b><br><sub>planeja, delega, revisa</sub></td>
+<td align="center" width="25%"><img src="docs/assets/agentes/claude.svg" alt="Símbolo do claude" width="96"><br><b>claude</b><br><sub>regra de negócio, segurança</sub></td>
+<td align="center" width="25%"><img src="docs/assets/agentes/codex.svg" alt="Símbolo do codex" width="96"><br><b>codex</b><br><sub>backend, testes, revisão de PR</sub></td>
+<td align="center" width="25%"><img src="docs/assets/agentes/agy.svg" alt="Símbolo do agy" width="96"><br><b>agy · agy2</b><br><sub>frontend, documentação longa</sub></td>
+</tr>
+</table>
+
 | Recurso | Como funciona |
 |---|---|
 | **Fila de tarefas** | Um arquivo Markdown por pedido, um por resultado e uma linha do tempo em JSONL |
