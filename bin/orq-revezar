@@ -11,7 +11,6 @@ import json
 import os
 import re
 import secrets
-import shutil
 import subprocess
 import sys
 import time
@@ -149,13 +148,11 @@ def pronto(t, pedido, cod):
 
 def reabre(cwd, exec_session):
     """Preserva os executores e abre uma conversa nova no orquestrador."""
-    env = dict(os.environ, DEV_SEM_PULL="1", DEV_NOVA="1", DEV_SEM_JANELAS="1")
-    dev = [str(HUB_BIN / "dev"), cwd]
+    env = dict(os.environ, DEV_SEM_PULL="1", DEV_NOVA="1",
+               DEV_SEM_JANELAS=os.environ.get("ORQ_REVEZAR_SEM_JANELAS", "0"))
     subprocess.run(["tmux", "detach-client", "-s", exec_session], check=True, capture_output=True, timeout=10)
     subprocess.run(["tmux", "kill-session", "-t", "orq"], check=True, capture_output=True, timeout=10)
-    subprocess.run(dev, env=env, check=True, capture_output=True, timeout=20)
-    if shutil.which("wt.exe"):
-        subprocess.run(dev, env=dict(env, DEV_SEM_JANELAS="0"), check=True, capture_output=True, timeout=20)
+    subprocess.run([str(HUB_BIN / "dev"), cwd], env=env, check=True, capture_output=True, timeout=60)
 
 
 def main():

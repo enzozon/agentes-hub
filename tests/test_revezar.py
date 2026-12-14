@@ -48,7 +48,8 @@ def _ambiente(tmp_path, pct=75, tela=IDLE, idade=0):
     (home / ".cache/agents-dash/claude/s1.json").write_text(json.dumps(snap))
     (tmp_path / "tela").write_text(tela)
     env = {**os.environ, "HOME": str(home), "PATH": f"{bin_}:/usr/bin:/bin", "FAKE_TELA": str(tmp_path / "tela"),
-           "FAKE_LOG": str(tmp_path / "log"), "ORQ_REVEZAR_INTERVALO": "0"}
+           "FAKE_LOG": str(tmp_path / "log"), "ORQ_REVEZAR_INTERVALO": "0",
+           "ORQ_REVEZAR_SEM_JANELAS": "1"}  # nunca abre janelas de verdade
     for key in ("CLAUDE_CONFIG_DIR", "ORQ_PAINEL", "ORQ_SESSION", "TMUX"):
         env.pop(key, None)
     return env, home, proj
@@ -161,26 +162,24 @@ def test_etapa2_recria_orq_sem_wt_uma_vez(tmp_path):
     assert "orquestrador recriado com conversa nova" in (proj / ".orq/eventos.jsonl").read_text()
 
 
-def test_etapa2_reabre_janelas_se_wt_disponivel(monkeypatch):
+def test_etapa2_reabre_janelas(monkeypatch):
     modulo = runpy.run_path(str(RAIZ / "bin/orq-revezar"))
     chamadas = []
 
     def run(args, *, env=None, **kwargs):
         chamadas.append((args, env))
 
-    monkeypatch.setattr(modulo["shutil"], "which", lambda nome: "/fake/wt.exe" if nome == "wt.exe" else None)
+    monkeypatch.delenv("ORQ_REVEZAR_SEM_JANELAS", raising=False)
     monkeypatch.setattr(modulo["subprocess"], "run", run)
     modulo["reabre"]("/projeto com espaços", "crm-dev")
-    dev = [str(RAIZ / "bin/dev"), "/projeto com espaços"]
     assert [args for args, _ in chamadas] == [
         ["tmux", "detach-client", "-s", "crm-dev"],
         ["tmux", "kill-session", "-t", "orq"],
-        dev,
-        dev,
+        [str(RAIZ / "bin/dev"), "/projeto com espaços"],
     ]
-    for (_, env), sem_janelas in zip(chamadas[2:], ("1", "0"), strict=True):
-        assert env["DEV_SEM_PULL"] == env["DEV_NOVA"] == "1"
-        assert env["DEV_SEM_JANELAS"] == sem_janelas
+    env = chamadas[2][1]
+    assert env["DEV_SEM_PULL"] == env["DEV_NOVA"] == "1"
+    assert env["DEV_SEM_JANELAS"] == "0"
 
 
 def test_falha_ao_desconectar_interrompe_o_revezamento(tmp_path):

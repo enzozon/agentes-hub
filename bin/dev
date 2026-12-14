@@ -45,6 +45,10 @@ else
   tmux send-keys -t "$po" "${sid:+claude --resume $sid $args$ab || }claude $args$ab" Enter
 fi
 [ "${DEV_SEM_JANELAS:-0}" = 1 ] && { echo "dev: sessões '$ORQ' e '$EXEC' prontas"; exit 0; }
+# chamado por timer (systemd), o PATH não tem os executáveis do Windows
+for d in /mnt/c/Windows/System32 /mnt/c/Windows/System32/WindowsPowerShell/v1.0 /mnt/c/Users/*/AppData/Local/Microsoft/WindowsApps; do
+  [ -d "$d" ] && PATH="$PATH:$d"
+done
 command -v wt.exe >/dev/null || { echo "dev: wt.exe não encontrado; conecte com: tmux attach -t $ORQ  e  tmux attach -t $EXEC"; exit 0; }
 
 # área útil do monitor principal (pixels) → posições; tamanho em caracteres (ajustável)
