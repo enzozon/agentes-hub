@@ -168,3 +168,23 @@ def test_json_corrompido_nao_reenvia(tmp_path):
     (d / "s1.json").write_text("{quebrado")
     _roda(env)
     assert _log(tmp_path) == []
+
+
+def test_sugestao_esmaecida_no_prompt_conta_como_vazio(tmp_path):
+    env, home, _ = _ambiente(tmp_path, tela="algo\n\x1b[39m❯\xa0\x1b[2mok, corrige e segue\x1b[0m\n")
+    _roda(env)
+    assert any("[revezamento] Contexto em 75%" in x for x in _log(tmp_path)) and _st(home)["etapa"] == "pedido"
+
+
+def test_estado_lido_do_projeto_mesmo_com_cwd_em_worktree(tmp_path):
+    env, home, proj = _ambiente(tmp_path)
+    snap = home / ".cache/agents-dash/claude/s1.json"
+    d = json.loads(snap.read_text())
+    d["workspace"] = {"current_dir": str(proj / ".worktrees/t1"), "project_dir": str(proj)}
+    snap.write_text(json.dumps(d))
+    (proj / ".orq/estado.md").write_text("x")
+    st, eco = _prepara_etapa2(tmp_path, env, home, proj)
+    assert st["mtime"] > 0
+    (tmp_path / "tela").write_text(f"{eco}\n● {st['codigo']}\n❯ \n")
+    _roda(env)
+    assert sum("/clear" in x for x in _log(tmp_path)) == 1

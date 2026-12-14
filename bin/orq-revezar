@@ -27,6 +27,8 @@ DIALOGO = re.compile(r"do you want|❯\s*\d\.|^\s*\d\.\s+(yes|no)\b|\(y/n\)|yes,
                      r"trust|plan mode|proceed\?|esc to cancel|enter to confirm|select", re.I | re.M)
 PROMPT = re.compile(r"^[\s│|]*[❯>]\s?(.*?)[\s│|]*$")
 LIMPA = re.compile(r"^[│|❯>●⏺•\s]+|[│|\s]+$")
+ANSI = re.compile(r"\x1b\[[\d;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+SGR = re.compile(r"\x1b\[([\d;]*)m")
 IDADE_MAX = 120
 
 
@@ -43,8 +45,37 @@ def envia(pane, texto):
     tmux("send-keys", "-t", pane, "Enter")
 
 
+def sem_esmaecido(ln):
+    """Linha sem o texto esmaecido (SGR 2) e sem códigos ANSI."""
+    partes, dim, pos = [], False, 0
+    for m in SGR.finditer(ln):
+        if not dim:
+            partes.append(ln[pos:m.start()])
+        ps = [int(x) if x else 0 for x in m.group(1).split(";")]
+        i = 0
+        while i < len(ps):
+            if ps[i] in (38, 48, 58):  # cor estendida: 5;n ou 2;r;g;b não são atributos
+                i += 3 if ps[i + 1:i + 2] == [5] else 5
+                continue
+            if ps[i] == 2:
+                dim = True
+            elif ps[i] in (0, 22):
+                dim = False
+            i += 1
+        pos = m.end()
+    if not dim:
+        partes.append(ln[pos:])
+    return ANSI.sub("", "".join(partes))
+
+
 def tela(pane):
-    return tmux("capture-pane", "-p", "-t", pane)
+    """Captura sem cores. Na linha do prompt some a sugestão do Claude Code (texto esmaecido),
+    que não é rascunho do usuário."""
+    linhas = []
+    for ln in tmux("capture-pane", "-p", "-e", "-t", pane).splitlines():
+        limpa = ANSI.sub("", ln)
+        linhas.append(sem_esmaecido(ln) if PROMPT.match(limpa) else limpa)
+    return "\n".join(linhas)
 
 
 def evento(cwd, tipo, texto):
@@ -127,7 +158,9 @@ def main():
     if "claude" not in tmux("display-message", "-p", "-t", pane, "#{pane_current_command}").lower():
         return
     pct = (d.get("context_window") or {}).get("used_percentage")
-    cwd = (d.get("workspace") or {}).get("current_dir") or d.get("cwd") or ""
+    ws = d.get("workspace") or {}
+    # project_dir: o cd para um worktree muda current_dir, e lá não existe .orq/estado.md
+    cwd = ws.get("project_dir") or ws.get("current_dir") or d.get("cwd") or ""
     sid = d["session_id"]
     if pct is None or not cwd:
         return
