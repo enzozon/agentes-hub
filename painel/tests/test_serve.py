@@ -84,6 +84,15 @@ def test_sse_delivers_appended_line(tmp_path):
             assert _next_data(r)["path"] == "a.md"
 
 
+def test_tail_keeps_line_written_before_first_read(tmp_path):
+    events = tmp_path / "events.jsonl"
+    events.write_text(json.dumps({"agent": "claude", "action": "read", "path": "velho.md"}) + "\n", encoding="utf-8")
+    with contextlib.closing(serve.Tail(events, False)) as tail:
+        with events.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"agent": "claude", "action": "read", "path": "novo.md"}) + "\n")
+        assert [e["path"] for e in tail.lines()] == ["novo.md"]
+
+
 def test_sse_waits_for_file(tmp_path):
     with _running(tmp_path) as (srv, events):
         with contextlib.closing(_sse(srv)) as r:

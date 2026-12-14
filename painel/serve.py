@@ -102,15 +102,15 @@ class Tail:
 
     def __init__(self, path: Path, orq: bool):
         self.path, self.orq, self.fh = path, orq, None
-        self.skip_existing = path.exists()
+        # posição fixada na conexão: o que for escrito depois não se perde, mesmo abrindo mais tarde
+        self.start = path.stat().st_size if path.exists() else 0
 
     def lines(self):
         if self.fh is None:
             if not self.path.exists():
                 return
             self.fh = open(self.path, encoding="utf-8", errors="replace")  # noqa: SIM115
-            if self.skip_existing:
-                self.fh.seek(0, os.SEEK_END)
+            self.fh.seek(self.start)
         while True:
             pos = self.fh.tell()
             line = self.fh.readline()
