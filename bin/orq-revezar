@@ -148,7 +148,7 @@ def pronto(t, pedido, cod):
 
 def reabre(cwd, exec_session):
     """Preserva os executores e abre uma conversa nova no orquestrador."""
-    env = dict(os.environ, DEV_SEM_PULL="1", DEV_NOVA="1",
+    env = dict(os.environ, DEV_SEM_PULL="1", DEV_NOVA="1", ORQ_SESSION=exec_session,
                DEV_SEM_JANELAS=os.environ.get("ORQ_REVEZAR_SEM_JANELAS", "0"))
     subprocess.run(["tmux", "detach-client", "-s", exec_session], check=True, capture_output=True, timeout=10)
     subprocess.run(["tmux", "kill-session", "-t", "orq"], check=True, capture_output=True, timeout=10)
@@ -187,6 +187,8 @@ def main():
     except (OSError, ValueError):
         return  # estado corrompido: não reenvia nada
     etapa = st.get("etapa")
+    if etapa == "reabrindo" and time.time() - st.get("hora", 0) > 600:
+        st, etapa = {}, None  # a reabertura falhou e a mesma conversa voltou: recomeça o handoff
     if etapa not in (None, "pedido", "limpando"):
         return  # feito, enviando (envio interrompido) ou desconhecida
 
@@ -237,7 +239,9 @@ def main():
     elif not ok or "[revezamento]" in t:  # estado legado: /clear já foi enviado
         return
 
-    exec_session = os.environ.get("ORQ_SESSION") or "crm-dev"
+    # o timer não herda ORQ_SESSION: vale o que o dev gravou na sessão orq
+    exec_session = (tmux("show-environment", "-t", "orq", "ORQ_SESSION").strip().partition("=")[2]
+                    or os.environ.get("ORQ_SESSION") or "crm-dev")
     if exec_session == "orq" or tmux("display-message", "-p", "-t", pane, "#{session_name}").strip() != "orq":
         return
     # Marca antes do primeiro efeito. Uma execução interrompida não pode fechar a sessão nova.

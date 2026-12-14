@@ -193,6 +193,12 @@ def test_falha_ao_desconectar_interrompe_o_revezamento(tmp_path):
     assert _log(tmp_path)[anteriores:] == ["detach-client -s crm-dev"]
     assert _st(home)["etapa"] == "reabrindo"
     assert "falha ao reabrir o ambiente" in (proj / ".orq/eventos.jsonl").read_text()
+    # 10 min depois, com a mesma conversa ainda viva, o handoff recomeça
+    arq = home / ".cache/orq-revezar/s1.json"
+    arq.write_text(json.dumps({**_st(home), "hora": time.time() - 601}))
+    (tmp_path / "tela").write_text(IDLE)
+    _roda(env)
+    assert _st(home)["etapa"] == "pedido"
 
 
 def test_eco_quebrado_do_pedido_nao_dispara(tmp_path):
