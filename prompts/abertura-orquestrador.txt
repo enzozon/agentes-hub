@@ -1,0 +1,1 @@
+Orquestrador aberto (ao ligar o notebook ou depois de uma queda). Leia .orq/estado.md, o MEMORY.md e o relatório (artefato) e continue de onde parou. Se a ronda não existir (CronList), crie-a com CronCreate, cron 17,47 * * * *, recorrente, usando como prompt o texto de .orq/ronda.md.

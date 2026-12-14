@@ -35,7 +35,8 @@ relanca() { # relanca <sessão> <papel> <comando> [nome da conversa do Claude a 
   esac
 }
 # Claude caído volta na última conversa do papel (4º argumento); sem ela, ou se o --resume falhar, abre nova
-relanca orq orquestrador "claude --append-system-prompt-file $HUB/prompts/orquestrador.md --autocompact 300000 -n orquestrador" orquestrador
+ab=""; [ -f "$DIR/.orq/ronda.md" ] && ab=" '$(tr -d "'\n" < "$HUB/prompts/abertura-orquestrador.txt")'"   # retomar + recriar a ronda
+relanca orq orquestrador "claude --append-system-prompt-file $HUB/prompts/orquestrador.md --autocompact 300000 -n orquestrador$ab" orquestrador
 relanca "$EXEC" claude "claude --append-system-prompt-file $HUB/prompts/executor.md --autocompact 300000 -n executor" executor
 relanca "$EXEC" codex codex
 relanca "$EXEC" agy agy
