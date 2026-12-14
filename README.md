@@ -18,10 +18,11 @@ Não há servidor intermediário nem API própria: os agentes são as CLIs ofici
 
 <table>
 <tr>
-<td align="center" width="25%"><img src="docs/assets/agentes/orquestrador.svg" alt="Símbolo do orquestrador" width="96"><br><b>orquestrador</b><br><sub>planeja, delega, revisa</sub></td>
-<td align="center" width="25%"><img src="docs/assets/agentes/claude.svg" alt="Símbolo do claude" width="96"><br><b>claude</b><br><sub>regra de negócio, segurança</sub></td>
-<td align="center" width="25%"><img src="docs/assets/agentes/codex.svg" alt="Símbolo do codex" width="96"><br><b>codex</b><br><sub>backend, testes, revisão de PR</sub></td>
-<td align="center" width="25%"><img src="docs/assets/agentes/agy.svg" alt="Símbolo do agy" width="96"><br><b>agy · agy2</b><br><sub>frontend, documentação longa</sub></td>
+<td align="center" width="20%"><img src="docs/assets/agentes/orquestrador.svg" alt="Símbolo do orquestrador" width="96"><br><b>orquestrador</b><br><sub>planeja, delega, revisa</sub></td>
+<td align="center" width="20%"><img src="docs/assets/agentes/claude.svg" alt="Símbolo do claude" width="96"><br><b>claude</b><br><sub>regra de negócio, segurança</sub></td>
+<td align="center" width="20%"><img src="docs/assets/agentes/codex.svg" alt="Símbolo do codex" width="96"><br><b>codex</b><br><sub>backend, testes, revisão de PR</sub></td>
+<td align="center" width="20%"><img src="docs/assets/agentes/agy.svg" alt="Símbolo do agy" width="96"><br><b>agy</b><br><sub>frontend, documentação longa</sub></td>
+<td align="center" width="20%"><img src="docs/assets/agentes/agy2.svg" alt="Símbolo do agy2" width="96"><br><b>agy2</b><br><sub>segundo agy, com Claude</sub></td>
 </tr>
 </table>
 
