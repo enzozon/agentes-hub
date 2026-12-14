@@ -38,7 +38,8 @@ else
   tmux respawn-pane -k -t "$pi" "while true; do '$HUB/bin/agents-dash' '$S' --dia; sleep 2; done"
   if [ "${TMUX_DEV_NOSTART:-0}" != 1 ]; then
     sid="$("$HUB/bin/claude-ultima-sessao" executor "$D" 2>/dev/null || true)"   # retoma a última conversa do executor
-    tmux send-keys -t "$pc" "claude ${sid:+--resume $sid }--append-system-prompt-file $HUB/prompts/executor.md --autocompact 300000 -n executor" Enter
+    args="--append-system-prompt-file $HUB/prompts/executor.md --autocompact 300000 -n executor"
+    tmux send-keys -t "$pc" "${sid:+claude --resume $sid $args || }claude $args" Enter
     tmux send-keys -t "$px" 'codex' Enter
     tmux send-keys -t "$pa" 'agy' Enter
     tmux send-keys -t "$pg" "agy --model ${AGY2_MODELO:-claude-opus-5-5-high}" Enter

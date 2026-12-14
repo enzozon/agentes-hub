@@ -18,25 +18,25 @@ if ! tmux has-session -t orq 2>/dev/null || ! tmux has-session -t "$EXEC" 2>/dev
   fi
   exit 0
 fi
-relanca() { # relanca <sessão> <papel> <comando>
-  local p cmd n f
+relanca() { # relanca <sessão> <papel> <comando> [nome da conversa do Claude a retomar]
+  local p cmd n f sid c
   p="$(tmux list-panes -s -t "$1" -F '#{pane_id} #{@role}' | awk -v r="$2" '$2==r{print $1; exit}')"; [ -n "$p" ] || return 0
   cmd="$(tmux display-message -p -t "$p" '#{pane_current_command}')"; f="$EST/caido-$2"
   case "$cmd" in bash|zsh|sh)
     n=$(( $(cat "$f" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$f"
     if [ "$n" -ge 2 ]; then
-      tmux send-keys -t "$p" "$3" Enter; rm -f "$f"
+      c="$3"
+      if [ -n "${4:-}" ]; then sid="$("$HUB/bin/claude-ultima-sessao" "$4" "$DIR" 2>/dev/null || true)"; c="${sid:+${3/claude/claude --resume $sid} || }$3"; fi
+      tmux send-keys -t "$p" "$c" Enter; rm -f "$f"
       "$HUB/bin/notificar" "Agente reiniciado" "$2 tinha caído; relancei" >/dev/null 2>&1 || true
       "$HUB/bin/erro-registra" vigia aviso "Agente reiniciado: $2 tinha caído; relancei"
     fi ;;
   *) rm -f "$f" ;;
   esac
 }
-# Claude caído volta na última conversa do papel (sem snapshot, abre nova)
-so="$("$HUB/bin/claude-ultima-sessao" orquestrador "$DIR" 2>/dev/null || true)"
-se="$("$HUB/bin/claude-ultima-sessao" executor "$DIR" 2>/dev/null || true)"
-relanca orq orquestrador "claude ${so:+--resume $so }--append-system-prompt-file $HUB/prompts/orquestrador.md --autocompact 300000 -n orquestrador"
-relanca "$EXEC" claude "claude ${se:+--resume $se }--append-system-prompt-file $HUB/prompts/executor.md --autocompact 300000 -n executor"
+# Claude caído volta na última conversa do papel (4º argumento); sem ela, ou se o --resume falhar, abre nova
+relanca orq orquestrador "claude --append-system-prompt-file $HUB/prompts/orquestrador.md --autocompact 300000 -n orquestrador" orquestrador
+relanca "$EXEC" claude "claude --append-system-prompt-file $HUB/prompts/executor.md --autocompact 300000 -n executor" executor
 relanca "$EXEC" codex codex
 relanca "$EXEC" agy agy
 relanca "$EXEC" agy2 "agy --model ${AGY2_MODELO:-claude-opus-5-5-high}"

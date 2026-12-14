@@ -5,8 +5,12 @@ Só considera a conta atual (CLAUDE_CONFIG_DIR ou ~/.claude) e transcritos que a
 Sem resultado: não imprime nada (o chamador abre conversa nova)."""
 import json
 import os
+import re
 import sys
 from pathlib import Path
+
+# o id vai para dentro de um comando de shell (send-keys): só UUID
+ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
 def ultima(nome: str, diretorio: str, cache: Path, conta: str) -> str | None:
@@ -15,7 +19,8 @@ def ultima(nome: str, diretorio: str, cache: Path, conta: str) -> str | None:
     for f in cache.glob("*.json"):
         try:
             d = json.loads(f.read_text())
-        except (OSError, ValueError):
+            t = float(d.get("_written_at") or 0)
+        except (OSError, ValueError, TypeError, AttributeError):
             continue
         ws = d.get("workspace") or {}
         dir_ = ws.get("project_dir") or ws.get("current_dir") or d.get("cwd") or ""
@@ -23,11 +28,11 @@ def ultima(nome: str, diretorio: str, cache: Path, conta: str) -> str | None:
             continue
         if os.path.realpath(d.get("_account_dir") or "") != os.path.realpath(conta):
             continue
-        if not d.get("session_id") or not Path(d.get("transcript_path") or "/nao-existe").is_file():
+        sid = str(d.get("session_id") or "")
+        if not ID.fullmatch(sid) or not Path(d.get("transcript_path") or "/nao-existe").is_file():
             continue
-        t = float(d.get("_written_at") or 0)
         if t > quando:
-            melhor, quando = d["session_id"], t
+            melhor, quando = sid, t
     return melhor
 
 
