@@ -1,22 +1,13 @@
-<p align="center">
-  <img src="docs/assets/banner.svg" alt="agentes-hub: orquestração multiagente no terminal" width="100%">
-</p>
+<a href="#arquitetura"><img src="docs/assets/banner.svg" alt="agentes-hub: o orquestrador envia tarefas a claude, codex, agy e agy2 e recebe os resultados" width="100%"></a>
 
-<p align="center">
+<p><code>&gt;&gt;</code> <a href="#o-que-é">O que é</a> &nbsp;/&nbsp; <a href="#arquitetura">Arquitetura</a> &nbsp;/&nbsp; <a href="#instalação">Instalação</a> &nbsp;/&nbsp; <a href="#comandos">Comandos</a> &nbsp;/&nbsp; <a href="#painéis">Painéis</a> &nbsp;/&nbsp; <a href="#testes-e-validação">Testes</a></p>
+
+<p>
   <a href="https://github.com/enzozon/agentes-hub/actions/workflows/ci.yml"><img src="https://github.com/enzozon/agentes-hub/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/bash-4EAA25?logo=gnubash&logoColor=white" alt="Bash">
   <img src="https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white" alt="Python 3.12">
   <img src="https://img.shields.io/badge/tmux-1BB91F?logo=tmux&logoColor=white" alt="tmux">
   <img src="https://img.shields.io/badge/Linux%20%C2%B7%20WSL2-333333?logo=linux&logoColor=white" alt="Linux e WSL2">
-</p>
-
-<p align="center">
-  <a href="#o-que-é">O que é</a> ·
-  <a href="#arquitetura">Arquitetura</a> ·
-  <a href="#instalação">Instalação</a> ·
-  <a href="#comandos">Comandos</a> ·
-  <a href="#painéis">Painéis</a> ·
-  <a href="#testes-e-validação">Testes</a>
 </p>
 
 ## O que é
