@@ -4,7 +4,7 @@
 CLI (estado em <.orq>/limites.json; diretório por --orq, $ORQ_DIR ou ./.orq):
   orq_limite.py detecta <agente> [--orq D]        lê stdin; sai 1 se não há limite. Se há: registra
                                                    e imprime "novo|ja<TAB>HH:MM<TAB>trecho".
-  orq_limite.py limpa <agente> [--orq D]          remove entrada vencida do agente em limites.json.
+  orq_limite.py limpa <agente> [--forcar] [--orq D] remove entrada vencida do agente (--forcar: qualquer uma).
   orq_limite.py livre [--excluir a,b] [--orq D]   imprime o próximo agente livre ou sai 1.
   orq_limite.py status <agente> [--orq D]         imprime HH:MM da volta e sai 0 se bloqueado; senão sai 1.
   orq_limite.py volta-min [--excluir a,b] [--orq D]  imprime o epoch da menor volta futura; sai 1 se nenhuma.
@@ -50,6 +50,9 @@ DURACAO = re.compile(rf"\b(?:after|in)\s+((?:\d+\s*{_UNIDADE}\s*)+)", re.IGNOREC
 _PARTE_DURACAO = re.compile(rf"(\d+)\s*({_UNIDADE})", re.IGNORECASE)
 
 
+RECEM_PASSOU = timedelta(minutes=30)  # horário vencido há menos disso = "já voltou"
+
+
 def _hora_volta(texto: str, agora: datetime) -> datetime | None:
     m = DURACAO.search(texto)
     if m:
@@ -72,8 +75,11 @@ def _hora_volta(texto: str, agora: datetime) -> datetime | None:
         zona = None
     base = agora.astimezone(zona) if zona else agora
     alvo = base.replace(hour=h, minute=mi, second=0, microsecond=0)
-    if alvo <= base:  # hora já passada hoje = amanhã
-        alvo += timedelta(days=1)
+    if alvo <= base:  # hora já passada hoje = amanhã, salvo se passou há pouco (tela sem segundos)
+        if base - alvo > RECEM_PASSOU:
+            alvo += timedelta(days=1)
+    elif alvo - base > timedelta(days=1) - RECEM_PASSOU:  # virada da meia-noite: era ontem, há pouco
+        alvo -= timedelta(days=1)
     if zona:  # volta ao fuso de `agora` (naive = local)
         alvo = alvo.astimezone(agora.tzinfo) if agora.tzinfo else alvo.astimezone().replace(tzinfo=None)
     return alvo
@@ -355,7 +361,7 @@ def main(argv: list[str]) -> int:
                 estado = _ler(orq)
                 if ag in estado:
                     volta = _dt((estado.get(ag) or {}).get("volta"))
-                    if not (volta and volta > agora):
+                    if "--forcar" in argv or not (volta and volta > agora):
                         del estado[ag]
                         _escrever(orq, estado)
         return 0
