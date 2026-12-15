@@ -20,7 +20,7 @@ def test_codex_real_quebrado_em_linhas():
 
 
 def test_codex_hora_passada_vai_para_amanha():
-    r = detectar(CODEX, datetime(2026, 11, 30, 13, 0))
+    r = detectar(CODEX, datetime(2026, 11, 30, 14, 0))
     assert r["volta"] == datetime(2026, 12, 1, 12, 53)
 
 
@@ -236,3 +236,30 @@ def test_cota_terceiros_do_agy():
     agora = datetime(2026, 12, 3, 10, 0)
     r = orq_limite.detectar("⚠ Third-party quota reached. Please switch to Gemini models or upgrade your\nsubscription. Resets in\n4h52m5s.\nError ID: x", agora)
     assert r and r["volta"] == agora + timedelta(hours=4, minutes=52, seconds=5)
+
+
+def _volta(texto, agora):
+    return detectar("You've hit your usage limit. Try again at " + texto, agora)["volta"]
+
+
+def test_hora_recem_passada_ja_voltou():
+    assert _volta("2:14 PM", datetime(2026, 12, 1, 14, 14, 37)) == datetime(2026, 12, 1, 14, 14)
+    assert _volta("2:14 PM", datetime(2026, 12, 1, 14, 30)) == datetime(2026, 12, 1, 14, 14)
+    # virada da meia-noite: 23:59 de ontem já voltou
+    assert _volta("11:59 PM", datetime(2026, 12, 2, 0, 5)) == datetime(2026, 12, 1, 23, 59)
+
+
+def test_hora_bem_passada_e_amanha():
+    assert _volta("2:14 AM", datetime(2026, 12, 1, 23, 0)) == datetime(2026, 12, 2, 2, 14)
+    assert _volta("2:14 PM", datetime(2026, 12, 1, 14, 50)) == datetime(2026, 12, 2, 14, 14)
+    assert _volta("2:14 PM", datetime(2026, 12, 1, 14, 0)) == datetime(2026, 12, 1, 14, 14)
+
+
+def test_limpa_forcar_apaga_marca_ativa(tmp_path):
+    futuro = (datetime.now() + timedelta(hours=3)).isoformat(timespec="seconds")
+    arq = tmp_path / "limites.json"
+    arq.write_text(json.dumps({"codex": {"volta": futuro, "trecho": "x"}}))
+    assert orq_limite.main(["limpa", "codex", "--orq", str(tmp_path)]) == 0
+    assert "codex" in json.loads(arq.read_text())
+    assert orq_limite.main(["limpa", "codex", "--forcar", "--orq", str(tmp_path)]) == 0
+    assert "codex" not in json.loads(arq.read_text())
