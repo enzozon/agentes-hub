@@ -956,7 +956,7 @@ def cmd_confere():
     orq, u = acha_orq(), le_json(CACHE / "ultima.json")
     cwd = orq.parent
     fila, estado = ((orq / n).read_text(encoding="utf-8") for n in ("FILA.md", "estado.md"))
-    copias = [f for f in sorted((orq / "fila-copias").glob("FILA-*.md")) if re.fullmatch(r"FILA-\d{8}-\d{4,6}", f.stem)]
+    copias = [f for f in sorted((orq / "fila-copias").glob("FILA-*.md")) if re.fullmatch(r"FILA-\d{8}-\d{4,6}(-\d{6})?", f.stem)]
     antes = set(ID_FILA.findall(copias[-1].read_text(encoding="utf-8"))) if copias else set()
     agora = set(ID_FILA.findall(fila))
     print(f"{len(antes)} tarefas abertas antes, {len(agora)} agora (cópia: {copias[-1].name if copias else 'nenhuma'})")

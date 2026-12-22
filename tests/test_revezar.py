@@ -168,7 +168,7 @@ def test_etapa2_limpa_na_mesma_janela_e_retoma_uma_vez(tmp_path):
     assert _limpou(tmp_path) == 1 and len(_retomadas(tmp_path)) == 1
     assert _st(home)["etapa"] == "feito"
     assert not (home / ".cache/orq-revezar/retomada.json").exists()
-    copias = list((proj / ".orq/fila-copias").glob("FILA-????????-??????.md"))
+    copias = list((proj / ".orq/fila-copias").glob("FILA-????????-??????-??????.md"))
     assert len(copias) == 1 and copias[0].read_bytes() == (proj / ".orq/FILA.md").read_bytes()
     assert "retomada enviada" in (proj / ".orq/eventos.jsonl").read_text()
 
