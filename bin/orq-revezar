@@ -322,8 +322,9 @@ def passos(ds):
         if cmd:
             args = re.search(r"<command-args>(.*?)</command-args>", texto, re.S)
             texto = f"{cmd[1]} {args[1] if args else ''}".strip()
-        if texto.startswith(("[revezamento]", "Sessão nova após revezamento")):
-            yield "pedido", texto, d
+        desembrulhado = hook.sem_embrulho(texto)
+        if desembrulhado.startswith(("[revezamento]", "Sessão nova após revezamento")):
+            yield "pedido", desembrulhado, d
         elif fonte.get("isMeta") or (fonte.get("origin") or {}).get("kind", "human") != "human" or "<task-notification" in texto[:40]:
             yield "aviso", texto, fonte
         elif not hook.automatica(texto):

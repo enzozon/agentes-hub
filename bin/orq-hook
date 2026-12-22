@@ -46,10 +46,16 @@ def mascara(texto):
     return texto
 
 
+def sem_embrulho(texto):
+    """Extrai o conteúdo de uma única colagem que ocupa toda a mensagem."""
+    m = re.fullmatch(r'<pasted_content id="[^"]+">((?:(?!</?pasted_content\b).)*)</pasted_content>', texto.strip(), re.S)
+    return m[1].strip() if m else texto.strip()
+
+
 def automatica(texto):
     """Texto vazio, aviso automático ou comando sem pedido junto (/clear, /model x)."""
     t = texto.strip()
-    return not t or bool(AUTOMATICA.match(t) or COMANDO.match(t))
+    return not t or bool(AUTOMATICA.match(sem_embrulho(t)) or COMANDO.match(t))
 
 
 @contextmanager
