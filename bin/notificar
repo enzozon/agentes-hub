@@ -9,6 +9,6 @@ PS="[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications
 \$x.LoadXml('<toast><visual><binding template=\"ToastGeneric\"><text>$(esc "$T")</text><text>$(esc "$M")</text></binding></visual><audio src=\"ms-winsoundevent:Notification.Reminder\"/></toast>');
 \$app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe';
 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier(\$app).Show([Windows.UI.Notifications.ToastNotification]::new(\$x))"
-(cd /mnt/c && powershell.exe -NoProfile -Command "$PS" >/dev/null 2>&1) || printf '\a%s: %s\n' "$T" "$M"
+(cd /mnt/c 2>/dev/null; powershell.exe -NoProfile -Command "$PS" >/dev/null 2>&1) || printf '\a%s: %s\n' "$T" "$M"
 # registra também na linha do tempo, se estiver num repositório com .orq
 if git rev-parse --git-dir >/dev/null 2>&1; then "$(dirname "$(readlink -f "$0")")/orq-evento" aviso "$T — $M" 2>/dev/null || true; fi
