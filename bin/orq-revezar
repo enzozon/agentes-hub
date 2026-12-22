@@ -4,7 +4,8 @@
 Contexto >= ORQ_REVEZAR_PCT (70): pede para salvar o estado (.orq/estado.md); quando o
 estado foi atualizado e o painel responde REVEZAR-PRONTO, ocioso e sem caixa de permissão,
 recria a sessão do orquestrador e reabre as janelas. Idempotente; estado em ~/.cache/orq-revezar/<sessão>.json.
-Rodado a cada minuto pelo agentes-vigia (ORQ_REVEZAR=0 desliga). Painel: ORQ_PAINEL ou título.
+Ocupado há 10 min, o pedido entra na fila do Claude; sem resposta em 30 min (cota esgotada, pedido perdido),
+pede de novo. Rodado a cada minuto pelo agentes-vigia (ORQ_REVEZAR=0 desliga). Painel: ORQ_PAINEL ou título.
 """
 import fcntl
 import json
@@ -28,6 +29,8 @@ LIMPA = re.compile(r"^[│|❯>●⏺•\s]+|[│|\s]+$")
 ANSI = re.compile(r"\x1b\[[\d;:?<>=]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 SGR = re.compile(r"\x1b\[([\d;:]*)m")
 IDADE_MAX = 120
+OCUPADO_MAX = 600  # ocupado sem trégua: envia assim mesmo, o Claude lê ao fim do passo
+REPETE = 1800  # pedido sem confirmação: vence e é refeito
 
 
 def tmux(*a):
@@ -86,10 +89,12 @@ def evento(cwd, tipo, texto):
 def acha_painel():
     if os.environ.get("ORQ_PAINEL"):
         return os.environ["ORQ_PAINEL"]
-    for ln in tmux("list-panes", "-a", "-F", "#{pane_id}\t#{pane_title}").splitlines():
-        pid, _, titulo = ln.partition("\t")
-        if "orquestrador" in titulo.lower():
-            return pid
+    # o papel gravado pelo dev vale mais que o título, que muda com o nome da conversa
+    for campo in ("#{@role}", "#{pane_title}"):
+        for ln in tmux("list-panes", "-a", "-F", "#{pane_id}\t" + campo).splitlines():
+            pid, _, valor = ln.partition("\t")
+            if valor == "orquestrador" or (campo == "#{pane_title}" and "orquestrador" in valor.lower()):
+                return pid
     return None
 
 
@@ -109,17 +114,21 @@ def snapshot(pane):
     return melhor
 
 
-def parado(t):
-    """Sem trabalho em curso, caixa de entrada vazia e nenhum diálogo na tela."""
+def livre(t):
+    """Caixa de entrada vazia e nenhum diálogo na tela (pode estar trabalhando)."""
     linhas = t.splitlines()[-15:]
-    corpo = "\n".join(linhas)
-    if "esc to interrupt" in corpo.lower() or DIALOGO.search(corpo):
+    if DIALOGO.search("\n".join(linhas)):
         return False
     for ln in reversed(linhas):
         m = PROMPT.match(ln)
         if m:
             return m.group(1).strip() == ""
     return False
+
+
+def parado(t):
+    """Livre e sem trabalho em curso."""
+    return "esc to interrupt" not in "\n".join(t.splitlines()[-15:]).lower() and livre(t)
 
 
 def ocioso(pane):
@@ -144,6 +153,31 @@ def pronto(t, pedido, cod):
     if fim < 0 and "[revezamento]" in "".join(linhas):
         return False  # eco parcial: não dá para separar da resposta
     return any(ln == cod for ln in linhas[fim + 1:])
+
+
+def confirmou(transcrito, cod):
+    """A última fala do orquestrador na transcrição é o código? None se não há transcrição legível."""
+    try:
+        with open(transcrito, "rb") as f:
+            f.seek(max(0, os.fstat(f.fileno()).st_size - 4_000_000))
+            linhas = f.read().decode(errors="ignore").splitlines()
+    except (OSError, TypeError):
+        return None
+    for ln in reversed(linhas):
+        try:
+            d = json.loads(ln)
+            if d.get("type") != "assistant" or d.get("isSidechain"):
+                continue
+            partes = d["message"]["content"]
+            texto = "".join(x.get("text", "") for x in partes if x.get("type") == "text").strip()
+            usou = any(x.get("type") == "tool_use" for x in partes)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+        if usou:
+            return False  # voltou a trabalhar depois do código: o estado salvo ficou velho
+        if texto:
+            return LIMPA.sub("", texto) == cod
+    return False
 
 
 def reabre(cwd, exec_session):
@@ -204,12 +238,36 @@ def main():
             return 0
 
     ok, t = ocioso(pane)
+    if etapa == "pedido":
+        conf = confirmou(d.get("transcript_path"), st["codigo"])
+        if conf is None:
+            conf = pronto(t, st["pedido"], st["codigo"])
+        if not (conf and mtime() > st.get("mtime", 0)):
+            if not ok or time.time() - st.get("hora", 0) < REPETE:
+                return
+            evento(cwd, "revezamento", "pedido sem confirmação há 30 min; recomeçando")
+            if not st.get("lembrou") and pct >= limiar:
+                try:
+                    subprocess.run([str(HUB_BIN / "notificar"), "Revezamento atrasado",
+                                    "orquestrador não confirmou a troca em 30 min; pedi de novo"],
+                                   capture_output=True, timeout=10)
+                except Exception:
+                    pass
+            st, etapa = {"lembrou": True}, None
+            salva()
+
     if etapa is None:
         if pct < limiar:
+            if st.pop("ocupado_desde", None):
+                salva()
             return
         if not ok:
-            evento(cwd, "revezamento", "orquestrador ocupado ou com diálogo aberto; nada enviado")
-            return
+            desde = st.setdefault("ocupado_desde", time.time())
+            if time.time() - desde < OCUPADO_MAX or not livre(t):
+                salva()
+                evento(cwd, "revezamento", "orquestrador ocupado ou com diálogo aberto; nada enviado")
+                return
+        st.pop("ocupado_desde", None)
         cod = "REVEZAR-PRONTO-" + secrets.token_hex(3)
         st.update(etapa="enviando", hora=time.time(), mtime=mtime(), codigo=cod,
                   pedido=PEDIDO.format(n=round(pct), cod=cod))
@@ -221,18 +279,6 @@ def main():
         return
 
     if etapa == "pedido":
-        if not (mtime() > st.get("mtime", 0) and pronto(t, st["pedido"], st["codigo"])):
-            if time.time() - st.get("hora", 0) > 2700 and not st.get("lembrou"):
-                st["lembrou"] = True
-                salva()
-                try:
-                    subprocess.run([str(HUB_BIN / "notificar"), "Revezamento parado",
-                                    "orquestrador não confirmou o código de revezamento há 45 min"],
-                                   capture_output=True, timeout=10)
-                except Exception:
-                    pass
-                evento(cwd, "revezamento", "45 min sem confirmação; lembrete enviado")
-            return
         if not ok:
             return
 

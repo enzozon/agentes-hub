@@ -262,3 +262,73 @@ def test_estado_lido_do_projeto_mesmo_com_cwd_em_worktree(tmp_path):
     (tmp_path / "tela").write_text(f"{eco}\n● {st['codigo']}\n❯ \n")
     _roda(env)
     assert _log(tmp_path).count("kill-session -t orq") == 1
+
+
+def _envelhece(home, **campos):
+    arq = home / ".cache/orq-revezar/s1.json"
+    arq.write_text(json.dumps({**json.loads(arq.read_text()), **campos}))
+
+
+def _pedidos(tmp_path):
+    return [x for x in _log(tmp_path) if "[revezamento] Contexto em" in x]
+
+
+def test_pedido_sem_resposta_e_refeito_depois_de_30_min(tmp_path):
+    env, home, _ = _ambiente(tmp_path)
+    _roda(env)
+    antigo = _st(home)["codigo"]
+    _envelhece(home, hora=time.time() - 1801, lembrou=True)
+    _roda(env)
+    assert len(_pedidos(tmp_path)) == 2
+    assert _st(home)["etapa"] == "pedido" and _st(home)["codigo"] != antigo
+
+
+def test_pedido_vencido_com_contexto_ja_baixo_volta_a_observar(tmp_path):
+    env, home, _ = _ambiente(tmp_path)
+    _roda(env)
+    _envelhece(home, hora=time.time() - 1801)
+    snap = home / ".cache/agents-dash/claude/s1.json"
+    snap.write_text(json.dumps({**json.loads(snap.read_text()), "context_window": {"used_percentage": 30}}))
+    _roda(env)
+    assert len(_pedidos(tmp_path)) == 1 and "etapa" not in _st(home)
+
+
+def test_ocupado_ha_10_min_envia_mesmo_assim(tmp_path):
+    env, home, _ = _ambiente(tmp_path, tela="trabalhando… (esc to interrupt)\n❯ \n")
+    _roda(env)
+    assert _pedidos(tmp_path) == []
+    _envelhece(home, ocupado_desde=time.time() - 601)
+    _roda(env)
+    assert len(_pedidos(tmp_path)) == 1
+
+
+def test_ocupado_ha_10_min_com_rascunho_ou_dialogo_nao_envia(tmp_path):
+    for i, tela in enumerate(("(esc to interrupt)\n❯ rascunho\n", "Do you want to proceed?\n❯ 1. Yes\n")):
+        tp = tmp_path / str(i)
+        tp.mkdir()
+        env, home, _ = _ambiente(tp, tela=tela)
+        _roda(env)
+        _envelhece(home, ocupado_desde=time.time() - 601)
+        _roda(env)
+        assert _log(tp) == []
+
+
+def _fala(*partes):
+    return json.dumps({"type": "assistant", "message": {"content": list(partes)}}) + "\n"
+
+
+def test_confirmacao_vem_da_transcricao(tmp_path):
+    env, home, proj = _ambiente(tmp_path)
+    transcrito = tmp_path / "t.jsonl"
+    snap = home / ".cache/agents-dash/claude/s1.json"
+    snap.write_text(json.dumps({**json.loads(snap.read_text()), "transcript_path": str(transcrito)}))
+    st, _ = _prepara_etapa2(tmp_path, env, home, proj)
+    codigo = _fala({"type": "text", "text": st["codigo"]})
+    # trabalhou depois do código: o estado salvo ficou velho
+    transcrito.write_text(codigo + _fala({"type": "tool_use", "name": "Bash", "input": {}}))
+    _roda(env)
+    assert "kill-session -t orq" not in _log(tmp_path)
+    # código já fora da tela, mas é a última fala
+    transcrito.write_text(codigo)
+    _roda(env)
+    assert _log(tmp_path).count("kill-session -t orq") == 1
