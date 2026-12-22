@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import RAIZ
-from test_revezar import _ambiente, _envelhece, _limpou, _pedidos, _prepara_etapa2, _roda, _st
+from test_revezar import FAKE, _ambiente, _log, _retomadas, _envelhece, _limpou, _pedidos, _prepara_etapa2, _roda, _st
 
 _carga = SourceFileLoader("orq_hook", str(RAIZ / "bin/orq-hook"))
 hook = importlib.util.module_from_spec(importlib.util.spec_from_loader("orq_hook", _carga))
@@ -498,3 +498,236 @@ def test_duas_copias_no_mesmo_segundo(tmp_path):
         (tmp_path / n).write_text(n)
     assert set(hook.copia_tudo(tmp_path).values()).isdisjoint(hook.copia_tudo(tmp_path).values())
     assert len(list((tmp_path / "fila-copias").iterdir())) == 8
+
+
+def _confirma_na_tela(tmp, env, home, proj):
+    st, eco = _prepara_etapa2(tmp, env, home, proj)
+    _com_transcricao(tmp, home, _usuario(st["pedido"]), _fala(st["codigo"]))
+    _mostra_codigo(tmp, st)
+    return st
+
+
+def _mostra_codigo(tmp, st):
+    (tmp / "tela").write_text(f"● {st['codigo']}\n❯ \n")
+
+
+def _tmux(tmp, antigo, novo):
+    assert antigo in FAKE
+    (tmp / "bin/tmux").write_text(FAKE.replace(antigo, novo, 1))
+
+
+def _executa(env, *args):
+    return subprocess.run([str(RAIZ / "bin/orq-revezar"), *args], env=env, capture_output=True, text=True, check=True)
+
+
+def test_estado_ilegivel_registra_e_avisa(tmp_path):
+    env, home, proj = _ambiente(tmp_path, pct=80)
+    pasta = home / ".cache/orq-revezar"
+    pasta.mkdir()
+    (pasta / "s1.json").write_text("{")
+    for _ in range(2):
+        _executa(env)
+    assert "estado do revezamento ilegível" in (proj / ".orq/revezamentos.jsonl").read_text()
+    assert _log(tmp_path) == ["aviso"]
+    assert (pasta / "s1.json").read_text() == "{"
+
+
+def test_select_em_saida_comum_nao_impede_pedido(tmp_path):
+    env, _, proj = _ambiente(tmp_path, pct=60, tela="Consulta executada: SELECT 1\n❯ \n")
+    _roda(env)
+    _roda(env)
+    assert len(_pedidos(tmp_path)) == 1
+    assert _log(tmp_path).count("-t %1 Enter") == 1
+
+
+@pytest.mark.parametrize("envio", ["-l /clear", "Enter"])
+def test_envio_com_erro_nao_e_dado_como_feito(tmp_path, envio):
+    env, home, proj = _ambiente(tmp_path, pct=60)
+    _confirma_na_tela(tmp_path, env, home, proj)
+    _tmux(tmp_path, 'send-keys) shift;', f'send-keys) [[ "$*" == *"{envio}" ]] && exit 1; shift;')
+    _roda(env)
+    assert _limpou(tmp_path) == (envio == "Enter")
+    assert _log(tmp_path).count("-t %1 Enter") == 1
+    assert _st(home)["etapa"] == "pedido"
+    assert '"tipo": "troca"' not in (proj / ".orq/revezamentos.jsonl").read_text()
+    assert "tmux" in (proj / ".orq/revezamentos.jsonl").read_text()
+
+
+@pytest.mark.parametrize("nome", ["FILA-{agora}-123456.md", "FILA-20000101-150000.md"])
+def test_protege_tarefa_da_ultima_copia(tmp_path, nome):
+    env, home, proj = _ambiente(tmp_path, pct=60)
+    _confirma_na_tela(tmp_path, env, home, proj)
+    orq = proj / ".orq"
+    copias = orq / "fila-copias"
+    copias.mkdir()
+    (copias / nome.format(agora=time.strftime("%Y%m%d-%H%M%S"))).write_text("| 042 | tarefa omitida da fila |\n")
+    _roda(env)
+    assert _limpou(tmp_path) == 0
+
+
+def test_barra_arquivo_de_worktree_ativo_omitido(completo):
+    c = completo
+    tarefas = c.orq / "tarefas"
+    tarefas.mkdir(exist_ok=True)
+    (tarefas / "007.inicio").touch()
+    (tarefas / "007.md").write_text(f"Worktree: {c.wt}\n")
+    estado = c.orq / "estado.md"
+    estado.write_text(estado.read_text().replace("novo.py", ""))
+    assert subprocess.check_output(["git", "-C", str(c.wt), "status", "--porcelain"], text=True) == "?? novo.py\n"
+    _roda(c.env)
+    assert _limpou(c.tmp) == 0
+
+
+def test_rejeita_arquivo_alheio_como_tarefa(completo):
+    c = completo
+    estado = c.orq / "estado.md"
+    estado.write_text(estado.read_text().replace(".orq/agentes/ag1.md", ".orq/crons.md"))
+    _roda(c.env)
+    assert _limpou(c.tmp) == 0
+
+
+def test_rascunho_surgido_durante_envio_bloqueia_enter(tmp_path):
+    env, home, proj = _ambiente(tmp_path, pct=60)
+    _confirma_na_tela(tmp_path, env, home, proj)
+    _tmux(tmp_path, 'touch "$FAKE_TELA.clear"',
+          'touch "$FAKE_TELA.clear"; printf "❯ /clear texto do dono\\n" > "$FAKE_TELA"')
+    _roda({**env, "FAKE_CLEAR_LENTO": "1"})
+    assert (tmp_path / "tela").read_text() == "❯ /clear texto do dono\n"
+    assert "-t %1 -l /clear" in _log(tmp_path)
+    assert _log(tmp_path).count("-t %1 Enter") == 1
+
+
+def test_mensagem_entre_validacao_e_enter_e_registrada(completo):
+    c = completo
+    msg = "Pedido fictício entregue logo antes do Enter."
+    arq = c.tmp / "t.jsonl"
+    chegada = c.tmp / "chegada.json"
+    chegada.write_text(json.dumps(_usuario(msg), ensure_ascii=False) + "\n")
+    _tmux(c.tmp, 'touch "$FAKE_TELA.clear"',
+          'touch "$FAKE_TELA.clear"; cat "$FAKE_CHEGADA" >> "$FAKE_TRANSCRICAO"')
+    _roda({**c.env, "FAKE_CHEGADA": str(chegada), "FAKE_TRANSCRICAO": str(arq)})
+    assert _limpou(c.tmp) == 1 and msg in arq.read_text()
+    assert _log(c.tmp).count("-t %1 Enter") == 1
+    assert "transcrição ou registro mudou" in (c.orq / "revezamentos.jsonl").read_text()
+    assert all(msg not in f.read_text() for f in (c.orq / "fila-copias").glob("mensagens-*.jsonl"))
+    # Se o hook não gravar, a rodada seguinte recupera a mensagem após a janela de espera.
+    linhas = arq.read_text().splitlines()
+    linhas[-1] = json.dumps({**json.loads(linhas[-1]), "timestamp": "2000-01-01T00:00:00Z"})
+    arq.write_text("\n".join(linhas) + "\n")
+    _roda(c.env)
+    assert any(m["texto"] == msg for m in hook.abertas(c.orq))
+    assert _log(c.tmp).count("-t %1 Enter") == 1
+
+
+def test_retomada_nao_envia_para_shell_apos_snapshot_novo(tmp_path):
+    env, home, proj = _ambiente(tmp_path, pct=60)
+    _confirma_na_tela(tmp_path, env, home, proj)
+    _roda({**env, "ORQ_REVEZAR_TENTATIVAS": "0"})
+    env["FAKE_COMANDO"] = "bash"
+    (tmp_path / "tela").write_text("> \n")
+    _roda(env)
+    assert not _retomadas(tmp_path)
+    assert _log(tmp_path).count("-t %1 Enter") == 2
+
+
+def test_hook_mascara_senha_ficticia_com_espacos(tmp_path):
+    env, _, proj = _ambiente(tmp_path)
+    _hook(env, proj, "UserPromptSubmit", prompt='A senha é "pessego seco amarelo".')
+    msg = json.loads((proj / ".orq/mensagens.jsonl").read_text())["texto"]
+    assert '"[SENHA]"' in msg and "pessego seco amarelo" not in msg
+
+
+def test_cache_mascara_texto_do_agente(completo):
+    c = completo
+    arq = c.tmp / "t.jsonl"
+    arq.write_text(arq.read_text().replace(r"Tarefa t7: fa\u00e7a X", "Tarefa t7: senha=Ficticia123"))
+    tarefa = c.orq / "agentes/ag1.md"
+    tarefa.unlink()
+    _roda(c.env)
+    assert "Ficticia123" not in tarefa.read_text()
+    ultima = c.home / ".cache/orq-revezar/ultima.json"
+    assert "senha=[SENHA]" in ultima.read_text()
+    assert "Ficticia123" not in ultima.read_text()
+
+
+def test_vigia_e_rodada_avulsa_serializam_envio(tmp_path):
+    env, _, _ = _ambiente(tmp_path, pct=60)
+    _tmux(tmp_path, 'case "$*" in', """if [[ "$*" == *"-l [revezamento]"* ]]; then
+        touch "$FAKE_TELA.iniciou"
+        until [[ -e "$FAKE_TELA.continua" ]]; do sleep 0.02; done
+      fi
+      case "$*" in""")
+    with subprocess.Popen([str(RAIZ / "bin/orq-revezar"), "vigia"], env=env, start_new_session=True) as vigia:
+        try:
+            limite = time.monotonic() + 8
+            while not (tmp_path / "tela.iniciou").exists() and time.monotonic() < limite:
+                time.sleep(0.02)
+            assert (tmp_path / "tela.iniciou").exists()
+            _roda(env)
+        finally:
+            (tmp_path / "tela.continua").touch()
+            limite = time.monotonic() + 3
+            while "-t %1 Enter" not in _log(tmp_path) and time.monotonic() < limite:
+                time.sleep(0.02)
+            vigia.terminate()
+    assert len(_pedidos(tmp_path)) == 1
+    assert _log(tmp_path).count("-t %1 Enter") == 1
+
+
+def test_dialogo_aberto_apos_captura_bloqueia_enter(tmp_path):
+    env, home, proj = _ambiente(tmp_path, pct=60)
+    _confirma_na_tela(tmp_path, env, home, proj)
+    _tmux(tmp_path, 'capture-pane) cat "$FAKE_TELA";',
+          'capture-pane) cat "$FAKE_TELA"; if [[ -e "$FAKE_TELA.clear" ]]; then '
+          'printf "Do you want to proceed?\\n❯ 1. Yes\\n" > "$FAKE_TELA"; fi;')
+    _roda({**env, "FAKE_CLEAR_LENTO": "1", "ORQ_REVEZAR_TENTATIVAS": "0"})
+    assert (tmp_path / "tela").read_text() == "Do you want to proceed?\n❯ 1. Yes\n"
+    assert "-t %1 -l /clear" in _log(tmp_path)
+    assert _log(tmp_path).count("-t %1 Enter") == 1
+
+
+def test_transcricao_indisponivel_bloqueia_clear(tmp_path):
+    env, home, proj = _ambiente(tmp_path, pct=60)
+    st = _confirma_na_tela(tmp_path, env, home, proj)
+    caminho = tmp_path / "t.jsonl"
+    with caminho.open("a") as f:
+        f.write(json.dumps(_usuario("Pedido ainda sem resposta.")) + "\n")
+    caminho.rename(tmp_path / "transcricao-guardada.jsonl")
+    _mostra_codigo(tmp_path, st)
+    _roda(env)
+    assert _limpou(tmp_path) == 0
+    assert "transcrição indisponível" in (proj / ".orq/revezamentos.jsonl").read_text()
+
+
+def test_pedido_embrulhado_e_colagem_humana(tmp_path):
+    env, home, proj = _ambiente(tmp_path, pct=60)
+    st, _ = _prepara_etapa2(tmp_path, env, home, proj)
+    pedido = f'<pasted_content id="1">\n{st["pedido"]}\n</pasted_content>'
+    humano = '<pasted_content id="2">\nSELECT 1\n</pasted_content>'
+    _hook(env, proj, "UserPromptSubmit", prompt=pedido)
+    _hook(env, proj, "UserPromptSubmit", prompt=humano)
+    mensagens = hook.mensagens(proj / ".orq")
+    assert [m["texto"] for m in mensagens] == [humano]
+    # Uma linha antiga do hook, antes desta correção, não pode bloquear a troca.
+    hook.registra(proj / ".orq", "s1", [pedido], ts=1)
+    _com_transcricao(tmp_path, home, {**_usuario(pedido), "timestamp": "2000-01-01T00:00:00Z"}, _fala(st["codigo"]))
+    hook.marca(proj / ".orq", [mensagens[0]["id"]], "respondida")
+    _roda(env)
+    assert _limpou(tmp_path) == 1
+    registros = hook.mensagens(proj / ".orq")
+    assert [(m["texto"], m["situacao"]) for m in registros] == [(humano, "respondida"), (pedido, "automática")]
+
+
+def test_copias_mascaram_senha_em_texto_e_jsonl(completo):
+    c = completo
+    segredo = "pessego seco amarelo"
+    with (c.orq / "estado.md").open("a") as f:
+        f.write(f'A senha é "{segredo}".\n')
+    with (c.orq / "mensagens.jsonl").open("a") as f:
+        f.write(json.dumps({"id": "m2", "ts": 1, "hora": "h", "sid": "s1", "situacao": "respondida", "texto": f"password='{segredo}'"}) + "\n")
+    _roda(c.env)
+    assert _limpou(c.tmp) == 1
+    for f in (c.orq / "fila-copias").iterdir():
+        assert segredo not in f.read_text()
+    assert "[SENHA]" in max((c.orq / "fila-copias").glob("estado-*.md")).read_text()
+    assert "[SENHA]" in max((c.orq / "fila-copias").glob("mensagens-*.jsonl")).read_text()

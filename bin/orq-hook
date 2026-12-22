@@ -20,7 +20,8 @@ from pathlib import Path
 
 ABERTA = "sem resposta"
 # início de mensagens que ninguém digitou: avisos, textos do próprio revezamento e de outras sessões
-AUTOMATICA = re.compile(r"\s*(<task-notification|\[revezamento\]|Sessão nova após revezamento|<system-reminder|<agent-message|"
+PEDIDO_AUTOMATICO = ("[revezamento]", "Sessão nova após revezamento")
+AUTOMATICA = re.compile(r"\s*(<task-notification|<system-reminder|<agent-message|"
                         r"Another Claude session|<local-command|<bash-|\[Request interrupted)")
 COMANDO = re.compile(r"/[\w:-]+$|/(clear|compact|model|effort|fast|resume|config|rename|orq-trocar)\b")
 _VALOR = r"[^\s,;\"'<>|]+"
@@ -32,8 +33,10 @@ MASCARAS = [
     (re.compile(r"\b(?:sk-[\w-]{10,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|xox\w-[\w-]{10,}|AKIA\w{16}|AIza[\w-]{20,}|"
                 r"eyJ[\w-]{8,}\.[\w.-]+|\d{8,10}:[\w-]{30,})"), "[CHAVE]"),
     # "senha: x", "a senha da MAPFRE é x", "TOKEN=x"
-    (re.compile(r"(?i)((?:senha|password|passwd|secret|segredo|token|api[ _-]?key|chave)[^\n:=]{0,40}?(?:[:=]|\s(?:é|eh)\s)\s*[\"']?)" + _VALOR),
-     r"\1[SENHA]"),
+    (re.compile(
+        r"""(?i)((?:senha|password|passwd|secret|segredo|token|api[ _-]?key|chave)[^\n:=]{0,40}?(?:[:=]|\s(?:é|eh)\s)\s*)"""
+        r"""(?:(["'])(?:\\.|(?!\2).)*(?:\2|$)|""" + _VALOR + ")"),
+     r"\1\2[SENHA]\2"),
     # "senha x1y2": sem separador, só quando o valor tem dígito
     (re.compile(r"(?i)\b(senha|password|token|chave)(\s+)(?=[^\s]*\d)(?!\[)" + _VALOR), r"\1\2[SENHA]"),
     (re.compile(r"(?<![\w/+=-])(?=[\w+=-]*[a-z])(?=[\w+=-]*[A-Z])(?=[\w+=-]*\d)[\w+=-]{32,}"), "[CHAVE]"),
@@ -55,7 +58,7 @@ def sem_embrulho(texto):
 def automatica(texto):
     """Texto vazio, aviso automático ou comando sem pedido junto (/clear, /model x)."""
     t = texto.strip()
-    return not t or bool(AUTOMATICA.match(sem_embrulho(t)) or COMANDO.match(t))
+    return not t or sem_embrulho(t).startswith(PEDIDO_AUTOMATICO) or bool(AUTOMATICA.match(t) or COMANDO.match(t))
 
 
 @contextmanager
@@ -109,11 +112,30 @@ def abertas(orq):
     return [m for m in mensagens(orq) if m["situacao"] == ABERTA]
 
 
+def mascara_copia(nome, conteudo):
+    texto = conteudo.decode("utf-8")
+    if nome != "mensagens.jsonl":
+        return mascara(texto).encode("utf-8")
+    linhas = []
+    for linha in texto.splitlines(keepends=True):
+        if linha.strip():
+            dados = json.loads(linha)
+            original = dados.get("texto")
+            if isinstance(original, str):
+                oculto = mascara(original)
+                if oculto != original:
+                    dados["texto"] = oculto
+                    linha = json.dumps(dados, ensure_ascii=False) + "\n"
+        linhas.append(linha)
+    return "".join(linhas).encode("utf-8")
+
+
 def copia_tudo(orq):
     """Copia FILA, estado, lembretes e mensagens com a mesma data. Falhou um, não fica nenhum. Devolve {nome: cópia}."""
     dir_ = orq / "fila-copias"
     dir_.mkdir(exist_ok=True)
-    (orq / "mensagens.jsonl").touch(mode=0o600)
+    with _aberto(orq):
+        pass  # cria o registro quando ainda não houve mensagens, preservando o mtime
     # milionésimos: duas cópias no mesmo segundo (resumo automático e troca) não podem se barrar
     data = f"{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() // 1000 % 1_000_000:06d}"
     copias = {}
@@ -121,11 +143,11 @@ def copia_tudo(orq):
         for nome in ("FILA.md", "estado.md", "crons.md", "mensagens.jsonl"):
             base, ext = nome.split(".")
             destino = dir_ / f"{base}-{data}.{ext}"
-            conteudo = (orq / nome).read_bytes()
+            conteudo = mascara_copia(nome, (orq / nome).read_bytes())
             with os.fdopen(os.open(destino, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as f:
                 copias[nome] = destino
                 f.write(conteudo)
-    except OSError:
+    except (OSError, ValueError, AttributeError):
         for c in copias.values():
             c.unlink(missing_ok=True)
         raise
