@@ -1,0 +1,15 @@
+[Unit]
+Description=orq-revezar: confere a troca de sessão do orquestrador a cada 5 s
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+Nice=10
+# o caminho do PowerShell é do aviso do Windows (notificar); sem ele o aviso não sai pelo systemd
+Environment=PATH=%h/.local/bin:%h/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin:/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0
+ExecStart=%h/.local/bin/orq-revezar vigia
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

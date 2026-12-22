@@ -58,6 +58,9 @@ def _ambiente(tmp_path, pct=75, tela=IDLE, idade=0):
     (bin_ / "tmux").chmod(0o755)
     (bin_ / "powershell.exe").write_text(POWERSHELL)
     (bin_ / "powershell.exe").chmod(0o755)
+    (bin_ / "systemctl").write_text('#!/bin/bash\nprintf "systemctl %s\\n" "$*" >> "$FAKE_LOG"\n')
+    (bin_ / "systemctl").chmod(0o755)
+    (proj / ".orq/crons.md").write_text("# Lembretes\n")
     snap = {"session_id": "s1", "tmux_pane": "%1", "_written_at": time.time() - idade, "cwd": str(proj),
             "context_window": {"used_percentage": pct}}
     (home / ".cache/agents-dash/claude/s1.json").write_text(json.dumps(snap))
@@ -76,7 +79,7 @@ def _roda(env):
 
 def _log(tmp_path):
     f = tmp_path / "log"
-    return f.read_text().splitlines() if f.exists() else []
+    return [x for x in f.read_text().splitlines() if not x.startswith("systemctl")] if f.exists() else []
 
 
 def _st(home):
@@ -165,7 +168,7 @@ def test_etapa2_limpa_na_mesma_janela_e_retoma_uma_vez(tmp_path):
     assert _limpou(tmp_path) == 1 and len(_retomadas(tmp_path)) == 1
     assert _st(home)["etapa"] == "feito"
     assert not (home / ".cache/orq-revezar/retomada.json").exists()
-    copias = list((proj / ".orq/fila-copias").glob("FILA-????????-??????.md"))
+    copias = list((proj / ".orq/fila-copias").glob("FILA-????????-??????-??????.md"))
     assert len(copias) == 1 and copias[0].read_bytes() == (proj / ".orq/FILA.md").read_bytes()
     assert "retomada enviada" in (proj / ".orq/eventos.jsonl").read_text()
 
@@ -260,7 +263,7 @@ def test_estado_lido_do_projeto_mesmo_com_cwd_em_worktree(tmp_path):
     snap.write_text(json.dumps(d))
     (proj / ".orq/estado.md").write_text("x")
     st, eco = _prepara_etapa2(tmp_path, env, home, proj)
-    assert st["mtime"] > 0
+    assert st["sig_estado"]
     (tmp_path / "tela").write_text(f"{eco}\n● {st['codigo']}\n❯ \n")
     _roda(env)
     assert _limpou(tmp_path) == 1
@@ -407,7 +410,8 @@ def test_trava_refaz_o_pedido_com_o_motivo(tmp_path, caso, motivo):
     st, eco = _prepara_etapa2(tmp_path, env, home, proj)
     orq = proj / ".orq"
     if caso == "hora":
-        os.utime(orq / "FILA.md", (st["hora"], st["hora"]))
+        s = (orq / "FILA.md").stat()
+        _envelhece(home, sig_fila=[s.st_mtime_ns, s.st_size, s.st_ino])  # igual à de quando o pedido saiu
     elif caso == "evento":
         with (orq / "eventos.jsonl").open("a") as f:
             f.write(json.dumps({"ts": time.time() + 1, "tipo": "envio", "tarefa": "t1"}) + "\n")

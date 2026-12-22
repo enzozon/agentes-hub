@@ -1,34 +1,62 @@
 #!/usr/bin/env python3
 """orq-revezar — revezamento automático do orquestrador (painel tmux "orquestrador").
 
-Pede para salvar a fila e o estado a partir de 50% de contexto. Com a confirmação,
-valida e copia a fila antes de limpar a conversa e enviar a retomada. Executado
-a cada minuto pelo agentes-vigia. Estado em ~/.cache/orq-revezar.
+Pede para salvar tudo a partir de 50% de contexto. Com a confirmação, confere as travas
+(tarefas, mensagens do Enzo, agentes, código e cópia), limpa a conversa e envia a retomada.
+Se uma trava falha, não troca: o motivo volta no pedido. Estado em ~/.cache/orq-revezar.
+
+  orq-revezar                              uma rodada (agentes-vigia, a cada minuto)
+  orq-revezar vigia                        uma rodada a cada 5 s (orq-revezar.service)
+  orq-revezar agora                        troca manual (atalho: orq-trocar)
+  orq-revezar mensagens                    lista as mensagens do Enzo sem resposta
+  orq-revezar mensagens <id>... <situação> marca: "respondida" ou o número da tarefa
+  orq-revezar confere                      compara FILA, mensagens, agentes e worktrees com a cópia
+  orq-revezar telegram                     envia os avisos pendentes (orq-telegram.service)
 """
 import fcntl
+import importlib.util
 import json
 import os
 import re
 import secrets
 import subprocess
+import sys
 import time
+import urllib.request
+from collections import Counter
 from datetime import datetime
+from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
 HUB_BIN = Path(__file__).resolve().parent
-PEDIDO = ("[revezamento] Contexto em {n}%. Chegue num ponto calmo e não lance nada novo. "
-          "Atualize primeiro .orq/FILA.md com todas as tarefas abertas e seus ids completos, após o último "
-          "evento de tarefa. Atualize .orq/estado.md com agentes e shells em andamento (id, worktree, próximo "
-          "passo), os últimos pedidos e respostas do usuário com as palavras dele e o que ficou sem resposta. "
-          "Atualize o relatório (artefato). {motivo}Então responda só com este código: {cod}")
-RETOMADA = ("Sessão nova após revezamento. Leia nesta ordem .orq/FILA.md, .orq/estado.md, .orq/crons.md e MEMORY.md. "
-            "Compare a FILA com a última cópia em .orq/fila-copias/, as issues e PRs abertas, os worktrees e os "
-            'agentes rodando. Informe "X tarefas abertas antes, X agora" e liste o que mudou. Se não bater, '
-            "procure na transcrição anterior antes de continuar: {transcrito}. Consulte o relatório (artefato) "
-            "e depois recrie a ronda "
-            "(cron 17,47 * * * *, texto em .orq/ronda.md) e os lembretes que faltarem.")
+sys.dont_write_bytecode = True
+_carga = SourceFileLoader("orq_hook", str(HUB_BIN / "orq-hook"))
+hook = importlib.util.module_from_spec(importlib.util.spec_from_loader("orq_hook", _carga))
+_carga.exec_module(hook)
+
+CACHE = Path.home() / ".cache/orq-revezar"
+PEDIDO = ("[revezamento] Contexto em {n}%. {motivo}{pare}Não lance nada novo. "
+          "PRIMEIRO: se há mensagem do Enzo sem resposta, responda a ela na tela. Depois rode `orq-revezar mensagens` e marque cada "
+          "uma com `orq-revezar mensagens <id> respondida` ou `orq-revezar mensagens <id> <número da tarefa na FILA>`. "
+          "FILA: atualize .orq/FILA.md com todas as tarefas abertas e seus ids completos, após o último evento de tarefa; "
+          "concluída vai para .orq/FILA-historico.md. "
+          "ESTADO: atualize .orq/estado.md. Agentes e shells ativos agora: {ativos}. Para cada um, uma linha assim: "
+          "- agente <id> | worktree: <caminho ou nenhum> | próximo passo: <texto> | tarefa: .orq/agentes/<id>.md "
+          "(esse arquivo já tem o texto completo). Subagente pode não sobreviver à troca: espere terminar ou salve o trabalho dele. "
+          "CÓDIGO: worktree de tarefa ativa com alteração recebe commit local de salvamento, sem push e nunca com .env, segredo "
+          "ou dado real; se não puder, liste os arquivos alterados no estado.md. Nunca descarte alteração. "
+          "Atualize o relatório (artefato). Termine com este código sozinho na última linha. Depois dele não comece nada: "
+          "se chegar aviso de comando ou de agente, só anote no .orq/estado.md. Código: {cod}")
+RETOMADA = ("Sessão nova após revezamento. Rode primeiro `orq-revezar confere`: ele compara FILA, mensagens, agentes e worktrees com a "
+            "cópia da troca. Comece respondendo às mensagens do Enzo sem resposta que ele listar. Depois leia só a ordem de "
+            "execução e as linhas em andamento da .orq/FILA.md, o ponto de controle no topo do .orq/estado.md e o "
+            ".orq/crons.md; abra os outros arquivos só quando a tarefa pedir. "
+            'Informe "X tarefas abertas antes, X agora" e liste o que mudou. Se algo não bater, recupere da cópia em '
+            ".orq/fila-copias/ ou da transcrição anterior antes de lançar qualquer coisa: {transcrito}. "
+            "Depois recrie a ronda (cron 17,47 * * * *, texto em .orq/ronda.md) e os lembretes que faltarem.")
 DIALOGO = re.compile(r"do you want|❯\s*\d\.|^\s*\d\.\s+(yes|no)\b|\(y/n\)|yes, and|allow|approve|permission|"
                      r"trust|plan mode|proceed\?|esc to cancel|enter to confirm|select", re.I | re.M)
+AGENTE = re.compile(r"^\s*[●◯○◉]\s")
 PROMPT = re.compile(r"^[\s│|]*[❯>]\s?(.*?)[\s│|]*$")
 LIMPA = re.compile(r"^[│|❯>●⏺•\s]+|[│|\s]+$")
 ANSI = re.compile(r"\x1b\[[\d;:?<>=]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
@@ -37,7 +65,16 @@ IDADE_MAX = 120
 OCUPADO_MAX = 600  # ocupado sem trégua: envia assim mesmo, o Claude lê ao fim do passo
 RETOMADA_MAX = 600
 TAREFA_MAX = 7 * 86400
-REPETE = 1800  # pedido sem confirmação: vence e é refeito
+REPETE = 300  # painel parado e sem confirmação: refaz o pedido
+LIVRE_MAX = 180  # confirmada e o painel ainda ocupado: avisa
+REPETE_OCUPADO = 1800  # trabalhando sem confirmar
+REFAZ = 60  # confirmação anulada por trabalho depois do código
+FRESCA = 10  # segundos até a mensagem recém-enviada aparecer na transcrição
+DEGRAUS = (65, 75, 80)
+ID_FILA = re.compile(r"^\|\s*\**([A-Za-z]{0,3}\d+[a-z]?)\**\s*\|", re.M)
+ID_HISTORICO = re.compile(r"^\|[^|\n]*\|\s*\**([A-Za-z]{0,3}\d+[a-z]?)\**\s*\|", re.M)
+WORKTREE = re.compile(r"(?:~|/)[^\s|`\"'()]*/\.worktrees/[\w.-]*\w")
+FIM_TAREFA = re.compile(r"<status>\s*(completed|failed|killed|stopped|cancell?ed)", re.I)
 
 
 def tmux(*a):
@@ -91,7 +128,10 @@ def tela(pane):
     for ln in tmux("capture-pane", "-p", "-e", "-t", pane).splitlines():
         limpa = ANSI.sub("", ln)
         linhas.append(sem_esmaecido(ln) if PROMPT.match(limpa) else limpa)
-    return "\n".join(linhas)
+    # A lista de agentes embaixo da caixa muda tempo e tokens a cada segundo: com ela na conta, a tela
+    # nunca fica parada (22/12: troca confirmada às 19h49 presa) e a descrição pode parecer diálogo.
+    caixa = max((i for i, ln in enumerate(linhas) if PROMPT.match(ln)), default=len(linhas))
+    return "\n".join(ln for i, ln in enumerate(linhas) if i < caixa or not AGENTE.match(ln))
 
 
 def evento(cwd, tipo, texto):
@@ -101,13 +141,48 @@ def evento(cwd, tipo, texto):
         pass
 
 
+def mostra(texto):
+    """Mensagem na barra do tmux: o aviso do Windows pode não sair quando quem roda é o systemd."""
+    for cliente in tmux("list-clients", "-F", "#{client_name}").splitlines():
+        tmux("display-message", "-c", cliente, "-d", "15000", "Revezamento: " + texto.replace("#", "##"))
+
+
 def avisa(cwd, motivo):
     evento(cwd, "revezamento", motivo)
+    mostra(motivo)
     try:
         subprocess.run([str(HUB_BIN / "notificar"), "Revezamento", motivo],
                        cwd=cwd, capture_output=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         pass
+
+
+def telegram(cwd, texto):
+    """Deixa o aviso na pasta e aciona a unit que tem o token: os segredos nunca entram neste processo."""
+    try:
+        (CACHE / "telegram").mkdir(parents=True, exist_ok=True)
+        (CACHE / "telegram" / f"{time.time_ns()}.txt").write_text("Revezamento: " + hook.mascara(texto))
+        r = subprocess.run(["systemctl", "--user", "start", "--no-block", "orq-telegram.service"], capture_output=True, timeout=10)
+        ok = r.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        ok = False
+    evento(cwd, "revezamento", "Telegram acionado" if ok else "Telegram não saiu: orq-telegram.service não iniciou")
+
+
+def envia_telegram():
+    token, chat = os.environ.get("TELEGRAM_BOT_TOKEN"), os.environ.get("TELEGRAM_CHAT_ID")
+    if not token or not chat:
+        return "TELEGRAM_BOT_TOKEN ou TELEGRAM_CHAT_ID ausente"
+    for f in sorted((CACHE / "telegram").glob("*.txt")):
+        if time.time() - f.stat().st_mtime < 86400:
+            corpo = json.dumps({"chat_id": chat, "text": f.read_text()}).encode()
+            req = urllib.request.Request(f"https://api.telegram.org/bot{token}/sendMessage", corpo, {"Content-Type": "application/json"})
+            try:
+                urllib.request.urlopen(req, timeout=15).close()
+            except Exception as erro:  # a mensagem do erro pode levar a URL com o token: só o tipo
+                return f"falha no envio ({type(erro).__name__})"
+        f.unlink()
+    return None
 
 
 def acha_painel():
@@ -134,6 +209,8 @@ def snapshot(pane):
     melhor = None
     for f in (Path.home() / ".cache/agents-dash/claude").glob("*.json"):
         try:
+            if time.time() - f.stat().st_mtime > IDADE_MAX + 3600:  # sessões antigas se acumulam na pasta
+                continue
             d = json.loads(f.read_text())
         except (OSError, ValueError):
             continue
@@ -191,98 +268,409 @@ def pronto(t, pedido, cod):
     return any(ln == cod for ln in linhas[fim + 1:])
 
 
-def confirmou(transcrito, cod, hora):
-    """Devolve (confirmação pela transcrição, houve resumo desde o pedido)."""
+def le_transcrito(caminho, cauda=None):
+    """Linhas da transcrição (só o final, com `cauda` em bytes) ou None se não der para ler."""
     try:
-        with open(transcrito, "rb") as f:
-            f.seek(max(0, os.fstat(f.fileno()).st_size - 4_000_000))
+        with open(caminho, "rb") as f:
+            if cauda:
+                f.seek(max(0, os.fstat(f.fileno()).st_size - cauda))
             linhas = f.read().decode(errors="ignore").splitlines()
     except (OSError, TypeError):
-        return None, False
-    resumo, conf = False, None
-    for ln in reversed(linhas):
+        return None
+    ds = []
+    for ln in linhas:
         try:
             d = json.loads(ln)
-            if d.get("isSidechain"):
-                continue
-            if d.get("subtype") == "compact_boundary" or d.get("isCompactSummary"):
-                ts = d.get("timestamp")
-                if ts and datetime.fromisoformat(ts).timestamp() >= hora:
-                    resumo = True
-                    if conf is not None:
-                        break
-                continue
-            if conf is not None:
-                if resumo:
-                    break
-                ts = d.get("timestamp")
-                if ts and datetime.fromisoformat(ts).timestamp() < hora:
-                    break
-                continue
-            if d.get("type") not in ("assistant", "user") or d.get("isMeta"):
-                continue
-            partes = d["message"]["content"]
-            if d["type"] == "user":
-                if isinstance(partes, str) or any(x.get("type") == "text" for x in partes):
-                    conf = False
-                continue
-            texto = "".join(x.get("text", "") for x in partes if x.get("type") == "text").strip()
-            if any(x.get("type") == "tool_use" for x in partes):
-                conf = False
-            elif texto:
-                conf = cod in (LIMPA.sub("", x) for x in texto.splitlines())
-        except (ValueError, KeyError, TypeError, AttributeError):
+        except ValueError:
             continue
-    return bool(conf), resumo
+        if isinstance(d, dict) and not d.get("isSidechain"):
+            ds.append(d)
+    return ds
 
 
-def valida_fila(orq, pedido):
-    """Devolve o conteúdo validado da fila ou o motivo exato da recusa."""
+def _texto(conteudo):
+    if isinstance(conteudo, str):
+        return conteudo
+    return "".join(x.get("text", "") for x in conteudo or [] if isinstance(x, dict) and x.get("type") == "text")
+
+
+def passos(ds):
+    """Traduz a transcrição em (tipo, texto, linha), na ordem do arquivo, que não depende do relógio:
+    humano, aviso, pedido, resumo, fala e ferramenta."""
+    for d in ds:
+        if d.get("subtype") == "compact_boundary" or d.get("isCompactSummary"):
+            yield "resumo", "", d
+            continue
+        anexo = d.get("attachment") or {}
+        if d.get("type") == "assistant":
+            partes = (d.get("message") or {}).get("content")
+            if _texto(partes).strip():
+                yield "fala", _texto(partes).strip(), d
+            for x in partes if isinstance(partes, list) else []:
+                if isinstance(x, dict) and x.get("type") == "tool_use":
+                    yield "ferramenta", "", x
+            continue
+        if d.get("type") == "user":
+            fonte, texto = d, _texto((d.get("message") or {}).get("content"))
+        elif anexo.get("type") == "queued_command":  # enviada no meio de um turno
+            fonte, texto = anexo, _texto(anexo.get("prompt"))
+        else:
+            continue
+        if not texto.strip():
+            continue
+        cmd = re.search(r"<command-name>(.*?)</command-name>", texto)
+        if cmd:
+            args = re.search(r"<command-args>(.*?)</command-args>", texto, re.S)
+            texto = f"{cmd[1]} {args[1] if args else ''}".strip()
+        if texto.startswith(("[revezamento]", "Sessão nova após revezamento")):
+            yield "pedido", texto, d
+        elif fonte.get("isMeta") or (fonte.get("origin") or {}).get("kind", "human") != "human" or "<task-notification" in texto[:40]:
+            yield "aviso", texto, fonte
+        elif not hook.automatica(texto):
+            yield "humano", texto, d
+
+
+def analisa(ds, cod=None, hora=0):
+    """Situação da conversa: conf (código confirmado), teve_codigo, resumo (depois do pedido), pend (mensagem do Enzo sem resposta
+    final), mudo (nenhuma fala desde a mensagem dele), interrompeu (ele escreveu depois do pedido) e avisos (depois do código)."""
+    r = {"conf": False, "teve_codigo": False, "resumo": False, "pend": False, "mudo": False, "interrompeu": False, "avisos": []}
+    resposta = por_aviso = False  # resposta: última fala do turno, se não veio ferramenta depois
+    for tipo, texto, d in passos(ds):
+        if tipo in ("humano", "aviso", "pedido"):
+            if resposta:
+                r["pend"] = False
+            resposta = False
+        if tipo == "pedido" and cod and cod in texto:
+            r.update(conf=False, resumo=False, interrompeu=False, avisos=[])
+        elif tipo == "humano":
+            r.update(conf=False, pend=True, mudo=True, interrompeu=True)
+            por_aviso = False
+        elif tipo == "aviso" and r["conf"]:
+            por_aviso = True
+            r["avisos"].append((texto, d))
+        elif tipo == "resumo":
+            try:
+                r["resumo"] |= datetime.fromisoformat(d["timestamp"]).timestamp() >= hora
+            except (KeyError, ValueError, TypeError):
+                pass
+        elif tipo == "fala":
+            linhas = [LIMPA.sub("", x) for x in texto.splitlines()]
+            if cod and cod in linhas:
+                r.update(conf=True, teve_codigo=True, avisos=[])
+                por_aviso = False
+            elif not por_aviso:
+                r["conf"] = False
+            if any(x and not x.startswith("REVEZAR-PRONTO-") for x in linhas):
+                resposta, r["mudo"] = True, False
+        elif tipo == "ferramenta":
+            resposta = False
+            # depois de um aviso, anotar em .orq/ não envelhece o que foi salvo; qualquer outro trabalho, sim
+            anotou = d.get("name") in ("Read", "Edit", "Write") and "/.orq/" in str((d.get("input") or {}).get("file_path"))
+            if not (por_aviso and anotou):
+                r["conf"] = False
+    if resposta:
+        r["pend"] = False
+    return r
+
+
+def ativos(ds, herdados=None):
+    """Subagentes e shells em segundo plano ainda sem aviso de fim: {id: {tipo, texto}}."""
+    vivos, vistos, entradas = dict(herdados or {}), dict(herdados or {}), {}
+    for d in ds:
+        anexo, res = d.get("attachment") or {}, d.get("toolUseResult")
+        partes = (d.get("message") or {}).get("content")
+        partes = [x for x in partes if isinstance(x, dict)] if isinstance(partes, list) else []
+        entradas.update({x.get("id"): x.get("input") or {} for x in partes if x.get("type") == "tool_use" and x.get("id")})
+        novo = None
+        if isinstance(res, dict):
+            uso = next((entradas[x["tool_use_id"]] for x in partes if entradas.get(x.get("tool_use_id"))), {})
+            if res.get("backgroundTaskId"):
+                novo = res["backgroundTaskId"], "shell", uso.get("command")
+            elif res.get("agentId") and res.get("status") == "async_launched":
+                novo = res["agentId"], "subagente", res.get("prompt") or uso.get("prompt")
+            elif res.get("resumedAgentId"):
+                novo = res["resumedAgentId"], "subagente", None
+            elif res.get("task_id") and res.get("task_type"):  # TaskStop
+                vivos.pop(res["task_id"], None)
+        elif anexo.get("type") == "task_status" and anexo.get("status") == "running" and anexo.get("taskId"):
+            novo = (anexo["taskId"], "shell" if anexo.get("taskType") == "local_bash" else "subagente",
+                    (anexo.get("shell") or {}).get("command") or anexo.get("description"))
+        if novo:
+            id_, tipo, texto = novo
+            vivos[id_] = vistos.setdefault(id_, {"tipo": tipo, "texto": texto or "(texto não encontrado na transcrição)"})
+        for tipo, texto, fonte in passos([d]):
+            if tipo == "aviso":
+                fins = re.findall(r"<task-id>([^<]+)", texto) if FIM_TAREFA.search(texto) else []
+                origem = fonte.get("origin") or {}
+                for id_ in [*fins, origem.get("from") if origem.get("kind") == "peer" else None]:
+                    vivos.pop(id_, None)
+    return vivos
+
+
+def sincroniza(orq, sid, ds):
+    """Completa o registro com as mensagens da transcrição (rede de segurança do hook) e tira dele os textos automáticos.
+    Devolve True se há mensagem recém-chegada, ainda cedo para saber se o hook a gravou."""
+    def chave(t):
+        return " ".join(hook.mascara(t).split())
+    humanas, automaticas = [], set()
+    for tipo, texto, d in passos(ds):
+        if tipo == "humano":
+            humanas.append((chave(texto), texto, d.get("timestamp")))
+        elif tipo == "aviso":
+            automaticas.add(chave(texto))
+    minhas = [m for m in hook.mensagens(orq) if m.get("sid") == sid]
+    tem = Counter(" ".join(m["texto"].split()) for m in minhas)
+    fresca = False
+    for k, texto, ts in humanas:
+        if tem[k] > 0:
+            tem[k] -= 1
+            continue
+        try:
+            quando = datetime.fromisoformat(ts).timestamp()
+        except (ValueError, TypeError):
+            quando = 1  # sem hora: antiga
+        if abs(time.time() - quando) < FRESCA:
+            fresca = True
+        else:
+            hook.registra(orq, sid, [texto], quando)
+    so_auto = automaticas - {k for k, _, _ in humanas}
+    robo = [m["id"] for m in minhas if m["situacao"] == hook.ABERTA and " ".join(m["texto"].split()) in so_auto]
+    if robo:
+        hook.marca(orq, robo, "automática")
+    return fresca
+
+
+def assinatura(arq):
     try:
-        if (orq / "estado.md").stat().st_mtime <= max(pedido["hora"], pedido.get("mtime", 0)):
-            return None, ".orq/estado.md não foi atualizado depois do pedido"
-        fila = orq / "FILA.md"
-        with fila.open(encoding="utf-8", newline="") as f:
-            mtime = os.fstat(f.fileno()).st_mtime
-            conteudo = f.read()
-        if mtime <= pedido["hora"]:
-            return None, ".orq/FILA.md não foi atualizada depois do pedido"
-
-        eventos = orq / "eventos.jsonl"
-        if eventos.exists():
-            with eventos.open(encoding="utf-8") as f:
-                ultimo = max((e["ts"] for e in map(json.loads, filter(str.strip, f))
-                              if e.get("tipo") != "revezamento" and e.get("tarefa") not in (None, "", "-")),
-                             default=0)
-            if mtime <= ultimo:
-                return None, f".orq/FILA.md não foi atualizada depois do último evento de tarefa (ts={ultimo})"
-
-        ids = set(re.findall(r"[\w-]+", conteudo))
-        limite = time.time() - TAREFA_MAX
-        for inicio in sorted((orq / "tarefas").glob("*.inicio")):
-            tarefa = inicio.stem
-            resultado = inicio.with_name(f"{tarefa}.resultado.md")
-            if tarefa not in ids and inicio.stat().st_mtime >= limite and not resultado.exists():
-                return None, f".orq/FILA.md não contém a tarefa aberta {tarefa}"
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as erro:
-        return None, f"falha ao validar a fila: {erro}"
-    return conteudo, None
-
-
-def copia_fila(orq, conteudo):
-    dir_ = orq / "fila-copias"
-    copia = dir_ / f"FILA-{time.strftime('%Y%m%d-%H%M%S')}.md"
-    criada = False
-    try:
-        dir_.mkdir(exist_ok=True)
-        with copia.open("x", encoding="utf-8", newline="") as f:
-            criada = True
-            f.write(conteudo)
+        s = arq.stat()
     except OSError:
-        if criada:
-            copia.unlink(missing_ok=True)
-        raise
-    return copia
+        return None
+    return [s.st_mtime_ns, s.st_size, s.st_ino]
+
+
+def relogio():
+    """Diferença entre a hora e o contador do sistema: se muda, alguém acertou o relógio."""
+    return time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+def eventos_tarefa(orq):
+    try:
+        with (orq / "eventos.jsonl").open(encoding="utf-8") as f:
+            return [e["ts"] for e in map(json.loads, filter(str.strip, f))
+                    if e.get("tipo") != "revezamento" and e.get("tarefa") not in (None, "", "-")]
+    except FileNotFoundError:
+        return []
+
+
+def acompanha(orq, st):
+    """Guarda quantos eventos de tarefa já existiam quando a FILA mudou. A ordem vem do que cada rodada viu; a hora só
+    desempata o que mudou dentro da mesma rodada, e na dúvida (relógio acertado no meio) conta como não coberto."""
+    sig, agora = assinatura(orq / "FILA.md"), relogio()
+    evs = eventos_tarefa(orq)
+    if sig != st.get("fila_vista"):
+        cobertos = st.get("eventos_vistos", 0)
+        desvio = abs(agora - st.get("relogio", agora))
+        folga = desvio if desvio > 0.05 else 0
+        while sig and cobertos < len(evs) and evs[cobertos] < sig[0] / 1e9 - folga:
+            cobertos += 1
+        st["eventos_cobertos"] = cobertos
+    st.update(fila_vista=sig, eventos_vistos=len(evs), relogio=agora)
+
+
+def ids_copiados(orq):
+    """Números vistos nas cópias das últimas 24 h: só a última não basta, porque ela pode ter sido feita depois da perda."""
+    corte, ids = time.strftime("%Y%m%d-%H%M%S", time.localtime(time.time() - 86400)), {}
+    for f in sorted((orq / "fila-copias").glob("FILA-*.md")):
+        if re.fullmatch(r"FILA-\d{8}-\d{4,6}", f.stem) and f.stem[5:] >= corte:
+            ids.update(dict.fromkeys(ID_FILA.findall(f.read_text(encoding="utf-8")), f.name))
+    return ids
+
+
+def falta_tarefa(orq, fila):
+    hist = orq / "FILA-historico.md"
+    presentes = set(ID_FILA.findall(fila)) | set(ID_HISTORICO.findall(hist.read_text(encoding="utf-8")) if hist.exists() else [])
+    sumiu = sorted(set(ids_copiados(orq)) - presentes)
+    return [f"tarefa sumiu da .orq/FILA.md e não está no .orq/FILA-historico.md: {', '.join(sumiu)}"] if sumiu else []
+
+
+def falta_mensagem(orq, mudo=False):
+    faltas = []
+    if mudo:
+        faltas.append("a última mensagem do Enzo ficou sem resposta na tela")
+    ab = [m["id"] for m in hook.abertas(orq)]
+    if ab:
+        faltas.append(f"mensagem do Enzo sem situação no registro: {', '.join(ab)} (veja `orq-revezar mensagens`)")
+    return faltas
+
+
+def salva_textos(orq, vivos):
+    """Texto completo de cada agente e shell, para poder relançar."""
+    (orq / "agentes").mkdir(exist_ok=True)
+    for id_, a in vivos.items():
+        f = orq / "agentes" / f"{Path(id_).name}.md"
+        if not f.exists():
+            f.write_text(f"# {a['tipo']} {id_}\n\n{hook.mascara(a['texto'])}\n", encoding="utf-8")
+
+
+def falta_agente(cwd, estado, vivos):
+    faltas = []
+    for id_, a in vivos.items():
+        quem = f"{a['tipo']} {id_}"
+        linhas = [ln for ln in estado.splitlines() if id_ in re.findall(r"[\w-]+", ln)]
+        if not linhas:
+            faltas.append(f"{quem} ativo não está no .orq/estado.md")
+            continue
+        melhor = None
+        for ln in linhas:
+            campos = {k.lower(): v.strip(" `") for k, v in re.findall(r"(worktree|próximo passo|tarefa):\s*([^|]+)", ln, re.I)}
+            ruim = [k for k in ("worktree", "próximo passo", "tarefa") if not campos.get(k)]
+            wt, tarefa = campos.get("worktree", ""), campos.get("tarefa", "")
+            if wt and wt.lower() not in ("nenhum", "-") and not (Path(cwd) / Path(wt).expanduser()).is_dir():
+                ruim.append("worktree que existe")
+            arq = Path(cwd) / Path(tarefa).expanduser()
+            if tarefa and not (arq.is_file() and arq.stat().st_size):
+                ruim.append("arquivo da tarefa que existe")
+            if melhor is None or len(ruim) < len(melhor):
+                melhor = ruim
+        if melhor:
+            faltas.append(f"{quem} no .orq/estado.md sem {', '.join(melhor)}")
+    return faltas
+
+
+def git(wt, *a):
+    r = subprocess.run(["git", "-c", "core.quotePath=false", "-C", str(wt), *a], capture_output=True, text=True, timeout=20)
+    if r.returncode:
+        raise OSError(f"git {a[0]} falhou em {wt}")
+    return r.stdout
+
+
+def tarefas_abertas(orq):
+    for inicio in sorted((orq / "tarefas").glob("*.inicio")):
+        if inicio.stat().st_mtime >= time.time() - TAREFA_MAX and not any(
+                inicio.with_name(inicio.stem + x).exists() for x in (".resultado.md", ".cancelada")):
+            yield inicio.stem
+
+
+def falta_codigo(cwd, orq, fila, estado):
+    """Worktree citado na FILA, no estado ou em tarefa aberta, com alteração sem commit e sem lista no estado."""
+    try:
+        lista = [ln[9:] for ln in git(cwd, "worktree", "list", "--porcelain").splitlines() if ln.startswith("worktree ")][1:]
+    except OSError:
+        lista = []  # projeto sem git: sobram os caminhos citados
+    pedidos = {t: (orq / "tarefas" / f"{t}.md").read_text(encoding="utf-8", errors="ignore")
+               for t in tarefas_abertas(orq) if (orq / "tarefas" / f"{t}.md").exists()}
+    textos = "\n".join([fila, estado, *pedidos.values()])
+    citados = set(re.findall(r"[\w-]+", textos))
+    alvos = {Path(p) for p in lista if Path(p).name in citados} | {Path(p).expanduser() for p in WORKTREE.findall(textos)}
+    faltas = []
+    for wt in sorted(alvos):
+        if not wt.is_dir():
+            continue
+        mudou = [ln[3:].split(" -> ")[-1].strip('"') for ln in git(wt, "status", "--porcelain").splitlines()]
+        # tarefa num painel continua viva e mudando arquivos durante a troca: basta o worktree estar no estado
+        vivo = any(wt.name in re.findall(r"[\w.-]+", t) for t in pedidos.values())
+        if vivo:
+            mudou = [] if wt.name in re.findall(r"[\w-]+", estado) else mudou
+        sem = [m for m in mudou if m.rstrip("/") not in estado]
+        if sem:
+            faltas.append(f"worktree {wt.name} tem {len(sem)} alteração(ões) sem commit e fora do .orq/estado.md: {', '.join(sem[:3])}")
+    return faltas
+
+
+def valida(cwd, orq, st, vivos, mudo=False):
+    """Confere as travas. Devolve ({nome: bytes}, None) ou (None, motivos)."""
+    faltas = []
+    try:
+        for nome, sig in (("estado.md", "sig_estado"), ("FILA.md", "sig_fila")):
+            atual = assinatura(orq / nome)
+            if atual is None or atual == st.get(sig, atual):  # pedido da versão antiga não tem assinatura
+                faltas.append(f".orq/{nome} não foi atualizad{'a' if nome == 'FILA.md' else 'o'} depois do pedido")
+        if faltas:
+            return None, "; ".join(faltas)
+        crons = orq / "crons.md"
+        if not crons.exists():
+            return None, ".orq/crons.md não existe: a cópia ficaria incompleta"
+        conteudo = {n: (orq / n).read_bytes() for n in ("FILA.md", "estado.md", "crons.md", "mensagens.jsonl") if (orq / n).exists()}
+        fila, estado = conteudo["FILA.md"].decode(), conteudo["estado.md"].decode()
+        if st.get("eventos_cobertos", 0) < st.get("eventos_vistos", 0):
+            faltas.append(".orq/FILA.md não foi atualizada depois do último evento de tarefa")
+        ids = set(re.findall(r"[\w-]+", fila))
+        faltas += [f".orq/FILA.md não contém a tarefa aberta {t}" for t in tarefas_abertas(orq) if t not in ids]
+        faltas += falta_tarefa(orq, fila) + falta_mensagem(orq, mudo) + falta_agente(cwd, estado, vivos)
+        faltas += falta_codigo(cwd, orq, fila, estado)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired) as erro:
+        faltas.append(f"falha ao conferir as travas: {erro}")
+    return (None, "; ".join(faltas)) if faltas else (conteudo, None)
+
+
+def anota_avisos(orq, avisos):
+    """Aviso que chegou depois do código fica no estado.md, para a sessão nova tratar."""
+    estado = (orq / "estado.md").read_text(encoding="utf-8")
+    linhas = []
+    for texto, d in avisos:
+        origem = d.get("origin") or {}
+        id_ = "".join(re.findall(r"<task-id>([^<]+)", texto)[:1]) or str(origem.get("from") or "")
+        if not id_:
+            continue  # lembrete: volta sozinho pelo crons.md
+        resumo = "".join(re.findall(r"<summary>([^<]+)", texto)[:1]) or "relatório na transcrição anterior"
+        ln = f"- {id_} terminou depois do código, ainda não tratado: {hook.mascara(resumo)}"
+        if ln not in estado and ln not in linhas:
+            linhas.append(ln)
+    if linhas:
+        with (orq / "estado.md").open("a", encoding="utf-8") as f:
+            f.write("\n## Avisos que chegaram durante a troca\n" + "\n".join(linhas) + "\n")
+
+
+def registro(orq, tipo, pct, texto, **mais):
+    with (orq / "revezamentos.jsonl").open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"hora": time.strftime("%d/%m/%Y %H:%M:%S"), "tipo": tipo, "contexto": pct, "motivo": texto, **mais},
+                           ensure_ascii=False) + "\n")
+
+
+def falhou(cwd, st, pct, motivo, *, conta=True):
+    """Registra a troca que não aconteceu e devolve o estado para refazer o pedido. A 1ª falha avisa na tela; a 2ª, por Telegram."""
+    registro(Path(cwd) / ".orq", "falha", pct, motivo)
+    novo = {k: st[k] for k in ("degrau", "falhas") if k in st} | {"refazer": motivo}
+    if not conta:  # o Enzo escreveu: ele está vendo a tela
+        evento(cwd, "revezamento", motivo)
+        return novo
+    novo["falhas"] = st.get("falhas", 0) + 1
+    if novo["falhas"] == 1:
+        avisa(cwd, motivo)
+    else:
+        evento(cwd, "revezamento", motivo)
+        mostra(motivo)
+    if novo["falhas"] == 2:
+        telegram(cwd, f"a troca de sessão falhou 2 vezes seguidas, contexto em {round(pct)}%. Motivo: {motivo[:300]}")
+    if novo["falhas"] >= 3:
+        novo["espera"] = time.time() + REPETE  # sem isto, a mesma falha viraria um pedido a cada 5 s
+    return novo
+
+
+def degrau(pct):
+    return max((x for x in DEGRAUS if pct >= x), default=0)
+
+
+def sobe_degrau(cwd, st, pct):
+    """Avisos e cópia de emergência ao passar de 65, 75 e 80%. Não força o /clear."""
+    antes, novo = st.get("degrau", 0), degrau(pct)
+    if novo <= antes:
+        return False
+    st["degrau"] = novo
+    ja_pediu = bool(st.get("codigo") or st.get("refazer"))
+    texto = f"contexto em {round(pct)}% e a troca de sessão ainda não aconteceu"
+    if novo == 65 and ja_pediu:
+        avisa(cwd, texto)
+    if novo >= 75 > antes:
+        mostra(texto)
+        telegram(cwd, texto)
+    if novo == 80:
+        try:
+            hook.copia_tudo(Path(cwd) / ".orq")
+            evento(cwd, "revezamento", "cópia de emergência feita aos 80%")
+        except OSError as erro:
+            avisa(cwd, f"cópia de emergência falhou: {erro}")
+    return ja_pediu
 
 
 def grava(arq, dados):
@@ -291,12 +679,20 @@ def grava(arq, dados):
     os.replace(tmp, arq)
 
 
+def le_json(arq):
+    try:
+        d = json.loads(arq.read_text())
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def retoma(pane, arq):
     """Envia o prompt assim que a sessão nova estiver pronta."""
+    p = le_json(arq)
     try:
-        p = json.loads(arq.read_text())
         sid, hora, cwd, transcrito = p["sid"], p["hora"], p["cwd"], p["transcrito"]
-    except (OSError, ValueError, KeyError, TypeError):
+    except KeyError:
         return False
     d = snapshot(pane)
     nova = d and d["session_id"] != sid
@@ -311,138 +707,315 @@ def retoma(pane, arq):
             arq.unlink()
             return True
     if nova and ocioso(pane)[0] and envia(pane, RETOMADA.format(transcrito=transcrito), cwd, exigir_parado=True):
+        grava(arq.parent / "ultima.json", {**p, "nova": d["session_id"]})
         arq.unlink()
         evento(cwd, "revezamento", "sessão limpa; retomada enviada")
     return True
 
 
-def main():
+def herdados(sid):
+    """Agentes e shells que vieram da sessão anterior pela última troca."""
+    u = le_json(CACHE / "ultima.json")
+    return u.get("ativos") if u.get("nova") == sid else None
+
+
+def troca(pane, d, st, pct, cwd, estado_conversa):
+    """Confere as travas, copia e limpa. Devolve None se trocou, ou o motivo; "" = tentar de novo na próxima rodada."""
+    orq, sid, caminho = Path(cwd) / ".orq", d["session_id"], d.get("transcript_path")
+    ds = le_transcrito(caminho) or []
+    if sincroniza(orq, sid, ds):
+        return ""
+    vivos = ativos(ds, herdados(sid))
+    salva_textos(orq, vivos)
+    conteudo, motivo = valida(cwd, orq, st, vivos, estado_conversa["mudo"])
+    if motivo:
+        return motivo
+    try:
+        anota_avisos(orq, estado_conversa["avisos"])
+        copias = hook.copia_tudo(orq)
+    except OSError as erro:
+        return f"falha ao copiar os arquivos para .orq/fila-copias/: {erro}"
+    pendente = CACHE / "retomada.json"
+    conteudo, motivo = valida(cwd, orq, st, vivos, estado_conversa["mudo"])
+    try:
+        if motivo is None and any(c.read_bytes() != conteudo.get(n) for n, c in copias.items()):
+            motivo = "um arquivo de .orq/ mudou durante a cópia"
+    except OSError as erro:
+        motivo = f"falha ao conferir a cópia: {erro}"
+    if motivo is None:
+        ultima = le_transcrito(caminho, 4_000_000)
+        if ultima is not None and not analisa(ultima, st["codigo"], st["hora"])["conf"] and estado_conversa["pela_transcricao"]:
+            motivo = ""  # chegou algo durante a conferência
+    if motivo is None:
+        # Persiste a retomada antes de enviar /clear.
+        grava(pendente, {"sid": sid, "hora": time.time(), "cwd": cwd, "transcrito": caminho or "(caminho não informado)",
+                         "ativos": vivos, "copias": {n: str(c) for n, c in copias.items()}})
+        if envia(pane, "/clear", cwd, exigir_parado=True):
+            registro(orq, "troca", pct, "travas conferidas", tarefas=len(set(ID_FILA.findall(conteudo["FILA.md"].decode()))),
+                     agentes=len(vivos))
+            return None
+        pendente.unlink()
+        motivo = ""
+    for c in copias.values():
+        c.unlink()
+    return motivo
+
+
+def main(manual=False):
+    """Uma rodada. Devolve em uma frase o que aconteceu (mostrada pelo orq-trocar)."""
     pane = acha_painel()
     if not pane:
-        return
-    dir_ = Path.home() / ".cache/orq-revezar"
-    dir_.mkdir(parents=True, exist_ok=True)
-    lock = open(dir_ / "lock", "w")
+        return "painel do orquestrador não encontrado"
+    CACHE.mkdir(parents=True, exist_ok=True)
+    lock = open(CACHE / "lock", "w")
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        return
-    if retoma(pane, dir_ / "retomada.json"):
-        return
+        # quem pede na mão espera a rodada do vigia acabar; o vigia nunca espera
+        for _ in range(60 if manual else 1):
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if manual:
+                    time.sleep(1)
+        else:
+            return "outra rodada do revezamento está em andamento"
+        return rodada(pane, manual)
+    finally:
+        lock.close()
+
+
+def rodada(pane, manual):
+    pendente = CACHE / "retomada.json"
+    if retoma(pane, pendente):
+        return "a troca já foi feita; esperando a sessão nova para enviar a retomada"
     d = snapshot(pane)
     if not d:
-        return
+        return "sem leitura recente do contexto (statusline)"
     if not claude_vivo(pane):
-        return
+        return "o Claude não está rodando no painel"
     pct = (d.get("context_window") or {}).get("used_percentage")
     ws = d.get("workspace") or {}
     # project_dir: o cd para um worktree muda current_dir, e lá não existe .orq/estado.md
     cwd = ws.get("project_dir") or ws.get("current_dir") or d.get("cwd") or ""
     sid = d["session_id"]
     if pct is None or not cwd:
-        return
+        return "statusline sem porcentagem de contexto ou sem pasta"
     limiar = float(os.environ.get("ORQ_REVEZAR_PCT", 50))
-    arq = dir_ / f"{sid}.json"
+    arq, pedido_manual = CACHE / f"{sid}.json", CACHE / "manual.json"
     try:
         st = json.loads(arq.read_text()) if arq.exists() else {}
         if not isinstance(st, dict):
-            return
+            return "estado do revezamento ilegível"
     except (OSError, ValueError):
-        return
+        return "estado do revezamento ilegível"
+    if manual:
+        grava(pedido_manual, {"sid": sid})
+    manual = le_json(pedido_manual).get("sid") == sid
     etapa = st.get("etapa")
     if etapa == "enviando" and time.time() - st.get("hora", 0) >= REPETE:
         # execução interrompida no meio do envio: sem isto a troca ficaria presa para sempre
-        etapa, st = None, {"refazer": "envio do pedido interrompido"}
+        etapa, st = None, falhou(cwd, st, pct, "envio do pedido interrompido")
         grava(arq, st)
-        avisa(cwd, st["refazer"])
     if etapa not in (None, "pedido"):
-        return
+        return "o /clear já foi enviado nesta sessão" if etapa == "feito" else "pedido sendo enviado"
+    motivo = st.get("refazer")
+    if etapa is None and pct < limiar and not motivo and not manual:
+        if st:
+            grava(arq, {})
+        return "contexto abaixo do limite"
 
     orq = Path(cwd) / ".orq"
-    pendente = dir_ / "retomada.json"
     ok, t = ocioso(pane)
-    motivo = st.get("refazer")
+    ds = le_transcrito(d.get("transcript_path"), 4_000_000)
     if etapa == "pedido":
-        conf, resumo = confirmou(d.get("transcript_path"), st["codigo"], st["hora"])
-        if conf is None:
-            conf = pronto(t, st["pedido"], st["codigo"])
-        if conf:
+        acompanha(orq, st)
+        grava(arq, st)
+        idade = time.time() - st["hora"]
+        a = analisa(ds or [], st["codigo"], st["hora"])
+        a["pela_transcricao"] = ds is not None
+        if ds is None:
+            a["conf"] = pronto(t, st["pedido"], st["codigo"])
+        if a["conf"]:
             if not ok:
-                if time.time() - st["hora"] >= REPETE and not st.get("avisou_parado"):
-                    grava(arq, {**st, "avisou_parado": True})
-                    avisa(cwd, "troca confirmada, mas o painel não fica livre (texto digitado ou diálogo aberto)")
-                return
-            conteudo, motivo = valida_fila(orq, st)
+                sobe_degrau(cwd, st, pct)
+                if idade >= LIVRE_MAX and not st.get("avisou_parado"):
+                    st["avisou_parado"] = True
+                    motivo = "troca confirmada, mas o painel não fica livre (texto digitado ou diálogo aberto)"
+                    registro(orq, "falha", pct, motivo)
+                    avisa(cwd, motivo)
+                grava(arq, st)
+                return "confirmada, mas o painel não está livre (texto digitado, diálogo aberto ou trabalho em curso)"
+            motivo = troca(pane, d, st, pct, cwd, a)
             if motivo is None:
-                try:
-                    copia = copia_fila(orq, conteudo)
-                except OSError as erro:
-                    motivo = f"falha ao copiar .orq/FILA.md para .orq/fila-copias/: {erro}"
-            if motivo is None:
-                atual, motivo = valida_fila(orq, st)
-                if motivo is None and atual != conteudo:
-                    motivo = ".orq/FILA.md mudou durante a cópia"
-                if motivo is None:
-                    # Persiste a retomada antes de enviar /clear.
-                    grava(pendente, {"sid": sid, "hora": time.time(), "cwd": cwd,
-                                     "transcrito": d.get("transcript_path") or "(caminho não informado)"})
-                    if envia(pane, "/clear", cwd, exigir_parado=True):
-                        grava(arq, {**st, "etapa": "feito"})
-                        for _ in range(int(os.environ.get("ORQ_REVEZAR_TENTATIVAS", 12))):
-                            time.sleep(float(os.environ.get("ORQ_REVEZAR_ESPERA", 5)))
-                            retoma(pane, pendente)
-                            if not pendente.exists():
-                                break
-                        return
-                    pendente.unlink()
-                copia.unlink()
-                if motivo is None:
-                    return
-            avisa(cwd, motivo)
-            st = {"refazer": motivo}
-            grava(arq, st)
-        elif resumo and ok:
+                grava(arq, {**st, "etapa": "feito"})
+                for _ in range(int(os.environ.get("ORQ_REVEZAR_TENTATIVAS", 12))):
+                    time.sleep(float(os.environ.get("ORQ_REVEZAR_ESPERA", 5)))
+                    retoma(pane, pendente)
+                    if not pendente.exists():
+                        break
+                return "troca feita"
+            if motivo == "":
+                return "confirmada; terminando a conferência na próxima rodada"
+            st = falhou(cwd, st, pct, motivo)
+        elif a["resumo"] and ok:
             motivo = "pedido perdeu a confirmação no resumo automático"
-            evento(cwd, "revezamento", motivo)
-            st = {"refazer": motivo, "lembrou": st.get("lembrou", False)}
+            st = falhou(cwd, st, pct, motivo)
+        elif a["interrompeu"] and ok and not a["pend"]:
+            motivo = "o Enzo escreveu depois do pedido e já foi respondido"
+            st = falhou(cwd, st, pct, motivo, conta=False)
+        elif a["teve_codigo"] and ok and not a["pend"] and idade >= REFAZ:
+            motivo = "houve trabalho depois do código"
+            st = falhou(cwd, st, pct, motivo)
+        elif idade >= (REPETE if ok else REPETE_OCUPADO):
+            motivo = f"pedido sem confirmação há {round(idade / 60)} min"
+            st = falhou(cwd, st, pct, motivo)
+        elif degrau(pct) > st.get("degrau", 0):
+            sobe_degrau(cwd, st, pct)
             grava(arq, st)
-        elif time.time() - st["hora"] >= REPETE:
-            motivo = "pedido sem confirmação há 30 min"
-            avisar = not st.get("lembrou")
-            st = {"refazer": motivo, "lembrou": True, "ocupado_desde": st["hora"]}
-            grava(arq, st)
-            if avisar:
-                avisa(cwd, motivo)
+            if idade < REFAZ:
+                return "pedido enviado há menos de 1 min"
+            motivo = f"o contexto passou de {st['degrau']}% sem a troca"
+            st = falhou(cwd, st, pct, motivo, conta=False)
         else:
-            return
+            return f"pedido enviado há {round(idade)} s; esperando a confirmação"
+        grava(arq, st)
 
-    if pct < limiar and not motivo:
-        if st.pop("ocupado_desde", None) is not None:
-            grava(arq, st)
-        return
+    sobe_degrau(cwd, st, pct)
+    grava(arq, st)
+    if time.time() < st.get("espera", 0) and not manual:
+        return f"3 falhas ou mais; novo pedido em até {REPETE // 60} min. Última: {motivo}"
+    if pct < 75:
+        # não atropelar o Enzo; a partir de 75% o pedido entra na fila do turno e já manda responder primeiro
+        if analisa(ds or [])["pend"] or any(time.time() - m["ts"] < FRESCA for m in hook.abertas(orq)):
+            return "há mensagem do Enzo sendo respondida; o pedido sai assim que a resposta terminar"
     if not ok:
         desde = st.setdefault("ocupado_desde", time.time())
         ocupado = "esc to interrupt" in "\n".join(t.splitlines()[-15:]).lower()
         if not livre(t) or not ocupado or (pct < 60 and time.time() - desde < OCUPADO_MAX):
             grava(arq, st)
-            return
+            return "o painel não está livre (texto digitado, diálogo aberto ou trabalho em curso)"
     st.pop("ocupado_desde", None)
     cod = "REVEZAR-PRONTO-" + secrets.token_hex(3)
-    estado = orq / "estado.md"
+    vivos = ativos(le_transcrito(d.get("transcript_path")) or [], herdados(sid))
     try:
-        mtime = estado.stat().st_mtime
-    except OSError:
-        mtime = 0
-    novo = {**st, "etapa": "enviando", "hora": time.time(), "mtime": mtime, "codigo": cod,
-            "pedido": PEDIDO.format(n=round(pct), cod=cod, motivo=f"Refaça o pedido: {motivo}. " if motivo else "")}
-    novo.pop("refazer", None)
+        salva_textos(orq, vivos)
+    except OSError as erro:
+        evento(cwd, "revezamento", f"não gravei .orq/agentes: {erro}")
+    # palavra de diálogo dentro do motivo faria o envio parar antes do Enter
+    porque = DIALOGO.sub("…", motivo or "")[:600]
+    novo = {**st, "etapa": "enviando", "hora": time.time(), "codigo": cod,
+            "sig_estado": assinatura(orq / "estado.md"), "sig_fila": assinatura(orq / "FILA.md"),
+            "pedido": PEDIDO.format(n=round(pct), cod=cod, motivo=f"Refaça: {porque}. " if porque else "",
+                                    pare="PARE tudo que não seja salvar o trabalho e trocar. " if pct >= 75 else "",
+                                    ativos=", ".join(f"{v['tipo']} {k}" for k, v in vivos.items()) or "nenhum")}
+    for k in ("refazer", "avisou_parado", "espera", "fila_vista", "eventos_vistos", "eventos_cobertos", "relogio"):
+        novo.pop(k, None)
+    # a FILA de antes do pedido não cobre evento nenhum: só vale o que for salvo depois
+    novo.update(fila_vista=novo["sig_fila"], eventos_vistos=len(eventos_tarefa(orq)), eventos_cobertos=0, relogio=relogio())
     grava(arq, novo)
     if not envia(pane, novo["pedido"], cwd):
         grava(arq, st)
-        return
+        return "não consegui enviar o pedido: o painel deixou de estar livre"
     grava(arq, {**novo, "etapa": "pedido"})
+    pedido_manual.unlink(missing_ok=True)
     evento(cwd, "revezamento", f"contexto em {round(pct)}%: pedi para salvar a fila e o estado")
+    return "pedido de troca enviado; a troca acontece sozinha depois da confirmação"
+
+
+def acha_orq():
+    raiz = Path(os.environ.get("CLAUDE_PROJECT_DIR") or Path.cwd())
+    for p in (raiz, *raiz.parents):
+        if (p / ".orq").is_dir():
+            return p / ".orq"
+    sys.exit("orq-revezar: não achei a pasta .orq a partir daqui")
+
+
+def cmd_mensagens(args):
+    orq = acha_orq()
+    todas = {m["id"] for m in hook.mensagens(orq)}
+    if not args:
+        for m in hook.abertas(orq):
+            print(f"{m['id']} ({m['hora']}): {m['texto']}")
+        return None
+    *ids, situacao = args
+    if not ids or set(ids) - todas or situacao in todas:
+        return "uso: orq-revezar mensagens <id>... <respondida|número da tarefa>; id desconhecido: " + ", ".join(set(ids) - todas)
+    if situacao == "respondida":
+        hook.marca(orq, ids, situacao)
+        return None
+    hist = orq / "FILA-historico.md"
+    fila = set(ID_FILA.findall((orq / "FILA.md").read_text())) | set(ID_HISTORICO.findall(hist.read_text()) if hist.exists() else [])
+    if situacao not in fila:
+        return f"a tarefa {situacao} não está na FILA nem no histórico; registre lá primeiro"
+    hook.marca(orq, ids, "na fila", situacao)
+    return None
+
+
+def cmd_confere():
+    """Conferências 1 a 4 na sessão nova. O resultado fica em .orq/revezamentos.jsonl."""
+    orq, u = acha_orq(), le_json(CACHE / "ultima.json")
+    cwd = orq.parent
+    fila, estado = ((orq / n).read_text(encoding="utf-8") for n in ("FILA.md", "estado.md"))
+    copias = [f for f in sorted((orq / "fila-copias").glob("FILA-*.md")) if re.fullmatch(r"FILA-\d{8}-\d{4,6}(-\d{6})?", f.stem)]
+    antes = set(ID_FILA.findall(copias[-1].read_text(encoding="utf-8"))) if copias else set()
+    agora = set(ID_FILA.findall(fila))
+    print(f"{len(antes)} tarefas abertas antes, {len(agora)} agora (cópia: {copias[-1].name if copias else 'nenhuma'})")
+    if antes ^ agora:
+        print(f"saíram: {', '.join(sorted(antes - agora)) or '-'} · entraram: {', '.join(sorted(agora - antes)) or '-'}")
+    faltas = falta_tarefa(orq, fila)
+    msg = copias[-1].with_name(copias[-1].name.replace("FILA-", "mensagens-").replace(".md", ".jsonl")) if copias else None
+    if msg and msg.exists():
+        tem = {m["id"] for m in hook.mensagens(orq)}
+        sumiu = [i for i in re.findall(r'"id": "(m\w+)", "ts"', msg.read_text(encoding="utf-8")) if i not in tem]
+        if sumiu:
+            faltas.append(f"mensagem que estava na cópia sumiu do registro: {', '.join(sumiu)}")
+    if u.get("cwd") == str(cwd):
+        faltas += falta_agente(cwd, estado, u.get("ativos") or {})
+        for id_, a in (u.get("ativos") or {}).items():
+            print(f"vinha ativo da sessão anterior: {a['tipo']} {id_}; confira se continua vivo (.orq/agentes/{id_}.md)")
+    faltas += falta_codigo(cwd, orq, fila, estado)
+    for m in hook.abertas(orq):
+        print(f"SEM RESPOSTA {m['id']} ({m['hora']}): {m['texto']}")
+    print("\n".join(f"NÃO BATE: {f}" for f in faltas) or "Tudo bate.")
+    registro(orq, "conferencia", None, "; ".join(faltas) or "tudo bate", antes=len(antes), agora=len(agora))
+    return "recupere o que falta antes de lançar qualquer coisa" if faltas else None
+
+
+def cmd_agora():
+    print(main(manual=True))
+    # mostra já o que barraria a troca, sem esperar a confirmação
+    d = snapshot(acha_painel() or "")
+    if not d:
+        return "não deu para conferir o que falta"
+    ws = d.get("workspace") or {}
+    cwd = ws.get("project_dir") or ws.get("current_dir") or d.get("cwd")
+    orq = Path(cwd) / ".orq"
+    ds = le_transcrito(d.get("transcript_path")) or []
+    try:
+        fila, estado = ((orq / n).read_text(encoding="utf-8") for n in ("FILA.md", "estado.md"))
+        faltas = (falta_tarefa(orq, fila) + falta_mensagem(orq, analisa(ds)["mudo"])
+                  + falta_agente(cwd, estado, ativos(ds, herdados(d["session_id"]))) + falta_codigo(cwd, orq, fila, estado))
+    except (OSError, subprocess.TimeoutExpired) as erro:
+        faltas = [str(erro)]
+    print("\n".join(["Falta agora:"] + [f"- {f}" for f in faltas]) if faltas else "Nada falta nas travas.")
+    return None
+
+
+def vigia():
+    """Uma rodada a cada 5 s. Sai quando o código muda, para o systemd abrir a versão nova."""
+    fontes = (HUB_BIN / "orq-revezar", HUB_BIN / "orq-hook")
+    antes = [assinatura(f) for f in fontes]
+    while [assinatura(f) for f in fontes] == antes:
+        main()
+        time.sleep(5)
 
 
 if __name__ == "__main__":
-    main()
+    cmd, *resto = sys.argv[1:] or [""]
+    acoes = {"": main, "vigia": vigia, "agora": cmd_agora, "confere": cmd_confere, "telegram": envia_telegram,
+             "mensagens": lambda: cmd_mensagens(resto)}
+    if cmd not in acoes:
+        sys.exit(__doc__)
+    erro = acoes[cmd]()
+    if cmd and erro:
+        sys.exit(f"orq-revezar: {erro}")

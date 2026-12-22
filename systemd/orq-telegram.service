@@ -1,0 +1,10 @@
+[Unit]
+Description=orq-revezar: envia os avisos pendentes por Telegram
+
+[Service]
+Type=oneshot
+# único processo que recebe o token; o arquivo precisa ter TELEGRAM_BOT_TOKEN e TELEGRAM_CHAT_ID
+EnvironmentFile=%h/.config/secrets/crm-robo.env
+ExecStart=/usr/bin/python3 %h/.local/bin/orq-revezar telegram
+NoNewPrivileges=yes
+UMask=0077
