@@ -104,14 +104,14 @@ stateDiagram-v2
     [*] --> observando
     observando --> pedido: contexto em 70% e painel ocioso
     pedido --> observando: 30 min sem confirmação
-    pedido --> reabrindo: estado salvo, código confirmado e painel ocioso
-    reabrindo --> feito: nova sessão do orquestrador com prompt de abertura
+    pedido --> limpando: estado salvo, código confirmado e painel ocioso
+    limpando --> feito: conversa nova na mesma janela recebe a retomada
     feito --> [*]
 ```
 
 - Só age se o `.orq/estado.md` foi atualizado **e** o orquestrador respondeu com o código único pedido.
 - Não envia nada com rascunho digitado ou com diálogo aberto. Com o painel ocupado, espera até 10 minutos; depois envia assim mesmo, e o Claude lê o pedido ao fim do passo.
-- O revezamento desconecta os clientes de `ORQ_SESSION` (padrão `crm-dev`), preserva os executores e recria a sessão `orq` com uma conversa nova. Se `wt.exe` estiver disponível, `dev` reabre as duas janelas.
+- O revezamento manda `/clear` na mesma janela; as janelas e os executores ficam como estão. A conversa nova recebe o prompt de retomada com o caminho da transcrição anterior. Se a limpeza demorar, a rodada seguinte envia a retomada.
 - Sem confirmação em 30 minutos (por exemplo, a cota acabou logo depois do pedido), avisa e pede de novo com outro código. `ORQ_REVEZAR=0` desliga.
 
 ### Vigia

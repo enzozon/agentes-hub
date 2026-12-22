@@ -3,7 +3,8 @@
 
 Contexto >= ORQ_REVEZAR_PCT (70): pede para salvar o estado (.orq/estado.md); quando o
 estado foi atualizado e o painel responde REVEZAR-PRONTO, ocioso e sem caixa de permissão,
-recria a sessão do orquestrador e reabre as janelas. Idempotente; estado em ~/.cache/orq-revezar/<sessão>.json.
+manda /clear na mesma janela e, quando a conversa nova aparece, o prompt de retomada
+(guardado em retomada.json: se a limpeza demorar, a próxima rodada envia). Idempotente; estado em ~/.cache/orq-revezar/<sessão>.json.
 Ocupado há 10 min, o pedido entra na fila do Claude; sem resposta em 30 min (cota esgotada, pedido perdido),
 pede de novo. Rodado a cada minuto pelo agentes-vigia (ORQ_REVEZAR=0 desliga). Painel: ORQ_PAINEL ou título.
 """
@@ -13,15 +14,18 @@ import os
 import re
 import secrets
 import subprocess
-import sys
 import time
 from pathlib import Path
 
 HUB_BIN = Path(__file__).resolve().parent
 PEDIDO = ("[revezamento] Contexto em {n}%. Chegue num ponto calmo: não lance nada novo; espere ou anote no "
           ".orq/estado.md cada subagente e shell em andamento (id, worktree, próximo passo). Atualize o "
-          ".orq/estado.md e o relatório (artefato) e então responda só com o código que está no final desta "
+          ".orq/estado.md (inclua os últimos pedidos e respostas do usuário, com as palavras dele, e o que ficou "
+          "sem resposta) e o relatório (artefato) e então responda só com o código que está no final desta "
           "mensagem: {cod}")
+RETOMADA = ("Sessão nova após revezamento. Leia .orq/estado.md, o MEMORY.md e o relatório (artefato) e continue "
+            "o trabalho de onde parou; recrie a ronda (cron 17,47 * * * *, texto em .orq/ronda.md) e os lembretes "
+            "de .orq/crons.md que não existirem. Se faltar algum detalhe, procure na conversa anterior: {transcrito}")
 DIALOGO = re.compile(r"do you want|❯\s*\d\.|^\s*\d\.\s+(yes|no)\b|\(y/n\)|yes, and|allow|approve|permission|"
                      r"trust|plan mode|proceed\?|esc to cancel|enter to confirm|select", re.I | re.M)
 PROMPT = re.compile(r"^[\s│|]*[❯>]\s?(.*?)[\s│|]*$")
@@ -156,7 +160,7 @@ def pronto(t, pedido, cod):
 
 
 def confirmou(transcrito, cod):
-    """A última fala do orquestrador na transcrição é o código? None se não há transcrição legível."""
+    """A última mensagem da transcrição é a do orquestrador com o código? None se não há transcrição legível."""
     try:
         with open(transcrito, "rb") as f:
             f.seek(max(0, os.fstat(f.fileno()).st_size - 4_000_000))
@@ -166,9 +170,13 @@ def confirmou(transcrito, cod):
     for ln in reversed(linhas):
         try:
             d = json.loads(ln)
-            if d.get("type") != "assistant" or d.get("isSidechain"):
+            if d.get("type") not in ("assistant", "user") or d.get("isSidechain") or d.get("isMeta"):
                 continue
             partes = d["message"]["content"]
+            if d["type"] == "user":
+                if isinstance(partes, str) or any(x.get("type") == "text" for x in partes):
+                    return False  # chegou mensagem depois do código: ela se perderia
+                continue
             texto = "".join(x.get("text", "") for x in partes if x.get("type") == "text").strip()
             usou = any(x.get("type") == "tool_use" for x in partes)
         except (ValueError, KeyError, TypeError, AttributeError):
@@ -176,22 +184,43 @@ def confirmou(transcrito, cod):
         if usou:
             return False  # voltou a trabalhar depois do código: o estado salvo ficou velho
         if texto:
-            return LIMPA.sub("", texto) == cod
+            return cod in (LIMPA.sub("", x) for x in texto.splitlines())
     return False
 
 
-def reabre(cwd, exec_session):
-    """Preserva os executores e abre uma conversa nova no orquestrador."""
-    env = dict(os.environ, DEV_SEM_PULL="1", DEV_NOVA="1", ORQ_SESSION=exec_session,
-               DEV_SEM_JANELAS=os.environ.get("ORQ_REVEZAR_SEM_JANELAS", "0"))
-    subprocess.run(["tmux", "detach-client", "-s", exec_session], check=True, capture_output=True, timeout=10)
-    subprocess.run(["tmux", "kill-session", "-t", "orq"], check=True, capture_output=True, timeout=10)
-    subprocess.run([str(HUB_BIN / "dev"), cwd], env=env, check=True, capture_output=True, timeout=60)
+def retoma(pane, arq):
+    """Há /clear sem retomada? Envia quando a conversa nova estiver parada. True = nada mais a fazer agora."""
+    try:
+        p = json.loads(arq.read_text())
+        sid, hora, cwd, transcrito = p["sid"], p["hora"], p["cwd"], p["transcrito"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    d = snapshot(pane)
+    if not d or d["session_id"] == sid:
+        if d and time.time() - hora > 600:  # o /clear não pegou: a mesma conversa recomeça o handoff
+            arq.unlink()
+            (arq.parent / f"{sid}.json").unlink(missing_ok=True)
+        return True
+    if not ocioso(pane)[0]:
+        return True
+    arq.unlink()  # antes do envio: na dúvida, não repete
+    envia(pane, RETOMADA.format(transcrito=transcrito))
+    evento(cwd, "revezamento", "sessão limpa; retomada enviada")
+    return True
 
 
 def main():
     pane = acha_painel()
     if not pane:
+        return
+    dir_ = Path.home() / ".cache/orq-revezar"
+    dir_.mkdir(parents=True, exist_ok=True)
+    lock = open(dir_ / "lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return
+    if retoma(pane, dir_ / "retomada.json"):
         return
     d = snapshot(pane)
     if not d:
@@ -206,13 +235,6 @@ def main():
     if pct is None or not cwd:
         return
     limiar = float(os.environ.get("ORQ_REVEZAR_PCT", 70))
-    dir_ = Path.home() / ".cache/orq-revezar"
-    dir_.mkdir(parents=True, exist_ok=True)
-    lock = open(dir_ / "lock", "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        return
     arq = dir_ / f"{sid}.json"
     try:
         st = json.loads(arq.read_text()) if arq.exists() else {}
@@ -221,9 +243,7 @@ def main():
     except (OSError, ValueError):
         return  # estado corrompido: não reenvia nada
     etapa = st.get("etapa")
-    if etapa == "reabrindo" and time.time() - st.get("hora", 0) > 600:
-        st, etapa = {}, None  # a reabertura falhou e a mesma conversa voltou: recomeça o handoff
-    if etapa not in (None, "pedido", "limpando"):
+    if etapa not in (None, "pedido"):
         return  # feito, enviando (envio interrompido) ou desconhecida
 
     def salva():
@@ -243,7 +263,7 @@ def main():
         if conf is None:
             conf = pronto(t, st["pedido"], st["codigo"])
         if not (conf and mtime() > st.get("mtime", 0)):
-            if not ok or time.time() - st.get("hora", 0) < REPETE:
+            if not livre(t) or time.time() - st.get("hora", 0) < REPETE:
                 return
             evento(cwd, "revezamento", "pedido sem confirmação há 30 min; recomeçando")
             if not st.get("lembrou") and pct >= limiar:
@@ -272,45 +292,33 @@ def main():
         st.update(etapa="enviando", hora=time.time(), mtime=mtime(), codigo=cod,
                   pedido=PEDIDO.format(n=round(pct), cod=cod))
         salva()
-        envia(pane, st["pedido"])
+        tmux("send-keys", "-t", pane, "-l", st["pedido"])
+        # com o painel trabalhando, um diálogo pode abrir no meio do envio: o Enter o aprovaria
+        if DIALOGO.search("\n".join(tela(pane).splitlines()[-15:])):
+            evento(cwd, "revezamento", "diálogo aberto durante o envio; Enter não enviado, apague o texto do painel")
+            arq.unlink()
+            return
+        tmux("send-keys", "-t", pane, "Enter")
         st["etapa"] = "pedido"
         salva()
         evento(cwd, "revezamento", f"contexto em {round(pct)}%: pedi para salvar o estado")
         return
 
-    if etapa == "pedido":
-        if not ok:
-            return
-
-    elif not ok or "[revezamento]" in t:  # estado legado: /clear já foi enviado
+    if not ok:
         return
-
-    # o timer não herda ORQ_SESSION: vale o que o dev gravou na sessão orq
-    exec_session = (tmux("show-environment", "-t", "orq", "ORQ_SESSION").strip().partition("=")[2]
-                    or os.environ.get("ORQ_SESSION") or "crm-dev")
-    if exec_session == "orq" or tmux("display-message", "-p", "-t", pane, "#{session_name}").strip() != "orq":
-        return
-    # Marca antes do primeiro efeito. Uma execução interrompida não pode fechar a sessão nova.
-    st.update(etapa="reabrindo", hora=time.time())
-    salva()
-    try:
-        reabre(cwd, exec_session)
-    except (subprocess.SubprocessError, OSError) as exc:
-        evento(cwd, "revezamento", f"falha ao reabrir o ambiente: {exc}")
-        return
+    # grava antes do /clear: uma execução interrompida não pode deixar a conversa nova sem retomada
+    pendente = dir_ / "retomada.json"
+    pendente.write_text(json.dumps({"sid": sid, "hora": time.time(), "cwd": cwd,
+                                    "transcrito": d.get("transcript_path") or "(caminho não informado)"}))
     st.update(etapa="feito", hora=time.time())
     salva()
-    evento(cwd, "revezamento", "orquestrador recriado com conversa nova")
+    envia(pane, "/clear")
+    for _ in range(int(os.environ.get("ORQ_REVEZAR_TENTATIVAS", 12))):
+        time.sleep(float(os.environ.get("ORQ_REVEZAR_ESPERA", 5)))
+        retoma(pane, pendente)
+        if not pendente.exists():
+            return
 
 
 if __name__ == "__main__":
-    # O timer chama de fora do tmux. Uma chamada manual de um painel precisa
-    # continuar depois que o terminal perde o cliente ou que o painel é fechado.
-    if os.environ.get("TMUX") and sys.argv[1:] != ["--desanexado"]:
-        subprocess.run(
-            [sys.executable, __file__, "--desanexado"],
-            start_new_session=True, check=True,
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
-    else:
-        main()
+    main()
