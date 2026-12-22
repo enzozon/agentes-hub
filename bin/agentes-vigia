@@ -22,6 +22,8 @@ relanca() { # relanca <sessão> <papel> <comando> [nome da conversa do Claude a 
   local p cmd n f sid c
   p="$(tmux list-panes -s -t "$1" -F '#{pane_id} #{@role}' | awk -v r="$2" '$2==r{print $1; exit}')"; [ -n "$p" ] || return 0
   cmd="$(tmux display-message -p -t "$p" '#{pane_current_command}')"; f="$EST/caido-$2"
+  # painel aberto com `bash -c "claude …"`: o tmux informa bash, mas o agente está vivo como filho
+  if pgrep -P "$(tmux display-message -p -t "$p" '#{pane_pid}')" -x "${3%% *}" >/dev/null; then rm -f "$f"; return 0; fi
   case "$cmd" in bash|zsh|sh)
     n=$(( $(cat "$f" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$f"
     if [ "$n" -ge 2 ]; then

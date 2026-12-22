@@ -13,7 +13,7 @@ case "$1" in
   list-panes)
     if [[ "$2" == -a ]]; then printf '%%1\\torquestrador\\n'; else echo dia; fi ;;
   display-message)
-    if [[ "$*" == *session_name* ]]; then echo orq; else echo claude; fi ;;
+    echo "${FAKE_COMANDO:-claude} ${FAKE_PID:-1}" ;;
   capture-pane) cat "$FAKE_TELA"; if [ -f "$FAKE_TELA.2" ]; then cp "$FAKE_TELA.2" "$FAKE_TELA"; rm "$FAKE_TELA.2"; fi ;;
   send-keys) shift; printf '%s\\n' "$*" >> "$FAKE_LOG"
     [[ -z "${FAKE_DIALOGO_NO_ENVIO:-}" ]] || printf 'Do you want to proceed?\\n❯ 1. Yes\\n' > "$FAKE_TELA"
@@ -299,6 +299,21 @@ def test_dialogo_que_abre_durante_o_envio_nao_recebe_enter(tmp_path):
     env["FAKE_DIALOGO_NO_ENVIO"] = "1"
     _roda(env)
     assert not any(x.endswith(" Enter") for x in _log(tmp_path))
+
+
+def test_claude_filho_de_bash_conta_como_vivo(tmp_path):
+    env, _, _ = _ambiente(tmp_path)
+    _roda({**env, "FAKE_COMANDO": "bash", "FAKE_PID": str(os.getpid())})  # sem filho claude: é só um shell
+    assert _pedidos(tmp_path) == []
+    falso = tmp_path / "claude"
+    falso.symlink_to("/usr/bin/sleep")
+    filho = subprocess.Popen([str(falso), "30"])
+    try:
+        _roda({**env, "FAKE_COMANDO": "bash", "FAKE_PID": str(os.getpid())})
+    finally:
+        filho.kill()
+        filho.wait()
+    assert len(_pedidos(tmp_path)) == 1
 
 
 def _fala(*partes):
