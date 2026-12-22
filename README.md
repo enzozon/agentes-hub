@@ -30,7 +30,7 @@ Não há servidor intermediário nem API própria: os agentes são as CLIs ofici
 |---|---|
 | **Fila de tarefas** | Um arquivo Markdown por pedido, um por resultado e uma linha do tempo em JSONL |
 | **Modelo por tarefa** | O nível `leve`, `medio` ou `pesado` escolhe o modelo de cada executor (`config/modelos.toml`) |
-| **Revezamento de contexto** | A 70% do contexto, o orquestrador salva o estado, é limpo e retoma |
+| **Revezamento de contexto** | A partir de 50% do contexto, o orquestrador salva tudo, passa pelas travas, é limpo e retoma |
 | **Vigia** | Relança agentes caídos, reanima parados e repassa tarefas de quem ficou sem cota |
 | **Painéis ao vivo** | TUI no terminal (Textual) e painel web em 3D |
 | **Skills** | `/maestro` (fluxo com portões humanos) e `/orq` (controle dos executores) |
@@ -97,22 +97,49 @@ Executores nunca fazem push nem merge. Pedidos de permissão na tela nunca são 
 
 ### Revezamento de contexto
 
-`bin/orq-revezar` acompanha o contexto do painel do orquestrador pelo snapshot da statusline. A partir de `ORQ_REVEZAR_PCT` (padrão 70):
+`bin/orq-revezar` acompanha o contexto do painel do orquestrador pelo snapshot da statusline. A partir de `ORQ_REVEZAR_PCT` (padrão 50), pede para salvar tudo, confere as travas e só então manda `/clear` na mesma janela:
 
 ```mermaid
 stateDiagram-v2
     [*] --> observando
-    observando --> pedido: contexto em 70% e painel ocioso
-    pedido --> observando: 30 min sem confirmação
-    pedido --> limpando: estado salvo, código confirmado e painel ocioso
+    observando --> pedido: contexto em 50% ou orq-trocar, sem mensagem do Enzo em andamento
+    pedido --> pedido: trava falhou, mensagem nova ou resumo automático (refaz com o motivo)
+    pedido --> limpando: código confirmado e travas conferidas
     limpando --> feito: conversa nova na mesma janela recebe a retomada
     feito --> [*]
 ```
 
-- Só age se o `.orq/estado.md` foi atualizado **e** o orquestrador respondeu com o código único pedido.
-- Não envia nada com rascunho digitado ou com diálogo aberto. Com o painel ocupado, espera até 10 minutos; depois envia assim mesmo, e o Claude lê o pedido ao fim do passo.
-- O revezamento manda `/clear` na mesma janela; as janelas e os executores ficam como estão. A conversa nova recebe o prompt de retomada com o caminho da transcrição anterior. Se a limpeza demorar, a rodada seguinte envia a retomada.
-- Sem confirmação em 30 minutos (por exemplo, a cota acabou logo depois do pedido), avisa e pede de novo com outro código. `ORQ_REVEZAR=0` desliga.
+**Travas, todas antes do `/clear`:**
+
+| Trava | O que confere |
+|---|---|
+| Tarefas | Todo número das cópias das últimas 24 h está na `FILA.md` ou no `FILA-historico.md` |
+| Mensagens | Toda mensagem do Enzo está em `.orq/mensagens.jsonl` como respondida ou ligada a uma tarefa, e a última teve resposta na tela |
+| Agentes | Cada subagente e shell ativo tem no `estado.md` a linha `- agente <id> \| worktree: … \| próximo passo: … \| tarefa: .orq/agentes/<id>.md` |
+| Código | Worktree citado com alteração sem commit tem os arquivos listados no `estado.md` (tarefa viva num painel: basta citar o worktree) |
+| Cópia | `FILA.md`, `estado.md`, `crons.md` e `mensagens.jsonl` copiados juntos para `.orq/fila-copias/` |
+
+**O que não anula mais a troca:** aviso de comando ou de agente depois do código (o script anota no `estado.md`). Mensagem do Enzo depois do código: a sessão responde e o pedido é refeito na rodada seguinte.
+
+**Escada:** 65% repete o pedido e avisa na tela · 75% manda parar tudo e avisa por Telegram · 80% copia os arquivos mesmo sem confirmação. Nunca força o `/clear`. Cada troca que não aconteceu fica em `.orq/revezamentos.jsonl`; a segunda falha seguida avisa por Telegram, e a partir da terceira os pedidos saem a cada 5 minutos.
+
+| Comando | Para quê |
+|---|---|
+| `orq-trocar` | Pede a troca agora e mostra o que falta |
+| `orq-revezar mensagens` | Lista as mensagens sem resposta; `<id>... respondida` ou `<id>... <nº da tarefa>` marca |
+| `orq-revezar confere` | Na sessão nova, compara tudo com a cópia |
+
+Não envia nada com rascunho digitado ou diálogo aberto. `ORQ_REVEZAR=0` desliga só a rodada do `agentes-vigia`; a de 5 s para com `systemctl --user stop orq-revezar`.
+
+**Instalação** (depois do `./install.sh`): copie `systemd/orq-revezar.service` e `systemd/orq-telegram.service` para `~/.config/systemd/user/`, rode `systemctl --user daemon-reload && systemctl --user enable --now orq-revezar.service` e acrescente em `hooks` no `~/.claude/settings.json`:
+
+```json
+"UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "~/.local/bin/orq-hook", "timeout": 10 }] }],
+"PreCompact": [{ "hooks": [{ "type": "command", "command": "~/.local/bin/orq-hook", "timeout": 20 }] }],
+"SessionStart": [{ "matcher": "compact", "hooks": [{ "type": "command", "command": "~/.local/bin/orq-hook", "timeout": 10 }] }]
+```
+
+O hook só age no painel do orquestrador, mascara senha, chave e CPF, e nunca bloqueia a mensagem. Só o `orq-telegram.service` recebe o token.
 
 ### Vigia
 
@@ -187,6 +214,8 @@ orq-status                         # fila e últimos eventos
 | `orq-status [n]` | Tarefas e últimos eventos |
 | `orq-evento <tipo> <texto>` | Registra uma decisão na linha do tempo |
 | `orq-revezar` | Revezamento de contexto do orquestrador |
+| `orq-trocar` | Troca manual de sessão, com as mesmas travas |
+| `orq-hook` | Hook do Claude Code: grava as mensagens e copia os arquivos antes do resumo automático |
 | `agentes-vigia` | Uma rodada do vigia |
 | `agentes-limpar [--tudo]` | Encerra processos órfãos do Codex |
 | `agy-task <id>` / `agy-wait <id>` | Delegação ao `agy` pelo protocolo `.tasks/` |

@@ -1,8 +1,21 @@
 """Revezamento sem perda: mensagem do Enzo, avisos e travas (tmux falso, HOME em tmp)."""
+import importlib.util
 import json
+import os
+import subprocess
+import time
 from datetime import UTC, datetime
+from importlib.machinery import SourceFileLoader
+from types import SimpleNamespace
 
-from test_revezar import _ambiente, _limpou, _pedidos, _prepara_etapa2, _roda, _st
+import pytest
+
+from conftest import RAIZ
+from test_revezar import _ambiente, _envelhece, _limpou, _pedidos, _prepara_etapa2, _roda, _st
+
+_carga = SourceFileLoader("orq_hook", str(RAIZ / "bin/orq-hook"))
+hook = importlib.util.module_from_spec(importlib.util.spec_from_loader("orq_hook", _carga))
+_carga.exec_module(hook)
 
 AVISO = ("<task-notification>\n<task-id>bsh1</task-id>\n<status>completed</status>\n"
          "<summary>Background command \"Espera o CI\" completed</summary>\n</task-notification>")
@@ -77,3 +90,383 @@ def test_defeito2_aviso_de_comando_depois_do_codigo_nao_anula(tmp_path):
     poe(_usuario(st["pedido"]), _fala(st["codigo"]), _usuario(AVISO, "task-notification"), _fala("Anotado."))
     _roda(env)
     assert _limpou(tmp_path) == 1
+
+
+# --- travas: tudo pronto troca; tirando um item de propósito, não troca e o motivo volta no pedido ---
+
+def _git(*a, cwd):
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *a], cwd=cwd, check=True, capture_output=True)
+
+
+def _lanca(id_, prompt):
+    uso = _ferramenta("Agent", prompt=prompt)
+    uso["message"]["content"][0]["id"] = "tu_" + id_
+    return [uso,
+            {"type": "user", "timestamp": _agora(), "message": {"content": [{"type": "tool_result", "tool_use_id": "tu_" + id_, "content": "ok"}]},
+             "toolUseResult": {"status": "async_launched", "agentId": id_, "prompt": prompt}}]
+
+
+@pytest.fixture
+def completo(tmp_path):
+    """Sessão com tarefa, mensagem, agente e worktree, tudo salvo e com o código confirmado."""
+    env, home, proj = _ambiente(tmp_path, pct=60)
+    orq, wt = proj / ".orq", proj / ".worktrees/t7"
+    _git("init", "-q", cwd=proj)
+    (proj / ".gitignore").write_text(".orq/\n.worktrees/\n")
+    _git("add", ".gitignore", cwd=proj)
+    _git("commit", "-qm", "inicio", cwd=proj)
+    _git("worktree", "add", "-q", str(wt), "-b", "t7", cwd=proj)
+    (wt / "novo.py").write_text("x = 1\n")
+    (orq / "fila-copias").mkdir()
+    (orq / f"fila-copias/FILA-{time.strftime('%Y%m%d-%H%M%S', time.localtime(time.time() - 60))}.md").write_text(
+        "| 007 | a |\n| 008 | b |\n| F2 | c |\n")
+    poe = _com_transcricao(tmp_path, home, _usuario("troca a cor do botão"), *_lanca("ag1", "Tarefa t7: faça X"), _fala("Certo."))
+    _roda(env)
+    st = _st(home)
+    (orq / "FILA.md").write_text("| 007 | a, worktree t7 |\n| F2 | c |\n")
+    (orq / "FILA-historico.md").write_text("| 22/12 | 008 | b | no ar |\n")
+    (orq / "estado.md").write_text(f"- agente ag1 | worktree: {wt} | próximo passo: rodar os testes | tarefa: .orq/agentes/ag1.md\n"
+                                   "- t7 sem commit: novo.py\n")
+    poe(_usuario(st["pedido"]), _fala("Salvo.\n\n" + st["codigo"]))
+    # o hook não rodou: o registro é completado pela transcrição quando a mensagem deixa de ser recente
+    (orq / "mensagens.jsonl").write_text(json.dumps({"id": "m1", "ts": 1, "hora": "h", "sid": "s1", "texto": "troca a cor do botão",
+                                                     "situacao": "sem resposta"}) + "\n"
+                                         + json.dumps({"id": "m1", "situacao": "na fila", "tarefa": "007"}) + "\n")
+    return SimpleNamespace(env=env, home=home, proj=proj, orq=orq, wt=wt, poe=poe, tmp=tmp_path, st=st)
+
+
+def test_tudo_salvo_troca_e_copia_os_quatro_arquivos(completo):
+    c = completo
+    _roda(c.env)
+    assert _limpou(c.tmp) == 1
+    nova = max((c.orq / "fila-copias").glob("FILA-*.md")).stem[5:]
+    for nome in ("FILA.md", "estado.md", "crons.md", "mensagens.jsonl"):
+        base, ext = nome.split(".")
+        assert (c.orq / f"fila-copias/{base}-{nova}.{ext}").read_bytes() == (c.orq / nome).read_bytes()
+    assert "Tarefa t7: faça X" in (c.orq / "agentes/ag1.md").read_text()
+    assert '"tipo": "troca"' in (c.orq / "revezamentos.jsonl").read_text()
+
+
+@pytest.mark.parametrize(("tira", "motivo"), [
+    ("tarefa", "tarefa sumiu da .orq/FILA.md e não está no .orq/FILA-historico.md: 008"),
+    ("mensagem", "mensagem do Enzo sem situação no registro"),
+    ("agente", "subagente ag1 ativo não está no .orq/estado.md"),
+    ("agente_sem_passo", "subagente ag1 no .orq/estado.md sem próximo passo"),
+    ("codigo", "worktree t7 tem 1 alteração(ões) sem commit"),
+    ("copia", ".orq/crons.md não existe"),
+])
+def test_trava_barra_quando_falta_um_item(completo, tira, motivo):
+    c = completo
+    estado = (c.orq / "estado.md").read_text()
+    if tira == "tarefa":
+        (c.orq / "FILA-historico.md").unlink()
+    elif tira == "mensagem":
+        (c.orq / "mensagens.jsonl").write_text("")
+        antiga = json.dumps({**_usuario("troca a cor do botão"), "timestamp": "2026-12-22T10:00:00.000Z"}) + "\n"
+        arq = c.tmp / "t.jsonl"
+        arq.write_text(antiga + "".join(arq.read_text().splitlines(keepends=True)[1:]))
+    elif tira == "agente":
+        (c.orq / "estado.md").write_text(estado.replace("ag1", "outro"))
+    elif tira == "agente_sem_passo":
+        (c.orq / "estado.md").write_text(estado.replace("próximo passo: rodar os testes | ", ""))
+    elif tira == "codigo":
+        (c.orq / "estado.md").write_text(estado.replace("novo.py", ""))
+    elif tira == "copia":
+        (c.orq / "crons.md").unlink()
+    _roda(c.env)
+    assert _limpou(c.tmp) == 0 and motivo in _pedidos(c.tmp)[-1]
+    assert motivo in (c.orq / "revezamentos.jsonl").read_text()
+    assert (c.wt / "novo.py").exists()
+
+
+def test_commit_de_salvamento_dispensa_a_lista(completo):
+    c = completo
+    (c.orq / "estado.md").write_text((c.orq / "estado.md").read_text().replace("novo.py", ""))
+    _git("add", "novo.py", cwd=c.wt)
+    _git("commit", "-qm", "salva", cwd=c.wt)
+    _roda(c.env)
+    assert _limpou(c.tmp) == 1
+
+
+def test_agente_que_terminou_nao_e_cobrado(completo):
+    c = completo
+    (c.orq / "estado.md").write_text("t7: novo.py\n")
+    linhas = (c.tmp / "t.jsonl").read_text().splitlines(keepends=True)
+    linhas.insert(3, json.dumps(_usuario(AVISO.replace("bsh1", "ag1"), "task-notification")) + "\n")
+    (c.tmp / "t.jsonl").write_text("".join(linhas))
+    _roda(c.env)
+    assert _limpou(c.tmp) == 1
+
+
+# --- testes obrigatórios da 7.1 ---
+
+def _confirma(poe, st, proj, fala="Respondido.\n\n"):
+    """A sessão salva os arquivos, marca as mensagens e devolve o código."""
+    orq = proj / ".orq"
+    for nome in ("FILA.md", "estado.md"):
+        (orq / nome).write_text(f"# {nome} {st['codigo']}\n")
+    hook.marca(orq, [m["id"] for m in hook.abertas(orq)], "respondida")
+    poe(_usuario(st["pedido"]), _fala(fala + st["codigo"]))
+
+
+def test_mensagem_2_s_antes_do_pedido_e_respondida_e_a_troca_acontece(tmp_path):
+    env, home, proj = _ambiente(tmp_path, pct=70)
+    poe = _com_transcricao(tmp_path, home, _usuario("e o mapa?"))
+    hook.registra(proj / ".orq", "s1", ["e o mapa?"])
+    _roda(env)
+    assert _pedidos(tmp_path) == []
+    poe(_fala("O mapa está na fila."))
+    reg = proj / ".orq/mensagens.jsonl"  # passa o tempo em que a mensagem ainda é recente
+    reg.write_text(json.dumps({**json.loads(reg.read_text()), "ts": time.time() - 11}) + "\n")
+    _roda(env)
+    assert len(_pedidos(tmp_path)) == 1
+    _confirma(poe, _st(home), proj)
+    _roda(env)
+    assert _limpou(tmp_path) == 1 and hook.abertas(proj / ".orq") == []
+
+
+def test_mensagem_18_s_depois_do_codigo_e_respondida_e_a_troca_e_refeita(tmp_path):
+    env, home, proj = _ambiente(tmp_path, pct=70)
+    poe = _com_transcricao(tmp_path, home)
+    _roda(env)
+    _confirma(poe, _st(home), proj)
+    hook.registra(proj / ".orq", "s1", ["nao esta tranquilo"])
+    poe(_usuario("nao esta tranquilo"))
+    _roda(env)
+    assert _limpou(tmp_path) == 0 and len(_pedidos(tmp_path)) == 1
+    poe(_fala("Certo."))
+    reg = proj / ".orq/mensagens.jsonl"
+    reg.write_text(reg.read_text().replace('"ts": 1', '"ts": 1, "z": 1'))
+    _roda(env)  # a rodada seguinte já refaz: 5 s, não 30 min
+    assert len(_pedidos(tmp_path)) == 2 and "já foi respondido" in _pedidos(tmp_path)[-1]
+    _confirma(poe, _st(home), proj)
+    _roda(env)
+    assert _limpou(tmp_path) == 1
+
+
+@pytest.mark.parametrize("origem", ["task-notification", "peer"])
+def test_aviso_depois_do_codigo_troca_e_fica_no_estado(tmp_path, origem):
+    env, home, proj = _ambiente(tmp_path, pct=70)
+    poe = _com_transcricao(tmp_path, home)
+    _roda(env)
+    _confirma(poe, _st(home), proj)
+    aviso = _usuario(AVISO if origem != "peer" else "Another Claude session sent a message", origem)
+    aviso["origin"]["from"] = "ag9"
+    poe(aviso, _ferramenta("Edit", file_path=str(proj / ".orq/estado.md")), _fala("Anotado."))
+    _roda(env)
+    assert _limpou(tmp_path) == 1
+    assert f"- {'ag9' if origem == 'peer' else 'bsh1'} terminou depois do código" in (proj / ".orq/estado.md").read_text()
+
+
+def test_trabalho_novo_num_aviso_depois_do_codigo_refaz_em_1_min(tmp_path):
+    env, home, proj = _ambiente(tmp_path, pct=70)
+    poe = _com_transcricao(tmp_path, home)
+    _roda(env)
+    _confirma(poe, _st(home), proj)
+    poe(_usuario(AVISO, "task-notification"), _ferramenta("Bash", command="gh pr merge"), _fala("Mesclei."))
+    _roda(env)
+    assert _limpou(tmp_path) == 0 and len(_pedidos(tmp_path)) == 1
+    _envelhece(home, hora=time.time() - 61)
+    _roda(env)
+    assert len(_pedidos(tmp_path)) == 2
+
+
+def test_resumo_automatico_com_pedido_pendente_nao_perde_nada_e_refaz(tmp_path):
+    env, home, proj = _ambiente(tmp_path, pct=70)
+    orq = proj / ".orq"
+    poe = _com_transcricao(tmp_path, home)
+    for n in ("FILA.md", "estado.md"):
+        (orq / n).write_text("| 007 | a |\n")
+    _roda(env)
+    hook.registra(orq, "s1", ["pedido no meio"])
+    assert _hook(env, proj, "PreCompact", trigger="auto").returncode == 0
+    assert {f.name.split("-")[0] for f in (orq / "fila-copias").iterdir()} == {"FILA", "estado", "crons", "mensagens"}
+    volta = _hook(env, proj, "SessionStart", source="compact").stdout
+    assert hook.abertas(orq)[0]["id"] in volta and "releia .orq/FILA.md" in volta
+    poe({"type": "system", "subtype": "compact_boundary", "timestamp": _agora()})
+    snap = home / ".cache/agents-dash/claude/s1.json"
+    snap.write_text(json.dumps({**json.loads(snap.read_text()), "context_window": {"used_percentage": 12}}))
+    reg = orq / "mensagens.jsonl"
+    reg.write_text(reg.read_text().replace('"ts": 1', '"ts": 1, "z": 1'))
+    _roda(env)
+    assert len(_pedidos(tmp_path)) == 2 and "resumo automático" in _pedidos(tmp_path)[-1]
+    _confirma(poe, _st(home), proj)
+    (orq / "FILA.md").write_text("| 007 | a |\n| 009 | b |\n")
+    _roda(env)
+    assert _limpou(tmp_path) == 1
+
+
+def _fila_em(orq, texto, quando):
+    (orq / "FILA.md").write_text(texto)
+    os.utime(orq / "FILA.md", (quando, quando))
+
+
+def _evento(orq, quando):
+    with (orq / "eventos.jsonl").open("a") as f:
+        f.write(json.dumps({"ts": quando, "tipo": "resultado", "tarefa": "t1"}) + "\n")
+
+
+@pytest.mark.parametrize("certo", [True, False])
+def test_relogio_voltando_1_4_s_nao_engana_a_validacao(tmp_path, certo):
+    env, home, proj = _ambiente(tmp_path, pct=60)
+    orq, t = proj / ".orq", time.time()
+    poe = _com_transcricao(tmp_path, home)
+    _roda(env)
+    st = _st(home)
+    (orq / "estado.md").write_text("ok")
+    os.utime(orq / "estado.md", (st["hora"] - 1.4, st["hora"] - 1.4))  # salvo depois, com hora de antes do pedido
+    if certo:  # evento, relógio volta, FILA salva depois com hora menor
+        _evento(orq, t)
+        _roda(env)
+        _fila_em(orq, "nova\n", t - 1.4)
+    else:  # FILA salva, relógio volta, evento posterior com hora menor
+        _fila_em(orq, "nova\n", t)
+        _roda(env)
+        _evento(orq, t - 1.4)
+    poe(_usuario(st["pedido"]), _fala(st["codigo"]))
+    _roda(env)
+    assert _limpou(tmp_path) == int(certo)
+    if not certo:
+        assert "último evento de tarefa" in _pedidos(tmp_path)[-1]
+
+
+# --- escada, avisos e troca manual ---
+
+def _sobe(home, pct):
+    snap = home / ".cache/agents-dash/claude/s1.json"
+    snap.write_text(json.dumps({**json.loads(snap.read_text()), "context_window": {"used_percentage": pct}}))
+
+
+def _cru(tmp_path):
+    return (tmp_path / "log").read_text()
+
+
+def test_escada_por_contexto(tmp_path):
+    env, home, proj = _ambiente(tmp_path, pct=52)
+    orq = proj / ".orq"
+    (orq / "FILA.md").write_text("| 007 |\n")
+    (orq / "estado.md").write_text("x\n")
+    _roda(env)
+    for pct, pedidos, telegrama in ((66, 2, 0), (76, 3, 1), (81, 4, 1)):
+        _sobe(home, pct)
+        _envelhece(home, hora=time.time() - 61)
+        _roda(env)
+        assert len(_pedidos(tmp_path)) == pedidos and f"passou de {pct - 1}%" in _pedidos(tmp_path)[-1]
+        assert _cru(tmp_path).count("orq-telegram.service") == telegrama
+        assert _cru(tmp_path).count("aviso\n") == 1
+        assert (orq / "fila-copias").exists() == (pct == 81)
+    assert "PARE tudo" in _pedidos(tmp_path)[-1] and _limpou(tmp_path) == 0
+
+
+def test_duas_falhas_avisam_por_telegram_e_a_terceira_espera(tmp_path):
+    env, home, proj = _ambiente(tmp_path, pct=60)
+    for n in range(1, 5):
+        _roda(env)
+        _envelhece(home, hora=time.time() - 301)
+        assert _cru(tmp_path).count("orq-telegram.service") == int(n > 2)
+    _roda(env)
+    assert len(_pedidos(tmp_path)) == 3
+    linhas = [json.loads(x) for x in (proj / ".orq/revezamentos.jsonl").read_text().splitlines()]
+    assert len(linhas) == 3 and all(x["contexto"] == 60 and x["motivo"] and x["hora"] for x in linhas)
+
+
+def test_troca_manual_pede_abaixo_do_limite_e_diz_o_que_falta(tmp_path):
+    env, home, proj = _ambiente(tmp_path, pct=20)
+    (proj / ".orq/FILA.md").write_text("| 007 |\n")
+    (proj / ".orq/estado.md").write_text("x\n")
+    _com_transcricao(tmp_path, home, *_lanca("ag1", "faça X"))
+    r = subprocess.run([str(RAIZ / "bin/orq-trocar")], env=env, capture_output=True, text=True)
+    assert "pedido de troca enviado" in r.stdout and "subagente ag1 ativo não está no .orq/estado.md" in r.stdout
+    assert len(_pedidos(tmp_path)) == 1 and _limpou(tmp_path) == 0
+    (tmp_path / "tela").write_text("algo\n❯ rascunho\n")
+    _envelhece(home, hora=time.time() - 301)
+    r = subprocess.run([str(RAIZ / "bin/orq-trocar")], env=env, capture_output=True, text=True)
+    assert "esperando a confirmação" in r.stdout
+
+
+def test_confere_na_sessao_nova(completo):
+    c = completo
+    _roda(c.env)
+
+    def confere():
+        return subprocess.run([str(RAIZ / "bin/orq-revezar"), "confere"], env=c.env, cwd=c.proj, capture_output=True, text=True)
+    r = confere()
+    assert r.returncode == 0 and "2 tarefas abertas antes, 2 agora" in r.stdout and "Tudo bate." in r.stdout
+    (c.orq / "FILA.md").write_text("| 007 | t7 |\n")
+    r = confere()
+    assert r.returncode == 1 and "NÃO BATE: tarefa sumiu" in r.stdout and "F2" in r.stdout
+
+
+# --- hook ---
+
+def _hook(env, proj, tipo, **campos):
+    return subprocess.run([str(RAIZ / "bin/orq-hook")], input=json.dumps({"hook_event_name": tipo, "session_id": "s1", "cwd": str(proj), **campos}),
+                          env={**env, "CLAUDE_PROJECT_DIR": str(proj), "TMUX_PANE": "%1", "ORQ_PAINEL": "%1"}, capture_output=True, text=True)
+
+
+def test_hook_grava_mascarado_e_ignora_automaticas(tmp_path):
+    env, _, proj = _ambiente(tmp_path)
+    for texto in ("a senha é abacaxi9 e o CPF 111.222.333-44", AVISO, "/clear", "[revezamento] Contexto em 50%"):
+        r = _hook(env, proj, "UserPromptSubmit", prompt=texto)
+        assert (r.returncode, r.stdout) == (0, "")
+    (m,) = hook.mensagens(proj / ".orq")
+    assert m["texto"] == "a senha é [SENHA] e o CPF [CPF]" and m["situacao"] == "sem resposta"
+    assert (proj / ".orq/mensagens.jsonl").stat().st_mode & 0o077 == 0
+
+
+def test_hook_nao_grava_dentro_do_git_nem_de_outro_painel(tmp_path):
+    env, _, proj = _ambiente(tmp_path)
+    _git("init", "-q", cwd=proj)
+    assert _hook(env, proj, "UserPromptSubmit", prompt="oi").returncode == 0
+    (proj / ".gitignore").write_text(".orq/\n")
+    outro = {**env, "CLAUDE_PROJECT_DIR": str(proj), "TMUX_PANE": "%2", "ORQ_PAINEL": "%1"}
+    subprocess.run([str(RAIZ / "bin/orq-hook")], input=json.dumps({"hook_event_name": "UserPromptSubmit", "prompt": "oi"}),
+                   env=outro, text=True, check=True)
+    assert not (proj / ".orq/mensagens.jsonl").exists()
+
+
+def test_hook_que_falha_nao_bloqueia(tmp_path):
+    env, _, proj = _ambiente(tmp_path)
+    (proj / ".orq/mensagens.jsonl").mkdir()
+    r = _hook(env, proj, "UserPromptSubmit", prompt="oi")
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+    r = subprocess.run([str(RAIZ / "bin/orq-hook")], input="{quebrado", env=env, capture_output=True, text=True)
+    assert r.returncode == 0
+
+
+@pytest.mark.parametrize(("entrada", "saida"), [
+    ("senha: Abc@123", "senha: [SENHA]"),
+    ("a senha da MAPFRE é tulipa", "a senha da MAPFRE é [SENHA]"),
+    ("cpf 11122233344", "cpf [CPF]"),
+    ("API_KEY=abc123", "API_KEY=[SENHA]"),
+    ("use sk-ant-abcdefghijkl", "use [CHAVE]"),
+    ("https://u:p4ss@site.com/x", "https://[SENHA]@site.com/x"),
+    ("commit 2179244338078c286015d38800a334abbb07ab10 da #471", "commit 2179244338078c286015d38800a334abbb07ab10 da #471"),
+    ("troca aos 50% sem perder nada, 22/12/2026", "troca aos 50% sem perder nada, 22/12/2026"),
+])
+def test_mascara(entrada, saida):
+    assert hook.mascara(entrada) == saida
+
+
+def test_marcar_mensagem_exige_tarefa_que_existe(tmp_path):
+    env, _, proj = _ambiente(tmp_path)
+    orq = proj / ".orq"
+    (orq / "FILA.md").write_text("| 007 | a |\n")
+    hook.registra(orq, "s1", ["um", "dois"])
+    a, b = (m["id"] for m in hook.mensagens(orq))
+
+    def marca(*args):
+        return subprocess.run([str(RAIZ / "bin/orq-revezar"), "mensagens", *args], env=env, cwd=proj, capture_output=True, text=True)
+    assert a in marca().stdout and marca(a, "099").returncode == 1 and marca("mxxx", "respondida").returncode == 1
+    assert marca(a, "007").returncode == 0 and marca(b, "respondida").returncode == 0
+    assert hook.abertas(orq) == []
+
+
+def test_textos_enviados_nao_parecem_dialogo():
+    """Se o texto digitado casar com DIALOGO, o Enter nunca sai."""
+    carga = SourceFileLoader("orq_revezar", str(RAIZ / "bin/orq-revezar"))
+    rev = importlib.util.module_from_spec(importlib.util.spec_from_loader("orq_revezar", carga))
+    carga.exec_module(rev)
+    pedido = rev.PEDIDO.format(n=80, motivo="", pare="PARE tudo. ", ativos="nenhum", cod="X")
+    for texto in (pedido, rev.RETOMADA.format(transcrito="/x.jsonl")):
+        assert not rev.DIALOGO.search(texto) and "\n" not in texto

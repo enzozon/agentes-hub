@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""orq-hook — hook do Claude Code no painel do orquestrador. Também é a biblioteca de mensagens e cópias do orq-revezar.
+
+  UserPromptSubmit        grava a mensagem do Enzo em .orq/mensagens.jsonl assim que ela é enviada
+  PreCompact              copia FILA, estado, lembretes e mensagens para .orq/fila-copias/
+  SessionStart (compact)  manda reler os arquivos depois do resumo automático
+
+Nunca bloqueia: qualquer falha vira uma linha em ~/.cache/orq-revezar/hook-erros.log e saída 0.
+"""
+import fcntl
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+ABERTA = "sem resposta"
+# início de mensagens que ninguém digitou: avisos, textos do próprio revezamento e de outras sessões
+AUTOMATICA = re.compile(r"\s*(<task-notification|\[revezamento\]|Sessão nova após revezamento|<system-reminder|<agent-message|"
+                        r"Another Claude session|<local-command|<bash-|\[Request interrupted)")
+COMANDO = re.compile(r"/[\w:-]+$|/(clear|compact|model|effort|fast|resume|config|rename|orq-trocar)\b")
+_VALOR = r"[^\s,;\"'<>|]+"
+MASCARAS = [
+    (re.compile(r"-----BEGIN [^-]+-----.*?(?:-----END [^-]+-----|\Z)", re.S), "[CHAVE]"),
+    (re.compile(r"(?<![\d.])\d{3}[. ]?\d{3}[. ]?\d{3}[-. ]?\d{2}(?!\d)"), "[CPF]"),
+    (re.compile(r"(?i)(\w+://)[^\s/:@]+:[^\s/@]+@"), r"\1[SENHA]@"),
+    (re.compile(r"(?i)\b(bearer)\s+[\w.~+/=-]{8,}"), r"\1 [CHAVE]"),
+    (re.compile(r"\b(?:sk-[\w-]{10,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|xox\w-[\w-]{10,}|AKIA\w{16}|AIza[\w-]{20,}|"
+                r"eyJ[\w-]{8,}\.[\w.-]+|\d{8,10}:[\w-]{30,})"), "[CHAVE]"),
+    # "senha: x", "a senha da MAPFRE é x", "TOKEN=x"
+    (re.compile(r"(?i)((?:senha|password|passwd|secret|segredo|token|api[ _-]?key|chave)[^\n:=]{0,40}?(?:[:=]|\s(?:é|eh)\s)\s*[\"']?)" + _VALOR),
+     r"\1[SENHA]"),
+    # "senha x1y2": sem separador, só quando o valor tem dígito
+    (re.compile(r"(?i)\b(senha|password|token|chave)(\s+)(?=[^\s]*\d)(?!\[)" + _VALOR), r"\1\2[SENHA]"),
+    (re.compile(r"(?<![\w/+=-])(?=[\w+=-]*[a-z])(?=[\w+=-]*[A-Z])(?=[\w+=-]*\d)[\w+=-]{32,}"), "[CHAVE]"),
+]
+
+
+def mascara(texto):
+    for regra, troca in MASCARAS:
+        texto = regra.sub(troca, texto)
+    return texto
+
+
+def automatica(texto):
+    """Texto vazio, aviso automático ou comando sem pedido junto (/clear, /model x)."""
+    t = texto.strip()
+    return not t or bool(AUTOMATICA.match(t) or COMANDO.match(t))
+
+
+@contextmanager
+def _aberto(orq):
+    """Registro aberto para acrescentar, só para o dono e com trava entre o hook e o orq-revezar."""
+    fd = os.open(orq / "mensagens.jsonl", os.O_CREAT | os.O_APPEND | os.O_RDWR, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield f
+
+
+def _poe(f, dados):
+    f.write(json.dumps(dados, ensure_ascii=False) + "\n")
+
+
+def registra(orq, sid, textos, ts=None):
+    """Grava mensagens do Enzo como "sem resposta", já mascaradas. `ts`: hora em que foram enviadas."""
+    ts = ts or time.time()
+    with _aberto(orq) as f:
+        for texto in textos:
+            _poe(f, {"id": "m" + secrets.token_hex(3), "ts": ts, "hora": time.strftime("%d/%m/%Y %H:%M:%S", time.localtime(ts)),
+                     "sid": sid, "texto": mascara(texto), "situacao": ABERTA})
+
+
+def marca(orq, ids, situacao, tarefa=None):
+    with _aberto(orq) as f:
+        for id_ in ids:
+            _poe(f, {"id": id_, "situacao": situacao, "tarefa": tarefa, "ts": time.time()})
+
+
+def mensagens(orq):
+    """Mensagens na ordem de chegada, com a última situação de cada uma."""
+    todas = {}
+    try:
+        linhas = (orq / "mensagens.jsonl").read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return []
+    for ln in linhas:
+        try:
+            d = json.loads(ln)
+            if "texto" in d:
+                todas[d["id"]] = d
+            elif d["id"] in todas:
+                todas[d["id"]].update(situacao=d["situacao"], tarefa=d.get("tarefa"))
+        except (ValueError, KeyError, TypeError):
+            continue
+    return list(todas.values())
+
+
+def abertas(orq):
+    return [m for m in mensagens(orq) if m["situacao"] == ABERTA]
+
+
+def copia_tudo(orq):
+    """Copia FILA, estado, lembretes e mensagens com a mesma data. Falhou um, não fica nenhum. Devolve {nome: cópia}."""
+    dir_ = orq / "fila-copias"
+    dir_.mkdir(exist_ok=True)
+    (orq / "mensagens.jsonl").touch(mode=0o600)
+    data = time.strftime("%Y%m%d-%H%M%S")
+    copias = {}
+    try:
+        for nome in ("FILA.md", "estado.md", "crons.md", "mensagens.jsonl"):
+            base, ext = nome.split(".")
+            destino = dir_ / f"{base}-{data}.{ext}"
+            conteudo = (orq / nome).read_bytes()
+            with os.fdopen(os.open(destino, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as f:
+                copias[nome] = destino
+                f.write(conteudo)
+    except OSError:
+        for c in copias.values():
+            c.unlink(missing_ok=True)
+        raise
+    return copias
+
+
+def _do_orquestrador():
+    pane = os.environ.get("TMUX_PANE")
+    if not pane:
+        return False
+    if os.environ.get("ORQ_PAINEL"):
+        return pane == os.environ["ORQ_PAINEL"]
+    r = subprocess.run(["tmux", "display-message", "-p", "-t", pane, "#{@role}\t#{pane_title}"],
+                       capture_output=True, text=True, timeout=5)
+    papel, _, titulo = r.stdout.strip("\n").partition("\t")
+    # tmux sem resposta: grava. Registro a mais se resolve; mensagem perdida, não
+    return r.returncode != 0 or papel == "orquestrador" or (not papel and "orquestrador" in titulo.lower())
+
+
+def _fora_do_git(orq):
+    git = ["git", "-C", str(orq.parent)]
+    if subprocess.run([*git, "rev-parse", "--git-dir"], capture_output=True, timeout=5).returncode:
+        return True
+    return subprocess.run([*git, "check-ignore", "-q", str(orq / "mensagens.jsonl")], timeout=5).returncode == 0
+
+
+def main():
+    d = json.load(sys.stdin)
+    orq = Path(os.environ.get("CLAUDE_PROJECT_DIR") or d.get("cwd") or ".") / ".orq"
+    if not orq.is_dir() or not _do_orquestrador():
+        return
+    if not _fora_do_git(orq):
+        raise RuntimeError(".orq não está ignorado no git; nada foi gravado")
+    tipo = d.get("hook_event_name")
+    if tipo == "UserPromptSubmit":
+        texto = d.get("prompt") or ""
+        if not automatica(texto):
+            registra(orq, d.get("session_id"), [texto])
+    elif tipo == "PreCompact":
+        copia_tudo(orq)
+        print("Preserve no resumo: tarefas em andamento, agentes e shells ativos com id, e mensagens do Enzo sem resposta.")
+    elif tipo == "SessionStart" and d.get("source") == "compact":
+        ids = ", ".join(m["id"] for m in abertas(orq)) or "nenhuma"
+        print("O contexto acabou de ser resumido automaticamente. Antes de continuar: releia .orq/FILA.md e o ponto de "
+              "controle no topo de .orq/estado.md, rode `orq-revezar confere` (compara com a última cópia em "
+              f".orq/fila-copias/) e responda às mensagens do Enzo sem resposta ({ids}; texto em `orq-revezar mensagens`). "
+              "Não lance nada novo antes disso. A troca de sessão continua pendente e será pedida de novo na primeira pausa.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except BaseException as erro:  # noqa: B036 — hook nunca pode bloquear a mensagem
+        try:
+            log = Path.home() / ".cache/orq-revezar/hook-erros.log"
+            log.parent.mkdir(parents=True, exist_ok=True)
+            with log.open("a") as f:
+                f.write(f"{time.strftime('%d/%m/%Y %H:%M:%S')} {type(erro).__name__}\n")
+        except OSError:
+            pass
+    sys.exit(0)
