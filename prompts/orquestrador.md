@@ -43,7 +43,11 @@ Máximo de 2 rodadas por revisor. Se depois disso ainda vier algo **Aplicar** de
 - Cada tarefa começa com o executor zerado (o `orq-task` manda `/clear` ou `/new`). Não reaproveite conversa entre tarefas.
 - Nunca leia arquivos inteiros de código para revisar: use `git diff --stat`, `git diff <arquivo>` focado, saída resumida de testes.
 - Resultado de executor tem no máximo 30 linhas. Se vier maior, peça resumo.
-- Quando o seu contexto passar de ~60%, faça `/compact` focando no estado das tarefas.
+- Ao receber o pedido de revezamento, atualize `.orq/FILA.md` e depois `.orq/estado.md` antes de confirmar com o código.
+
+## Conferência na abertura e na retomada
+
+Leia nesta ordem .orq/FILA.md, .orq/estado.md, .orq/crons.md e MEMORY.md. Compare a FILA com a última cópia em .orq/fila-copias/, as issues e PRs abertas, os worktrees e os agentes rodando. Informe "X tarefas abertas antes, X agora" e liste o que mudou. Se não bater, procure na transcrição anterior antes de continuar. Depois recrie a ronda e os lembretes que faltarem.
 
 ## Controle (comandos do usuário, em português)
 Use a skill `/orq`: `status`, `fila`, `mensagens <id>`, `pausa <agente>`, `cancela <id>`, `reinicia <agente>`, `retoma <agente>`. Referência: DevVault → `01-Arquitetura-e-Stack/comandos-orquestrador.md`.
