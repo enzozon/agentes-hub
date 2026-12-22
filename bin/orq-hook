@@ -108,7 +108,8 @@ def copia_tudo(orq):
     dir_ = orq / "fila-copias"
     dir_.mkdir(exist_ok=True)
     (orq / "mensagens.jsonl").touch(mode=0o600)
-    data = time.strftime("%Y%m%d-%H%M%S")
+    # milionésimos: duas cópias no mesmo segundo (resumo automático e troca) não podem se barrar
+    data = f"{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() // 1000 % 1_000_000:06d}"
     copias = {}
     try:
         for nome in ("FILA.md", "estado.md", "crons.md", "mensagens.jsonl"):

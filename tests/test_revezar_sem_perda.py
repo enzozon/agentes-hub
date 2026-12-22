@@ -491,3 +491,10 @@ def test_lista_de_agentes_nao_segura_a_troca(monkeypatch):
     assert not rv.ocioso("%0")[0]
     monkeypatch.setattr(rv, "tmux", lambda *a: f"● linha {next(n)}\n❯ \n")  # conversa ainda mudando
     assert not rv.ocioso("%0")[0]
+
+
+def test_duas_copias_no_mesmo_segundo(tmp_path):
+    for n in ("FILA.md", "estado.md", "crons.md"):
+        (tmp_path / n).write_text(n)
+    assert set(hook.copia_tudo(tmp_path).values()).isdisjoint(hook.copia_tudo(tmp_path).values())
+    assert len(list((tmp_path / "fila-copias").iterdir())) == 8
