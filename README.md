@@ -113,10 +113,10 @@ stateDiagram-v2
 
 | Trava | O que confere |
 |---|---|
-| Tarefas | Todo número das cópias das últimas 24 h está na `FILA.md` ou no `FILA-historico.md` |
+| Tarefas | Todo número da última cópia e das cópias das últimas 24 h está na `FILA.md` ou no `FILA-historico.md` |
 | Mensagens | Toda mensagem do Enzo está em `.orq/mensagens.jsonl` como respondida ou ligada a uma tarefa, e a última teve resposta na tela |
 | Agentes | Cada subagente e shell ativo tem no `estado.md` a linha `- agente <id> \| worktree: … \| próximo passo: … \| tarefa: .orq/agentes/<id>.md` |
-| Código | Worktree citado com alteração sem commit tem os arquivos listados no `estado.md` (tarefa viva num painel: basta citar o worktree) |
+| Código | Worktree citado com alteração sem commit tem os arquivos listados no `estado.md` |
 | Cópia | `FILA.md`, `estado.md`, `crons.md` e `mensagens.jsonl` copiados juntos para `.orq/fila-copias/` |
 
 **O que não anula mais a troca:** aviso de comando ou de agente depois do código (o script anota no `estado.md`). Mensagem do Enzo depois do código: a sessão responde e o pedido é refeito na rodada seguinte.
@@ -129,7 +129,7 @@ stateDiagram-v2
 | `orq-revezar mensagens` | Lista as mensagens sem resposta; `<id>... respondida` ou `<id>... <nº da tarefa>` marca |
 | `orq-revezar confere` | Na sessão nova, compara tudo com a cópia |
 
-Não envia nada com rascunho digitado ou diálogo aberto. `ORQ_REVEZAR=0` desliga só a rodada do `agentes-vigia`; a de 5 s para com `systemctl --user stop orq-revezar`.
+Para limpar a conversa, a transcrição precisa estar legível e a confirmação precisa continuar válida até o envio. Antes de dar Enter, o script confere o texto exibido na caixa do Claude. Falha do tmux, rascunho ou diálogo aberto impedem a conclusão da etapa. As esperas prolongadas ficam registradas em `.orq/revezamentos.jsonl` e geram avisos. `ORQ_REVEZAR=0` desliga só a rodada do `agentes-vigia`; a de 5 s para com `systemctl --user stop orq-revezar`.
 
 **Instalação** (depois do `./install.sh`): copie `systemd/orq-revezar.service` e `systemd/orq-telegram.service` para `~/.config/systemd/user/`, rode `systemctl --user daemon-reload && systemctl --user enable --now orq-revezar.service` e acrescente em `hooks` no `~/.claude/settings.json`:
 
