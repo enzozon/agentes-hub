@@ -56,6 +56,7 @@ RETOMADA = ("Sessão nova após revezamento. Rode primeiro `orq-revezar confere`
             "Depois recrie a ronda (cron 17,47 * * * *, texto em .orq/ronda.md) e os lembretes que faltarem.")
 DIALOGO = re.compile(r"do you want|❯\s*\d\.|^\s*\d\.\s+(yes|no)\b|\(y/n\)|yes, and|allow|approve|permission|"
                      r"trust|plan mode|proceed\?|esc to cancel|enter to confirm|select", re.I | re.M)
+AGENTE = re.compile(r"^\s*[●◯○◉]\s")
 PROMPT = re.compile(r"^[\s│|]*[❯>]\s?(.*?)[\s│|]*$")
 LIMPA = re.compile(r"^[│|❯>●⏺•\s]+|[│|\s]+$")
 ANSI = re.compile(r"\x1b\[[\d;:?<>=]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
@@ -65,6 +66,7 @@ OCUPADO_MAX = 600  # ocupado sem trégua: envia assim mesmo, o Claude lê ao fim
 RETOMADA_MAX = 600
 TAREFA_MAX = 7 * 86400
 REPETE = 300  # painel parado e sem confirmação: refaz o pedido
+LIVRE_MAX = 180  # confirmada e o painel ainda ocupado: avisa
 REPETE_OCUPADO = 1800  # trabalhando sem confirmar
 REFAZ = 60  # confirmação anulada por trabalho depois do código
 FRESCA = 10  # segundos até a mensagem recém-enviada aparecer na transcrição
@@ -126,7 +128,10 @@ def tela(pane):
     for ln in tmux("capture-pane", "-p", "-e", "-t", pane).splitlines():
         limpa = ANSI.sub("", ln)
         linhas.append(sem_esmaecido(ln) if PROMPT.match(limpa) else limpa)
-    return "\n".join(linhas)
+    # A lista de agentes embaixo da caixa muda tempo e tokens a cada segundo: com ela na conta, a tela
+    # nunca fica parada (22/12: troca confirmada às 19h49 presa) e a descrição pode parecer diálogo.
+    caixa = max((i for i, ln in enumerate(linhas) if PROMPT.match(ln)), default=len(linhas))
+    return "\n".join(ln for i, ln in enumerate(linhas) if i < caixa or not AGENTE.match(ln))
 
 
 def evento(cwd, tipo, texto):
@@ -833,7 +838,7 @@ def rodada(pane, manual):
         if a["conf"]:
             if not ok:
                 sobe_degrau(cwd, st, pct)
-                if idade >= REPETE and not st.get("avisou_parado"):
+                if idade >= LIVRE_MAX and not st.get("avisou_parado"):
                     st["avisou_parado"] = True
                     motivo = "troca confirmada, mas o painel não fica livre (texto digitado ou diálogo aberto)"
                     registro(orq, "falha", pct, motivo)

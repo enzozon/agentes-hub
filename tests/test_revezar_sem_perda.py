@@ -470,3 +470,24 @@ def test_textos_enviados_nao_parecem_dialogo():
     pedido = rev.PEDIDO.format(n=80, motivo="", pare="PARE tudo. ", ativos="nenhum", cod="X")
     for texto in (pedido, rev.RETOMADA.format(transcrito="/x.jsonl")):
         assert not rev.DIALOGO.search(texto) and "\n" not in texto
+
+
+def test_lista_de_agentes_nao_segura_a_troca(monkeypatch):
+    """22/12: os contadores dos auxiliares mudavam a cada segundo e o painel nunca parecia livre."""
+    carga = SourceFileLoader("orq_revezar_tela", str(RAIZ / "bin/orq-revezar"))
+    rv = importlib.util.module_from_spec(importlib.util.spec_from_loader("orq_revezar_tela", carga))
+    carga.exec_module(rv)
+    n = iter(range(100))
+
+    def painel(caixa="❯ ", meio="● pronto"):
+        return lambda *a: (f"{meio}\n───\n{caixa}\n───\n  auto mode on · ← 2 agents\n\n  ● main\n"
+                           f"  ◯ general-purpose  Select permission rows   17m {next(n)}s · ↓ 248.9k tokens\n")
+    monkeypatch.setenv("ORQ_REVEZAR_INTERVALO", "0")
+    monkeypatch.setattr(rv, "tmux", painel())
+    assert rv.ocioso("%0")[0]
+    monkeypatch.setattr(rv, "tmux", painel(caixa="❯ texto do Enzo"))
+    assert not rv.ocioso("%0")[0]
+    monkeypatch.setattr(rv, "tmux", painel(meio="Do you want to proceed?"))
+    assert not rv.ocioso("%0")[0]
+    monkeypatch.setattr(rv, "tmux", lambda *a: f"● linha {next(n)}\n❯ \n")  # conversa ainda mudando
+    assert not rv.ocioso("%0")[0]
