@@ -102,6 +102,14 @@ def acha_painel():
     return None
 
 
+def claude_vivo(pane):
+    """Claude em primeiro plano, ou filho de um `bash -c "claude …"` (aí o tmux informa só o bash)."""
+    cmd, _, pid = tmux("display-message", "-p", "-t", pane, "#{pane_current_command} #{pane_pid}").strip().partition(" ")
+    if "claude" in cmd.lower():
+        return True
+    return bool(pid) and subprocess.run(["pgrep", "-P", pid, "-x", "claude"], capture_output=True).returncode == 0
+
+
 def snapshot(pane):
     melhor = None
     for f in (Path.home() / ".cache/agents-dash/claude").glob("*.json"):
@@ -225,7 +233,7 @@ def main():
     d = snapshot(pane)
     if not d:
         return
-    if "claude" not in tmux("display-message", "-p", "-t", pane, "#{pane_current_command}").lower():
+    if not claude_vivo(pane):
         return
     pct = (d.get("context_window") or {}).get("used_percentage")
     ws = d.get("workspace") or {}
