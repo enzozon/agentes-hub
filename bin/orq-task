@@ -32,10 +32,16 @@ flock -n "$painel_global" || { echo "orq-task: painel $P em entrega" >&2; exit 1
 CMD="$(tmux display-message -p -t "$P" '#{pane_current_command}')"
 case "$AG:$CMD" in claude:claude|claude:node|codex:codex|codex:node|agy:agy|agy2:agy) ;; *)
   echo "orq-task: o painel '$AG' está rodando '$CMD', não o agente. Use /orq reinicia $AG" >&2; exit 1 ;; esac
-exec 8>>"$D/tarefas/$ID.envio.lock"
-flock -n 8 || { echo "orq-task: tarefa $ID em entrega" >&2; exit 1; }
-exec 9>>"$D/tarefas/.$AG.painel.lock"
-flock -n 9 || { echo "orq-task: painel $AG em entrega" >&2; exit 1; }
+# O repasse empresta os descritores já travados ao subprocesso.
+trava_entrega() {
+  local arquivo="$1" fd="$2"
+  if [[ ! "$fd" =~ ^[0-9]+$ ]] || ! [ "/proc/$$/fd/$fd" -ef "$arquivo" ]; then
+    exec {fd}>>"$arquivo"
+  fi
+  flock -n "$fd" || { echo "orq-task: entrega concorrente ($arquivo)" >&2; exit 1; }
+}
+trava_entrega "$D/tarefas/$ID.envio.lock" "${ORQ_FD_TAREFA:-}"
+trava_entrega "$D/tarefas/.$AG.painel.lock" "${ORQ_FD_PAINEL:-}"
 PENDENTE="$D/tarefas/$ID.entrega-incerta"
 for tentativa in "$D"/tarefas/*.entrega-incerta; do
   [ -e "$tentativa" ] || continue
