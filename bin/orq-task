@@ -28,6 +28,8 @@ T="$D/tarefas/$ID.md"; R="$D/tarefas/$ID.resultado.md"
 NIVEL="$(orq_nivel "$T" "$NIVEL_FLAG")" || exit 2
 if VOLTA="$(orq_limite status "$AG" --orq "$D")"; then
   echo "orq-task: $AG está sem cota até $VOLTA (.orq/limites.json). Use outro agente (bin/orq_limite.py livre)" >&2; exit 3
+else
+  rc=$?; [ "$rc" -eq 1 ] || exit "$rc"
 fi
 if [ -n "$CONFERE_COTA" ]; then
   orq_limite "cota-$AG" "$NIVEL" || { [ $? -ne 3 ] || exit 3; } # só a recusa (3) barra; erro na leitura não

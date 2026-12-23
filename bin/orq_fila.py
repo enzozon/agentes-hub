@@ -307,4 +307,7 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except orq_limite.LimitesInvalidos as erro:
+        sys.exit(str(erro))

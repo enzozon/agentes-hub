@@ -406,11 +406,25 @@ def _lock(orq: Path):
             fcntl.flock(f, fcntl.LOCK_UN)
 
 
+class LimitesInvalidos(ValueError):
+    pass
+
+
 def _ler(orq: Path) -> dict:
+    arquivo = orq / "limites.json"
     try:
-        return json.loads((orq / "limites.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+        estado = json.loads(arquivo.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        if not arquivo.is_symlink():
+            return {}
+        raise LimitesInvalidos(f"{arquivo}: destino ausente") from None
+    except (OSError, ValueError) as erro:
+        raise LimitesInvalidos(f"{arquivo}: leitura inválida ({type(erro).__name__})") from None
+    if not isinstance(estado, dict) or any(
+        not isinstance(e, dict) or not _dt(e.get("volta")) for e in estado.values()
+    ):
+        raise LimitesInvalidos(f"{arquivo}: formato de cotas inválido")
+    return estado
 
 
 def _escrever(orq: Path, estado: dict) -> None:
@@ -707,6 +721,14 @@ def _repassar_cli(orq: Path, argv: list[str], agora: datetime) -> int:
 
 
 def main(argv: list[str]) -> int:
+    try:
+        return _main(argv)
+    except LimitesInvalidos as erro:
+        print(erro, file=sys.stderr)
+        return 2
+
+
+def _main(argv: list[str]) -> int:
     agora = datetime.now().astimezone()
     cmd = argv[0] if argv else ""
     if cmd in ("cota-codex", "cota-claude2") and len(argv) >= 2:

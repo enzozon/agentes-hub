@@ -286,3 +286,11 @@ def test_dica_do_agy_nao_e_permissao(entrega, agente, modo, codigo):
     resultado = envia(modo, agente=agente, processo="agy")
     assert resultado.returncode == codigo, resultado.stderr
     assert (tarefas.parent.parent / "teclas").exists() == (codigo == 0)
+
+
+def test_limites_ilegivel_impede_envio(entrega):
+    tarefas, envia = entrega
+    (tarefas.parent / "limites.json").write_text("{")
+    r = envia("ok")
+    assert r.returncode == 2 and b"limites.json" in r.stderr
+    assert not (tarefas.parent.parent / "chamadas-tmux").exists()
