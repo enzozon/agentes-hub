@@ -237,8 +237,6 @@ def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, 
         if atual != de or (res.exists() and res.stat().st_size) or (t / f"{ide}.cancelada").exists():
             return 3, atual  # já repassada por outro, pronta ou cancelada
         pendente = t / f"{ide}.entrega-incerta"
-        if pendente.exists():
-            return 3, atual
         try:
             ate = int(esp.read_text(encoding="utf-8").strip())
         except (OSError, ValueError):
@@ -263,6 +261,7 @@ def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, 
                     pedido = t / f"{ide}.md"
                     with pedido.open("a", encoding="utf-8") as f:
                         f.write(f"\n\n## Continuação (repasse automático)\n{AVISO_REPASSE.format(de=de)}\n")
+                pendente.unlink(missing_ok=True)  # `de` está sem cota: a dúvida do envio anterior acabou
                 fds = (lk.fileno(), painel.fileno()) if herda_travas else ()
                 if enviar(novo, ide, mesmo, *fds):
                     esp.unlink(missing_ok=True)
@@ -271,13 +270,17 @@ def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, 
                     _evento(orq, novo, ide, "fallback", f"{ide}: {de} → {novo}")
                     notificar(f"{ide}: {de} sem cota → {novo}")
                     return 0, novo
+                if pendente.exists():  # o novo pode ter recebido: fica dono, e o antigo não retoma em paralelo
+                    esp.unlink(missing_ok=True)
+                    if not mesmo:
+                        interromper(de)
+                    _evento(orq, novo, ide, "fallback", f"{ide}: {de} → {novo} (envio sem confirmação)")
+                    notificar(f"{ide}: envio sem confirmação em {novo}; confira o painel")
+                    return 0, novo
                 if ag_arq.read_text(encoding="utf-8").strip() != atual:
                     tmp = ag_arq.with_suffix(".agente.tmp")
                     tmp.write_text(atual + "\n", encoding="utf-8")
                     tmp.replace(ag_arq)
-                if pendente.exists():
-                    notificar(f"{ide}: envio sem confirmação em {novo}; confira o painel antes de repetir")
-                    return 3, atual
         voltas = [v for ag, e in estado.items() if ag != autor and (v := _dt((e or {}).get("volta"))) and v > agora]
         ate = int(min(voltas).timestamp()) if voltas else int(agora.timestamp()) + 3600
         esp.write_text(str(ate), encoding="utf-8")

@@ -43,13 +43,14 @@ trava_entrega() {
 trava_entrega "$D/tarefas/$ID.envio.lock" "${ORQ_FD_TAREFA:-}"
 trava_entrega "$D/tarefas/.$AG.painel.lock" "${ORQ_FD_PAINEL:-}"
 PENDENTE="$D/tarefas/$ID.entrega-incerta"
-for tentativa in "$D"/tarefas/*.entrega-incerta; do
-  [ -e "$tentativa" ] || continue
-  if [ "$tentativa" = "$PENDENTE" ] || [ "$(cat "$tentativa")" = "$AG" ]; then
-    echo "orq-task: confira a entrega no painel antes de remover $tentativa" >&2
+if [ -e "$PENDENTE" ]; then
+  if [ -s "$R" ] || [ -e "$D/tarefas/$ID.cancelada" ]; then
+    rm -f "$PENDENTE"
+  else
+    echo "orq-task: o último envio de $ID ao $(cat "$PENDENTE") não foi confirmado. Olhe o painel: se ele está trabalhando, use orq-wait $ID; se não recebeu, apague $PENDENTE e envie de novo" >&2
     exit 1
   fi
-done
+fi
 for a in "$D"/tarefas/*.agente; do
     [ -e "$a" ] || continue; o="$(basename "$a" .agente)"
     if [ "$o" != "$ID" ] && [ "$(cat "$a")" = "$AG" ] && [ ! -s "$D/tarefas/$o.resultado.md" ] && [ ! -e "$D/tarefas/$o.cancelada" ]; then
@@ -59,10 +60,14 @@ done
 orq_limite limpa "$AG" --orq "$D" || true
 pronto_re() { case "$AG" in codex) echo '^›[[:space:]]*(Ask Codex.*)?$' ;; claude) echo '^❯[[:space:]]*(Try ".*)?$' ;; agy|agy2) echo '^>[[:space:]]*$' ;; esac; }
 espera_pronto() { # até 20 s pelo prompt vazio do agente
-  local _ tela; for _ in $(seq 1 40); do
-    tela="$(tmux capture-pane -p -t "$P" | tail -15)" || return 1
+  # sugestão esmaecida (\e[2m) conta como campo vazio; o Claude põe um espaço inseparável depois do ❯
+  local _ cru tela vazio cor=$'\x1b\\[[0-9;]*m' fraco=$'\x1b\\[([01];)?2m[^\x1b]*' nbsp=$'\xc2\xa0'
+  for _ in $(seq 1 40); do
+    cru="$(tmux capture-pane -e -p -t "$P")" || return 1
+    tela="$(LC_ALL=C sed -E "s/$cor//g; s/$nbsp/ /g; /^[[:space:]]*\$/d" <<<"$cru" | tail -15)"
+    vazio="$(LC_ALL=C sed -E "s/$fraco//g; s/$cor//g; s/$nbsp/ /g; /^[[:space:]]*\$/d" <<<"$cru" | tail -15)"
     if ! grep -qiE "$(ocupado_re)|do you want|allow once|approve|yes, and" <<<"$tela" &&
-       grep -qE "$(pronto_re)" <<<"$tela"; then return 0; fi; sleep 0.5
+       grep -qE "$(pronto_re)" <<<"$vazio"; then return 0; fi; sleep 0.5
   done; echo "orq-task: prompt do $AG indisponível" >&2; return 1
 }
 ocupado_re() { case "$AG" in codex) echo 'esc to interrupt|Working \(' ;; claude) echo 'esc to interrupt' ;; agy|agy2) echo 'esc to cancel' ;; esac; }
@@ -112,21 +117,28 @@ if [ -z "$MANTER" ] || [ -n "$NIVEL_FLAG" ]; then
 fi
 # O agente pode terminar antes da próxima captura. Separe a resposta anterior antes de digitar.
 anterior=""
-restaura_resultado() {
-  if [ -n "$anterior" ] && [ -f "$anterior" ] && [ ! -e "$R" ]; then cp -n -- "$anterior" "$R"; fi
+registra_dono() {
+  printf '%s\n' "$AG" > "$D/tarefas/$ID.agente.tmp"
+  date +%s > "$D/tarefas/$ID.inicio.tmp"
+  mv -- "$D/tarefas/$ID.inicio.tmp" "$D/tarefas/$ID.inicio"
+  mv -- "$D/tarefas/$ID.agente.tmp" "$D/tarefas/$ID.agente"
+  rm -f "$D/tarefas/$ID.registrado"
 }
+encerra_falha() {
+  if [ -e "$PENDENTE" ]; then
+    registra_dono # o agente pode ter recebido: a tarefa fica visível e o resultado antigo não volta
+  elif [ -n "$anterior" ] && [ -f "$anterior" ] && [ ! -e "$R" ]; then
+    cp -n -- "$anterior" "$R"
+  fi
+}
+trap encerra_falha EXIT
 if [ -e "$R" ]; then
   anterior="$(mktemp "$R.anterior.XXXXXXXX")"
   mv -- "$R" "$anterior"
-  trap restaura_resultado EXIT
 fi
 envia "Tarefa $ID do orquestrador. Leia e execute $T . Ao terminar (ou se travar), escreva $R com no máximo 30 linhas: o que mudou, arquivos, testes e resultado, problemas. Não fale com outros agentes: responda só nesse arquivo. [fim:$ID]" "[fim:$ID]"
 trap - EXIT
-printf '%s\n' "$AG" > "$D/tarefas/$ID.agente.tmp"
-date +%s > "$D/tarefas/$ID.inicio.tmp"
-mv -- "$D/tarefas/$ID.inicio.tmp" "$D/tarefas/$ID.inicio"
-mv -- "$D/tarefas/$ID.agente.tmp" "$D/tarefas/$ID.agente"
-rm -f "$D/tarefas/$ID.registrado"
+registra_dono
 TITULO="$(grep -m1 -E '^# ' "$T" | sed 's/^# //' || true)"
 orq_evento "$D" orquestrador "$AG" "$ID" envio "${TITULO:-tarefa $ID}"
 rm -f "$PENDENTE"

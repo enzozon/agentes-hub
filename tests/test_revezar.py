@@ -556,3 +556,8 @@ def test_retomada_rejeita_destino_errado(tmp_path, troca):
     snap.write_text(json.dumps(d))
     _roda(env)
     assert pend.exists() and not _retomadas(tmp_path)
+    vencida = json.loads(pend.read_text())
+    pend.write_text(json.dumps({**vencida, "hora": time.time() - 700}))
+    _roda(env)
+    assert not pend.exists() and len(list(pend.parent.glob("retomada-vencida-*.json"))) == 1
+    assert not _retomadas(tmp_path)

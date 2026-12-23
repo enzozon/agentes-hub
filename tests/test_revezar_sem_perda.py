@@ -1066,6 +1066,18 @@ def test_executor_durante_conferencia(completo, monkeypatch, painel, dono, liber
         assert conferir()  # até o arquivo já descrito depende do dono da tarefa aberta
 
 
+def test_worktree_so_citado_no_pedido_nao_tem_dono(completo, monkeypatch):
+    c, rv = completo, _carrega_revezar()
+    t = c.orq / "tarefas"
+    t.mkdir(exist_ok=True)
+    (t / "r1.inicio").touch()
+    (t / "r1.agente").write_text("codex")
+    (t / "r1.md").write_text(f"Worktree: /x/.worktrees/outro\nNão mexa em {c.wt}\n")
+    monkeypatch.setattr(rv, "tmux", lambda *args: "codex codex")
+    (c.wt / "edicao").touch()
+    assert "edicao" in rv.falta_codigo(c.proj, c.orq, "", (c.orq / "estado.md").read_text())[0]
+
+
 
 
 def test_hook_recupera_cauda_e_preserva_proxima_mensagem(tmp_path):

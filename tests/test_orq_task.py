@@ -19,7 +19,9 @@ def entrega(tmp_path):
 list-panes) echo '%2 codex';;
 display-message) echo codex;;
 capture-pane) if [ -e digitado ] && [ "$MODO" = ok ]; then echo 'Working (esc to interrupt)'
-  elif [ "$MODO" = iniciando ]; then echo iniciando; else echo '› '; fi;;
+  elif [ "$MODO" = iniciando ]; then echo iniciando
+  elif [ "$MODO" = rascunho ]; then echo '› texto do Enzo'
+  else printf '\033[1m›\033[0m\u00a0\033[2mAlguma sugestão\033[0m\n'; yes '' | head -30; fi;;
 send-keys) echo "$*" >> teclas; case "$*" in *'[fim:r1]'*) touch digitado;; esac;;
 esac""",
     }.items():
@@ -35,7 +37,7 @@ esac""",
     return tarefas, envia
 
 
-@pytest.mark.parametrize("modo", ["iniciando", "sem_aceite", "ok"])
+@pytest.mark.parametrize("modo", ["iniciando", "rascunho", "sem_aceite", "ok"])
 def test_entrega_confirmada(entrega, modo):
     t, envia = entrega
     r = envia(modo)
@@ -46,14 +48,19 @@ def test_entrega_confirmada(entrega, modo):
         assert (t / "r1.agente").read_text().strip() == "codex"
     else:
         assert r.returncode == 1
-        assert (t / "r1.resultado.md").read_text() == "anterior"
-        assert not (t / "r1.agente").exists()
         assert not (t.parent / "eventos.jsonl").exists()
         if modo == "sem_aceite":
+            assert not (t / "r1.resultado.md").exists()  # o antigo não passa por novo
+            assert (t / "r1.agente").read_text().strip() == "codex" and (t / "r1.inicio").exists()
             assert any(p.read_text() == "anterior" for p in t.glob("r1.resultado.md.anterior.*"))
             assert (t / "r1.entrega-incerta").read_text().strip() == "codex"
             assert envia("ok").returncode == 1
-        if modo == "iniciando":
+            (t / "r1.resultado.md").write_text("novo")
+            (t.parent.parent / "digitado").unlink()
+            assert envia("ok").returncode == 0 and not (t / "r1.entrega-incerta").exists()
+        else:
+            assert (t / "r1.resultado.md").read_text() == "anterior"
+            assert not (t / "r1.agente").exists()
             assert not (t.parent.parent / "teclas").exists()
 
 

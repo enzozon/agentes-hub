@@ -82,6 +82,7 @@ DEGRAUS = (65, 75, 80)
 ID_FILA = re.compile(r"^\|\s*\**([A-Za-z]{0,3}\d+[a-z]?)\**\s*\|", re.M)
 ID_HISTORICO = re.compile(r"^\|[^|\n]*\|\s*\**([A-Za-z]{0,3}\d+[a-z]?)\**\s*\|", re.M)
 WORKTREE = re.compile(r"(?:~|/)[^\s|`\"'()]*/\.worktrees/[\w.-]*\w")
+LINHA_WORKTREE = re.compile(r"^\W*(?:worktree|clone)\b.*$", re.I | re.M)
 FIM_TAREFA = re.compile(r"<status>\s*(completed|failed|killed|stopped|cancell?ed)", re.I)
 
 
@@ -764,7 +765,7 @@ def falta_codigo(cwd, orq, fila, estado):
         if not mudou:
             continue
         donos = [t for t, pedido in pedidos.items() if wt in
-                 {Path(p).expanduser() for p in WORKTREE.findall(pedido)}]
+                 {Path(p).expanduser() for ln in LINHA_WORKTREE.findall(pedido) for p in WORKTREE.findall(ln)[:1]}]
         sem = [m for m in mudou if not re.search(rf"(?<![\w./-]){re.escape(m)}(?![\w./-])", estado)]
         if registro := executor_do_worktree(wt, orq, donos):
             if registro not in estado.splitlines():
@@ -936,7 +937,12 @@ def retoma(pane, arq):
                 and acha_painel() == pane)
 
     if d and not destino_certo(d):
-        aguarda(cwd, None, "retomada: projeto ou painel diferente do registrado antes da troca")
+        motivo = "retomada: projeto ou painel diferente do registrado antes da troca"
+        if time.time() - hora > RETOMADA_MAX:
+            guardada = arq.with_name(f"retomada-vencida-{int(time.time())}.json")
+            arq.rename(guardada)
+            motivo += f"; envie a retomada à mão ({Path(cwd) / ARQ_RETOMADA}); registro em {guardada}"
+        aguarda(cwd, None, motivo)
         return True
     nova = d and d["session_id"] != sid
     if time.time() - hora > RETOMADA_MAX:

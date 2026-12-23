@@ -214,3 +214,19 @@ def test_repasse_falho_preserva_dono(tmp_path):
 
     assert repassar(orq, "r1", "codex", "", AGORA, falha, lambda _: None, lambda _: None)[0] == 1
     assert dono.read_text().strip() == "codex"
+
+
+def test_repasse_sem_confirmacao_muda_o_dono_e_para_o_antigo(tmp_path):
+    orq = _orq(tmp_path, {"codex": _bloq(AGORA + timedelta(hours=1))}, {"r1": "codex"})
+    f, incerta = Fakes(orq), orq / "tarefas/r1.entrega-incerta"
+    incerta.write_text("codex")  # dúvida de um envio anterior ao próprio codex
+
+    def incerto(ag, ide, manter):
+        assert not incerta.exists()
+        incerta.write_text(ag)
+        (orq / "tarefas/r1.agente").write_text(ag)
+        return False
+
+    assert repassar(orq, "r1", "codex", "", AGORA, incerto, *f.args()[1:]) == (0, "agy")
+    assert f.interrompidos == ["codex"] and len(f.avisos) == 1
+    assert (orq / "tarefas/r1.agente").read_text() == "agy"
