@@ -1029,3 +1029,28 @@ def test_r061_trabalho_apos_codigo_exige_novo_pedido(tmp_path):
     _roda(env)
     assert _limpou(tmp_path) == 0 and len(_pedidos(tmp_path)) == 2
     assert "mudaram depois do código" in _instrucao_pedido(proj)
+
+
+@pytest.mark.parametrize("painel,dono,libera", [("codex codex", "codex", True), ("codex bash", "codex", False),
+                                                ("agy agy", "codex", False), ("codex codex", "", False)])
+def test_executor_durante_conferencia(completo, monkeypatch, painel, dono, libera):
+    c, rv = completo, _carrega_revezar()
+    t = c.orq / "tarefas"
+    t.mkdir(exist_ok=True)
+    (t / "r1.inicio").touch()
+    (t / "r1.md").write_text(f"Clone: {c.wt} (branch teste)")
+    if dono:
+        (t / "r1.agente").write_text(dono)
+    monkeypatch.setattr(rv, "tmux", lambda *args: painel)
+    (c.wt / "edicao").touch()
+    def conferir():
+        return rv.falta_codigo(c.proj, c.orq, "", (c.orq / "estado.md").read_text())
+    assert bool(conferir()) != libera
+    if libera:
+        assert not conferir()
+        assert (c.orq / "estado.md").read_text().count(f"executor codex | worktree: {c.wt} | tarefa: r1") == 1
+    else:
+        (c.wt / "edicao").unlink()
+        assert conferir()  # até o arquivo já descrito depende do dono da tarefa aberta
+
+

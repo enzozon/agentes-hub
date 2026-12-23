@@ -49,8 +49,9 @@ PEDIDO = ("[revezamento] Contexto em {n}%. {motivo}{pare}Não lance nada novo. "
           "ESTADO: confira .orq/estado.md e atualize se houver mudança. Agentes e shells ativos agora: {ativos}. Para cada um, uma linha assim: "
           "- agente <id> | worktree: <caminho ou nenhum> | próximo passo: <texto> | tarefa: .orq/agentes/<id>.md "
           "(esse arquivo já tem o texto completo). Subagente pode não sobreviver à troca: espere terminar ou salve o trabalho dele. "
-          "CÓDIGO: worktree de tarefa ativa com alteração recebe commit local de salvamento, sem push e nunca com .env, segredo "
-          "ou dado real; se não puder, liste os arquivos alterados no estado.md. Nunca descarte alteração. "
+          "CÓDIGO: deixe o executor vivo continuar no worktree da tarefa; a conferência registra o dono no estado.md. "
+          "Nos demais worktrees, salve as alterações em commit local, sem push e nunca com .env, segredo ou dado real. "
+          "Nunca descarte alteração. "
           "Atualize o relatório (artefato). Termine com este código sozinho na última linha. Depois dele não comece nada: "
           "se chegar aviso de comando ou de agente, só anote no .orq/estado.md. Código: {cod}\n\nTranscrição desta sessão: {transcrito}.")
 RETOMADA = ("Sessão nova após revezamento. {motivo}Rode primeiro `orq-revezar confere`: ele compara FILA, mensagens, agentes e worktrees com a "
@@ -708,6 +709,25 @@ def tarefas_abertas(orq):
             yield inicio.stem
 
 
+def executor_do_worktree(wt, orq, donos):
+    if len(donos) != 1:
+        return None
+    tarefa = donos[0]
+    arquivo = orq / "tarefas" / f"{tarefa}.agente"
+    if not arquivo.is_file():
+        return None
+    agente = arquivo.read_text().strip()
+    comandos = {"codex": {"codex", "node"}, "claude": {"claude", "node"}, "agy": {"agy"}, "agy2": {"agy"}}
+    if agente not in comandos:
+        return None
+    paineis = tmux("list-panes", "-s", "-t", os.environ.get("ORQ_SESSION", "crm-dev"),
+                   "-F", "#{@role} #{pane_current_command}") or ""
+    processos = [campos[1] for linha in paineis.splitlines() if len(campos := linha.split()) == 2 and campos[0] == agente]
+    if len(processos) == 1 and processos[0] in comandos[agente]:
+        return f"- executor {agente} | worktree: {wt} | tarefa: {tarefa}"
+    return None
+
+
 def falta_codigo(cwd, orq, fila, estado):
     """Worktree citado na FILA, no estado ou em tarefa aberta, com alteração sem commit e sem lista no estado."""
     try:
@@ -729,7 +749,18 @@ def falta_codigo(cwd, orq, fila, estado):
             mudou.append(ln[3:])
             if "R" in ln[:2] or "C" in ln[:2]:
                 next(campos)
+        if not mudou:
+            continue
+        donos = [t for t, pedido in pedidos.items() if wt in
+                 {Path(p).expanduser() for p in WORKTREE.findall(pedido)}]
         sem = [m for m in mudou if not re.search(rf"(?<![\w./-]){re.escape(m)}(?![\w./-])", estado)]
+        if registro := executor_do_worktree(wt, orq, donos):
+            if registro not in estado.splitlines():
+                with (orq / "estado.md").open("a", encoding="utf-8") as f:
+                    f.write("\n" + registro + "\n")
+            continue
+        if donos and not sem:
+            faltas.append(f"worktree {wt.name} com alterações e sem executor vivo comprovado")
         if sem:
             faltas.append(f"worktree {wt.name} tem {len(sem)} alteração(ões) sem commit e fora do .orq/estado.md: {', '.join(sem[:3])}")
     return faltas
