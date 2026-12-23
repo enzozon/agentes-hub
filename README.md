@@ -204,6 +204,11 @@ orq-wait T1                        # espera e imprime o resultado
 orq-status                         # fila e últimos eventos
 ```
 
+Antes de enviar ao Codex, o `orq-task` consulta a janela de cota de 5 h nas
+sessões locais. Acima de 50% de uso, recusa tarefas pesadas. Acima de 80%,
+só aceita tarefas leves. A recusa informa o horário de renovação e sai com
+código 3. Se a leitura da cota estiver indisponível, avisa no stderr e envia.
+
 ## Comandos
 
 | Comando | Função |
