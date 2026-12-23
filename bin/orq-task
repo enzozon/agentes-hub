@@ -92,7 +92,7 @@ envia() { # envia o texto e confirma que o agente começou; senão, Enter de nov
   [ -z "$marca" ] && return 0
   # prompt longo quebra em várias linhas (e painel pequeno esconde o rodapé): a marca é o FIM do texto,
   # que fica sempre nas últimas linhas do campo de entrada; a prova de envio é o indicador de "trabalhando".
-  for _ in 1 2 3 4 5 6; do
+  for _ in $(seq 1 15); do # o codex leva mais de 12 s para mostrar que começou
     sleep 2
     tela="$(tmux capture-pane -p -t "$P" | { grep -v '^[[:space:]]*$' || true; } | tail -15)"
     [ -s "$R" ] && return 0
