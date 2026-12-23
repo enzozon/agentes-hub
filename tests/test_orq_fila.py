@@ -385,3 +385,17 @@ def test_repasse_pelo_vigia_manda_telegram(orq, ambiente, tmp_path):
     assert [ln[0] for ln in envios()] == ["5"] and (orq / "tarefas/a.repasses").read_text() == "1"
     fila = list((tmp_path / ".cache/orq-revezar/telegram").glob("*.txt"))
     assert [f.read_text().strip() for f in fila] == ["Orquestrador: a: codex sem cota → claude2"]
+
+
+def test_parada_no_limite_acorda_o_orq_wait_e_o_reenvio_zera_a_conta(orq, ambiente):
+    chama, envios = ambiente
+    poe(orq, "a")
+    marcas = [orq / "tarefas" / f"a.{ext}" for ext in ("repasse-limite", "repasses", "aguardando", "vigia")]
+    for m in marcas:
+        m.write_text("2")
+    (orq / "tarefas/a.agente").write_text("codex")
+    r = chama("orq-wait", "a", "60")
+    assert r.returncode == 125 and "2 repasses" in r.stderr
+    assert chama("agentes-vigia").returncode == 0 and envios() == []  # o vigia também não insiste
+    assert chama("orq-task", "codex", "a").returncode == 0 and len(envios()) == 1
+    assert not any(m.exists() for m in marcas)
