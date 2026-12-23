@@ -364,7 +364,9 @@ def _menu(opcoes: int, mensagem=True) -> str:
     itens = ["Stop and wait for limit to reset", "Add funds to continue with extra usage", "Upgrade your plan",
              "Ask your admin to allow extra usage"][:opcoes]
     linhas = "".join(f"  {'❯' if i == 0 else ' '} {i + 1}. {t}\n" for i, t in enumerate(itens))
-    aviso = "  ⎿  You've hit your session limit · resets 11pm\n" if mensagem else ""
+    # hora relativa: fixa em "11pm", o teste falhava entre 23h e 23h30 (limite recém-vencido conta como "já voltou")
+    volta = (datetime.now() + timedelta(hours=2)).strftime("%I:%M%p").lower()
+    aviso = f"  ⎿  You've hit your session limit · resets {volta}\n" if mensagem else ""
     return f"● Bash(pytest)\n{aviso}What do you want to do?\n{linhas}{RODAPE_MENU}"
 
 
