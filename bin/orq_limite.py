@@ -9,6 +9,7 @@ CLI (estado em <.orq>/limites.json; diretório por --orq, $ORQ_DIR ou ./.orq):
   orq_limite.py status <agente> [--orq D]         imprime HH:MM da volta e sai 0 se bloqueado; senão sai 1.
   orq_limite.py cota-codex <nivel>              consulta a janela de 5 h; sai 3 se o nível for recusado.
   orq_limite.py cota-claude2 <nivel>            o mesmo, com a janela de 5 h da conta 2 do Claude.
+  orq_limite.py situacao                          lê a tela inteira no stdin; imprime trabalhando|parado|incerto.
   orq_limite.py nivel <pedido.md>                 imprime o nível escrito no pedido (medio se não houver), sem conferir.
   orq_limite.py volta-min [--excluir a,b] [--orq D]  imprime o epoch da menor volta futura; sai 1 se nenhuma.
   orq_limite.py log <tipo> <resumo>               linha no daily log do DevVault ($ORQ_DEVVAULT); ignora se não existir.
@@ -46,6 +47,7 @@ DEVVAULT_PADRAO = "/mnt/c/Users/user/Documents/DevVault"
 
 SINAIS = re.compile(
     r"hit your (?:session |weekly |usage )?limit|usage limit reached|\d+-hour limit reached"
+    r"|wait for (?:the )?limit to reset"
     r"|RESOURCE_EXHAUSTED|exhausted your capacity|quota (?:limit )?(?:exceeded|exhausted|reached)"
     r"|(?:API Error|HTTP|status|error)[:\s]+429\b|\b429\b.{0,30}(?:Too Many Requests|RESOURCE_EXHAUSTED|rate|quota)"
     r"|rate.?limit(?:ed| exceeded| reached)",
@@ -64,6 +66,7 @@ RECEM_PASSOU = timedelta(minutes=30)  # horário vencido há menos disso = "já 
 
 
 TRABALHANDO = re.compile(r"esc to int|Working \(", re.I)
+PROGRESSO = re.compile(r"…\s*\(\d+[hms]")  # painel estreito corta o "esc to interrupt"; a linha de progresso fica
 MENU_LIMITE = re.compile(r"what do you want to do", re.I)  # menu do Claude ao bater no limite: não é pedido de permissão
 DIALOGO = re.compile(r"do you want|would you like to|allow (?:once|this|command)|approve|\(y/n\)|yes, and", re.I)
 
@@ -73,6 +76,10 @@ def situacao_painel(tela: str) -> str:
     fim = "\n".join([ln for ln in tela.splitlines() if ln.strip()][-20:])
     if TRABALHANDO.search(fim):
         return "trabalhando"
+    if menu_limite_aberto(fim):  # o "Esc to cancel" dele não é agente trabalhando
+        return "parado"
+    if PROGRESSO.search(fim):
+        return "trabalhando"
     limite = SINAIS.search(" ".join(fim.split()))
     if limite and MENU_LIMITE.search(fim):
         return "parado"
@@ -81,6 +88,13 @@ def situacao_painel(tela: str) -> str:
     if re.search(r"esc to can", fim, re.I):  # agy trabalhando; nos diálogos, tratados acima, é só o rodapé
         return "trabalhando"
     return "parado" if limite else "incerto"
+
+
+def menu_limite_aberto(tela: str) -> bool:
+    """Cabeçalho do menu com a opção selecionada logo abaixo: qualquer tecla ali pode escolher algo pago."""
+    fim = "\n".join([ln for ln in tela.splitlines() if ln.strip()][-20:])
+    m = MENU_LIMITE.search(fim)
+    return bool(m and re.search(r"^\s*❯\s*\d\.", fim[m.end():], re.M))
 
 
 def _hora_volta(texto: str, agora: datetime) -> datetime | None:
@@ -535,6 +549,16 @@ def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, 
             tmp.replace(contador)
             interromper(de)  # o antigo retomaria sozinho quando a cota voltar: dois no mesmo worktree
 
+        nivel = pedido_lido.nivel  # tarefa crítica vai com --nivel pesado: a linha errada não impede
+        if nivel not in NIVEIS and not pedido_lido.critica:  # o orq-task recusaria em todos: parece falta de provedor
+            if not esperando:
+                msg = f"{ide}: não repassei, nível inválido '{nivel}' no pedido (leve|medio|pesado)"
+                _evento(orq, "orquestrador", ide, "fallback", msg)
+                notificar(msg)
+            ate = int(agora.timestamp()) + 60
+            esp.write_text(str(ate), encoding="utf-8")
+            return 1, str(ate)
+
         avisado = incerto = False
         while (novo := proximo_livre(estado, agora, exc, ordem)):
             exc.add(novo)
@@ -647,6 +671,10 @@ def _repassar_cli(orq: Path, argv: list[str], agora: datetime) -> int:
             for k in (["Escape"], ["-l", "/clear"], ["Enter"]):
                 subprocess.run(["tmux", "send-keys", "-t", pane, *k])
                 time.sleep(1)
+                if k == ["Escape"]:  # o menu de limite não fechou: nada se digita nele
+                    r = subprocess.run(["tmux", "capture-pane", "-p", "-t", pane], capture_output=True, text=True, errors="replace")
+                    if menu_limite_aberto(r.stdout):
+                        return
 
     avisos = []
 
@@ -674,6 +702,9 @@ def main(argv: list[str]) -> int:
     cmd = argv[0] if argv else ""
     if cmd in ("cota-codex", "cota-claude2") and len(argv) >= 2:
         return _checa_cota(cmd.removeprefix("cota-"), argv[1], agora)
+    if cmd == "situacao":
+        print(situacao_painel(sys.stdin.read()))
+        return 0
     if cmd == "nivel" and len(argv) >= 2:
         print(nivel_do_pedido(Path(argv[1]).read_text(encoding="utf-8", errors="replace")))
         return 0

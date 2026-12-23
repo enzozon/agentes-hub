@@ -1,8 +1,13 @@
 """Fallback de cota sem orq-wait: orq_limite.repassar (usado pelo agentes-vigia e pelo orq-wait) e o painel."""
 import json
+import os
+import subprocess
 import threading
 import time
 from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
 
 import orq_limite
 from conftest import agents_dash, render_texto
@@ -348,3 +353,128 @@ def test_situacao_do_painel():
         "": "incerto", "user@host:~$ \n": "incerto", "❯ \n": "incerto",
     }.items():
         assert orq_limite.situacao_painel(tela) == esperado, tela
+
+
+# ---------------------------------------------------------------- menu de limite do Claude: nunca digitar dentro dele
+RAIZ = Path(__file__).resolve().parent.parent
+RODAPE_MENU = "Enter to confirm · Esc to cancel\n"
+
+
+def _menu(opcoes: int, mensagem=True) -> str:
+    itens = ["Stop and wait for limit to reset", "Add funds to continue with extra usage", "Upgrade your plan",
+             "Ask your admin to allow extra usage"][:opcoes]
+    linhas = "".join(f"  {'❯' if i == 0 else ' '} {i + 1}. {t}\n" for i, t in enumerate(itens))
+    aviso = "  ⎿  You've hit your session limit · resets 11pm\n" if mensagem else ""
+    return f"● Bash(pytest)\n{aviso}What do you want to do?\n{linhas}{RODAPE_MENU}"
+
+
+def _vigia(tmp_path, tela: str, limites: dict, rodadas=8, agente="claude"):
+    """Roda o vigia com um tmux de mentira que mostra sempre `tela`; devolve (orq, teclas enviadas)."""
+    orq = _orq(tmp_path, limites, {"r1": agente})
+    inicio = orq / "tarefas/r1.inicio"
+    inicio.touch()
+    os.utime(inicio, (0, 0))
+    est = tmp_path / ".config/agentes-hub"
+    est.mkdir(parents=True)
+    (est / "ultimo-dev").write_text(str(tmp_path))
+    (tmp_path / "tela").write_text(tela)
+    fake = tmp_path / "tmux"
+    fake.write_text(f"""#!/bin/bash
+case "$1" in
+  list-panes) echo '%9 {agente}';;
+  capture-pane) cat {tmp_path}/tela;;
+  display-message) case "$*" in *pane_pid*) echo 999999999;; *) echo claude;; esac;;
+  send-keys) echo "${{@:4}}" >> {tmp_path}/teclas;;
+esac
+""")
+    fake.chmod(0o755)
+    env = {"HOME": str(tmp_path), "ORQ_REVEZAR": "0", "ORQ_SESSION": "teste", "ORQ_DEVVAULT": "",
+           "PATH": f"{tmp_path}:/usr/bin:/bin"}
+    for _ in range(rodadas):
+        subprocess.run([RAIZ / "bin/agentes-vigia"], cwd=tmp_path, env=env, check=True, capture_output=True, timeout=60)
+    teclas = tmp_path / "teclas"
+    return orq, teclas.read_text().splitlines() if teclas.exists() else []
+
+
+def _outros_sem_cota() -> dict:
+    volta = datetime.now().astimezone() + timedelta(hours=3)
+    return {ag: _bloq(volta) for ag in ("codex", "agy", "agy2", "claude2")}
+
+
+@pytest.mark.parametrize("mensagem", [True, False])
+@pytest.mark.parametrize("opcoes", [2, 3, 4])
+def test_vigia_no_menu_de_limite_registra_repassa_e_nao_digita(tmp_path, opcoes, mensagem):
+    orq, teclas = _vigia(tmp_path, _menu(opcoes, mensagem), _outros_sem_cota())
+    assert teclas == []
+    assert "claude" in json.loads((orq / "limites.json").read_text())
+    assert (orq / "tarefas/r1.aguardando").exists()
+
+
+def test_vigia_nao_digita_no_menu_cujo_limite_ja_venceu(tmp_path):
+    """Mesma tela já registrada: o detecta recusa, e ainda assim nada entra no menu."""
+    tela = _menu(3)
+    vencido = _bloq(datetime.now().astimezone() - timedelta(minutes=1))
+    vencido["tela"] = orq_limite._hash_tela("\n".join(tela.splitlines()[-15:]) + "\n")
+    assert _vigia(tmp_path, tela, {"claude": vencido})[1] == []
+
+
+def test_vigia_nao_digita_em_menu_desconhecido(tmp_path):
+    tela = "Pick one\n❯ 1. Primeiro\n  2. Segundo\n" + RODAPE_MENU
+    assert _vigia(tmp_path, tela, {})[1] == []
+
+
+def test_vigia_pedido_de_permissao_nao_vira_limite(tmp_path):
+    tela = "Bash(curl) -> HTTP 429 Too Many Requests\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n" + RODAPE_MENU
+    orq, teclas = _vigia(tmp_path, tela, _outros_sem_cota())
+    assert teclas == [] and "claude" not in json.loads((orq / "limites.json").read_text())
+    assert (tmp_path / ".config/agentes-hub/parado-r1").read_text().split() == ["0", "avisado"]
+
+
+def test_interromper_nao_digita_se_o_menu_continua_aberto(tmp_path, monkeypatch):
+    orq = _orq(tmp_path, {"claude": _bloq(datetime.now().astimezone() + timedelta(hours=1))}, {"r1": "claude"})
+    teclas = []
+
+    def run(cmd, **kw):
+        if cmd[1] == "send-keys":
+            teclas.append(cmd[4:])
+        saida = {"list-panes": "%9 claude\n", "capture-pane": _menu(3)}.get(cmd[1], "")
+        return subprocess.CompletedProcess(cmd, 0, saida, "")
+
+    monkeypatch.setattr(orq_limite.subprocess, "run", run)
+    monkeypatch.setattr(orq_limite.time, "sleep", lambda s: None)
+    monkeypatch.setattr(orq_limite, "roda_orq_task", lambda *a: 0)
+    monkeypatch.setenv("ORQ_DEVVAULT", "")
+    assert orq_limite.main(["repassa", "r1", "--de", "claude", "--orq", str(orq)]) == 0
+    assert teclas == [["Escape"]]
+
+
+def test_progresso_com_rodape_cortado_e_trabalhando():
+    limite = "HTTP 429 Too Many Requests\n"
+    for progresso in ("✻ Cooking… (2m 13s · ↓ 4k tokens)\n", "· Thinking… (45s)\n"):
+        tela = limite + progresso + "❯ \n  ⏵⏵ auto mode on · PR #41 · es…\n"
+        assert orq_limite.situacao_painel(tela) == "trabalhando", progresso
+
+
+def test_menu_de_limite_abaixo_de_progresso_antigo_e_parado():
+    assert orq_limite.situacao_painel("✻ Cooking… (2m 13s)\n" + _menu(2)) == "parado"
+
+
+@pytest.mark.parametrize("rodape", ["esc to int…", "esc to canc"])
+def test_vigia_e_orq_wait_usam_a_mesma_situacao(tmp_path, rodape):
+    """Rodapé cortado que a função aceita: nem o vigia nem o orq-lib.sh registram limite."""
+    tela = f"HTTP 429 Too Many Requests\n⠋ Gerando\n❯ \nx\ny\nz\nw\n  {rodape}\n"
+    orq, _ = _vigia(tmp_path, tela, {}, rodadas=1)
+    assert json.loads((orq / "limites.json").read_text()) == {}
+    env = {"HOME": str(tmp_path), "ORQ_SESSION": "teste", "ORQ_DEVVAULT": "", "PATH": f"{tmp_path}:/usr/bin:/bin"}
+    subprocess.run(["bash", "-c", f'. "{RAIZ}/bin/orq-lib.sh"; orq_checa_limite "{orq}" claude r1'], env=env,
+                   capture_output=True, timeout=60)
+    assert json.loads((orq / "limites.json").read_text()) == {}
+
+
+def test_nivel_invalido_avisa_o_erro_real_uma_vez(tmp_path):
+    orq = _orq(tmp_path, {"codex": _bloq(AGORA + timedelta(hours=1))}, {"r1": "codex"})
+    (orq / "tarefas/r1.md").write_text("# r1\nnivel: enorme\n")
+    f = Fakes(orq)
+    for minuto in (0, 2, 4):
+        assert repassar(orq, "r1", "codex", "", AGORA + timedelta(minutes=minuto), *f.args())[0] == 1
+    assert f.envios == [] and len(f.avisos) == 1 and "nível inválido 'enorme'" in f.avisos[0]
