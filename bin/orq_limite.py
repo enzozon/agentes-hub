@@ -7,6 +7,7 @@ CLI (estado em <.orq>/limites.json; diretório por --orq, $ORQ_DIR ou ./.orq):
   orq_limite.py limpa <agente> [--forcar] [--orq D] remove entrada vencida do agente (--forcar: qualquer uma).
   orq_limite.py livre [--excluir a,b] [--orq D]   imprime o próximo agente livre ou sai 1.
   orq_limite.py status <agente> [--orq D]         imprime HH:MM da volta e sai 0 se bloqueado; senão sai 1.
+  orq_limite.py cota-codex <nivel>              consulta a janela de 5 h; sai 3 se o nível for recusado.
   orq_limite.py volta-min [--excluir a,b] [--orq D]  imprime o epoch da menor volta futura; sai 1 se nenhuma.
   orq_limite.py log <tipo> <resumo>               linha no daily log do DevVault ($ORQ_DEVVAULT); ignora se não existir.
   orq_limite.py repassa <id> --de <agente> [--autor a] [--orq D]
@@ -17,6 +18,7 @@ Só stdlib.
 """
 from __future__ import annotations
 
+from collections.abc import Iterator
 from contextlib import contextmanager
 import fcntl
 import hashlib
@@ -25,7 +27,7 @@ import os
 import re
 import sys
 import time
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -111,6 +113,90 @@ def _dt(v) -> datetime | None:
         except (TypeError, ValueError):
             return None
     return dt.astimezone() if dt.tzinfo is None else dt
+
+
+def _linhas_reversas(arquivo: Path) -> Iterator[bytes]:
+    with arquivo.open("rb") as f:
+        pos = f.seek(0, os.SEEK_END)
+        fragmentos = []
+        while pos:
+            tamanho = min(pos, 64 * 1024)
+            pos -= tamanho
+            f.seek(pos)
+            linhas = f.read(tamanho).split(b"\n")
+            if len(linhas) > 1:
+                fragmentos.append(linhas.pop())
+                yield b"".join(reversed(fragmentos))
+                yield from reversed(linhas[1:])
+                fragmentos.clear()
+            fragmentos.append(linhas[0])
+        yield b"".join(reversed(fragmentos))
+
+
+def _ultima_cota_sessao(arquivo: Path) -> tuple[datetime, float, datetime] | None:
+    try:
+        for linha in _linhas_reversas(arquivo):
+            if b'"rate_limits"' not in linha:
+                continue
+            try:
+                evento = json.loads(linha)
+            except (ValueError, RecursionError):
+                continue
+            payload = evento.get("payload") if isinstance(evento, dict) else None
+            limites = payload.get("rate_limits") if isinstance(payload, dict) else None
+            if not isinstance(limites, dict) or limites.get("primary") is None:
+                continue
+            for nome in ("primary", "secondary"):
+                janela = limites.get(nome)
+                if not isinstance(janela, dict) or janela.get("window_minutes") != 300:
+                    continue
+                uso, reset = janela.get("used_percent"), janela.get("resets_at")
+                if type(uso) not in (int, float) or not 0 <= uso < float("inf"):
+                    continue
+                if type(reset) not in (int, float):
+                    continue
+                ts = _dt(evento.get("timestamp"))
+                if ts is None:
+                    continue
+                try:
+                    volta = datetime.fromtimestamp(reset, UTC).astimezone()
+                except (OSError, OverflowError, ValueError):
+                    continue
+                return ts, uso, volta
+    except OSError:
+        pass
+    return None
+
+
+def uso_codex_5h(sessoes: Path, agora: datetime) -> tuple[float, datetime] | None:
+    """Retorna o uso e a volta da janela de 5 h mais recente, por horário do registro."""
+    mais_recente = None
+    try:
+        for arquivo in sessoes.glob("*/*/*/*.jsonl"):
+            cota = _ultima_cota_sessao(arquivo)
+            if cota is not None and (mais_recente is None or cota[0] > mais_recente[0]):
+                mais_recente = cota
+    except OSError:
+        pass
+    if mais_recente is None:
+        return None
+    _, uso, volta = mais_recente
+    return (0 if volta <= _dt(agora) else uso), volta
+
+
+def _checa_cota_codex(nivel: str, agora: datetime) -> int:
+    codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    cota = uso_codex_5h(codex_home / "sessions", agora)
+    if cota is None:
+        print("orq-task: aviso — cota de 5 h do codex indisponível; seguindo com o envio", file=sys.stderr)
+        return 0
+    uso, volta = cota
+    if (uso > 80 and nivel != "leve") or (uso > 50 and nivel == "pesado"):
+        opcao = "leve" if uso > 80 else "leve ou medio"
+        print(f"orq-task: codex usou {uso:g}% da cota de 5 h (volta às {volta:%H:%M}). "
+              f"Aguarde, use outro agente ou reenvie com nível {opcao} se couber à tarefa.", file=sys.stderr)
+        return 3
+    return 0
 
 
 def proximo_livre(estado: dict, agora: datetime, excluir: set[str]) -> str | None:
@@ -333,6 +419,8 @@ def _repassar_cli(orq: Path, argv: list[str], agora: datetime) -> int:
 def main(argv: list[str]) -> int:
     agora = datetime.now().astimezone()
     cmd = argv[0] if argv else ""
+    if cmd == "cota-codex" and len(argv) >= 2:
+        return _checa_cota_codex(argv[1], agora)
     if cmd == "log" and len(argv) >= 3:
         vault = os.environ.get("ORQ_DEVVAULT", DEVVAULT_PADRAO).strip()
         if vault:

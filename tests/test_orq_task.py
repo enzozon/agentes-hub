@@ -1,6 +1,8 @@
 import fcntl
+import json
 import os
 import subprocess
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from conftest import RAIZ
@@ -15,7 +17,8 @@ def entrega(tmp_path):
     (tarefas / "r1.resultado.md").write_text("anterior")
     for nome, script in {
         "sleep": "exit 0",
-        "tmux": """case "$1" in
+        "tmux": """echo "$*" >> chamadas-tmux
+case "$1" in
 list-panes) echo '%2 codex';;
 display-message) echo codex;;
 capture-pane) if [ -e digitado ] && [ "$MODO" = ok ]; then echo 'Working (esc to interrupt)'
@@ -31,10 +34,11 @@ esac""",
         p.write_text("#!/bin/bash\n" + script)
         p.chmod(0o755)
 
-    def envia(modo):
+    def envia(modo, *args):
         env = {**os.environ, "PATH": f"{tmp_path}:/usr/bin:/bin", "MODO": modo,
-               "ORQ_VAULTS": str(tmp_path), "ORQ_SESSION": "teste", "HOME": str(tmp_path)}
-        return subprocess.run([RAIZ / "bin/orq-task", "codex", "r1", "--manter-contexto"],
+               "ORQ_VAULTS": str(tmp_path), "ORQ_SESSION": "teste", "HOME": str(tmp_path),
+               "CODEX_HOME": str(tmp_path / ".codex")}
+        return subprocess.run([RAIZ / "bin/orq-task", "codex", "r1", "--manter-contexto", *args],
                               cwd=tmp_path, env=env, capture_output=True)
     return tarefas, envia
 
@@ -96,3 +100,83 @@ def test_vigia_avisa_painel_ausente_uma_vez(tmp_path, entrega):
         subprocess.run([RAIZ / "bin/agentes-vigia"], cwd=tmp_path, env=env, check=True)
     avisos = (tmp_path / ".local/state/agentes-hub/erros.jsonl").read_text().splitlines()
     assert len(avisos) == 1 and "agy2" in avisos[0] and "r1" in avisos[0]
+
+
+
+def registro_cota(agora, uso, *, minutos=300, reset=None, secundaria=False):
+    janela = {"window_minutes": minutos, "used_percent": uso,
+              "resets_at": int((reset or agora + timedelta(hours=1)).timestamp())}
+    limites = {"primary": {"window_minutes": 10080}, "secondary": janela} if secundaria else {"primary": janela}
+    return {"timestamp": agora.isoformat(), "payload": {"type": "token_count", "rate_limits": limites}}
+
+
+def escreve_sessao(tmp_path, nome, *registros):
+    pasta = tmp_path / ".codex/sessions/2026/12/23"
+    pasta.mkdir(parents=True, exist_ok=True)
+    arquivo = pasta / nome
+    arquivo.write_text("".join(json.dumps(r) + "\n" if isinstance(r, dict) else r for r in registros))
+    return arquivo
+
+
+@pytest.mark.parametrize(("uso", "nivel", "codigo"), [
+    (49, "pesado", 0), (50, "pesado", 0), (51, "pesado", 3), (51, "medio", 0),
+    (80, "medio", 0), (81, "pesado", 3), (81, "medio", 3), (81, "leve", 0),
+])
+def test_cota_antes_de_tocar_no_painel_ou_arquivos(tmp_path, entrega, uso, nivel, codigo):
+    tarefas, envia = entrega
+    agora = datetime.now(UTC)
+    reset = agora + timedelta(hours=1)
+    escreve_sessao(tmp_path, "a.jsonl", registro_cota(agora, uso, reset=reset, secundaria=True))
+    escreve_sessao(tmp_path, "z.jsonl", registro_cota(agora - timedelta(minutes=1), 95))
+    (tarefas / "r1.md").write_text(f"# exemplo\nnivel: {nivel}\n")
+    exclude = tmp_path / ".git/info/exclude"
+    anterior = exclude.read_bytes()
+
+    resultado = envia("ok")
+
+    assert resultado.returncode == codigo
+    if codigo == 3:
+        assert f"{uso}%".encode() in resultado.stderr
+        assert reset.astimezone().strftime("%H:%M").encode() in resultado.stderr
+        assert b"use outro agente" in resultado.stderr
+        assert not (tmp_path / "chamadas-tmux").exists()
+        assert not (tmp_path / ".cache").exists()
+        assert not (tarefas.parent / "eventos.jsonl").exists()
+        assert exclude.read_bytes() == anterior
+        assert {p.name for p in tarefas.iterdir()} == {"r1.md", "r1.resultado.md"}
+        assert (tarefas / "r1.resultado.md").read_text() == "anterior"
+    else:
+        assert (tarefas / "r1.agente").read_text().strip() == "codex"
+
+
+def test_cota_vencida_ignora_registro_nulo_e_linha_truncada(tmp_path, entrega):
+    _, envia = entrega
+    agora = datetime.now(UTC)
+    vencido = registro_cota(agora - timedelta(minutes=10), 99, reset=agora - timedelta(minutes=1))
+    nulo = registro_cota(agora, 99, secundaria=True)
+    nulo["payload"]["rate_limits"]["primary"] = None
+    linha_grande = json.dumps({"payload": {"text": "x" * (180 * 1024)}}) + "\n"
+    escreve_sessao(tmp_path, "a.jsonl", vencido, linha_grande, nulo, '{"payload":{"rate_limits":')
+    resultado = envia("ok", "--nivel", "pesado")
+    assert resultado.returncode == 0
+    assert resultado.stderr == b""
+
+
+@pytest.mark.parametrize("fonte", ["sem_sessao", "truncado", "sem_janela"])
+def test_cota_indisponivel_avisa_e_envia(tmp_path, entrega, fonte):
+    _, envia = entrega
+    if fonte == "truncado":
+        escreve_sessao(tmp_path, "a.jsonl", '{"payload":{"rate_limits":')
+    elif fonte == "sem_janela":
+        escreve_sessao(tmp_path, "a.jsonl", registro_cota(datetime.now(UTC), 99, minutos=10080))
+    resultado = envia("ok", "--nivel", "pesado")
+    assert resultado.returncode == 0
+    assert "cota de 5 h do codex indisponível" in resultado.stderr.decode()
+
+
+def test_erro_inesperado_na_leitura_da_cota_nao_trava(tmp_path, entrega):
+    _, envia = entrega
+    p = tmp_path / "python3"
+    p.write_text('#!/bin/bash\ncase "$*" in *cota-codex*) exit 1;; esac\nexec /usr/bin/python3 "$@"\n')
+    p.chmod(0o755)
+    assert envia("ok", "--nivel", "pesado").returncode == 0

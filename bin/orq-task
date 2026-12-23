@@ -15,13 +15,22 @@ while [ $# -gt 0 ]; do case "$1" in
   --nivel) NIVEL_FLAG="${2:?$USO}"; shift 2 ;;
   *) echo "$USO" >&2; exit 2 ;; esac; done
 case "$AG" in claude|codex|agy|agy2) ;; *) echo "agente inválido: $AG" >&2; exit 2 ;; esac
-D="$(orq_dir)"; T="$D/tarefas/$ID.md"; R="$D/tarefas/$ID.resultado.md"
+if [ "$AG" = codex ]; then
+  D="$(orq_raiz)/.orq" # orq_dir pode criar diretórios e alterar info/exclude
+else
+  D="$(orq_dir)"
+fi
+T="$D/tarefas/$ID.md"; R="$D/tarefas/$ID.resultado.md"
 [ -f "$T" ] || { echo "orq-task: $T não existe" >&2; exit 1; }
 NIVEL="$(orq_nivel "$T" "$NIVEL_FLAG")" || exit 2
-IFS=$'\t' read -r MODELO TROCA < <(orq_modelo "$AG" "$NIVEL") || true
 if VOLTA="$(orq_limite status "$AG" --orq "$D")"; then
   echo "orq-task: $AG está sem cota até $VOLTA (.orq/limites.json). Use outro agente (bin/orq_limite.py livre)" >&2; exit 3
 fi
+if [ "$AG" = codex ]; then
+  orq_limite cota-codex "$NIVEL" || { [ $? -ne 3 ] || exit 3; } # só a recusa (3) barra; erro na leitura não
+  orq_dir >/dev/null
+fi
+IFS=$'\t' read -r MODELO TROCA < <(orq_modelo "$AG" "$NIVEL") || true
 P="$(orq_painel "$AG")"; [ -n "$P" ] || { echo "orq-task: painel '$AG' não encontrado na sessão $ORQ_SESSION (rode dev)" >&2; exit 1; }
 # O mesmo painel pode ser alvo de comandos vindos de dois repositórios.
 cache_paineis="$HOME/.cache/agentes-hub/paineis"
