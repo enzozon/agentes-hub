@@ -1054,3 +1054,26 @@ def test_executor_durante_conferencia(completo, monkeypatch, painel, dono, liber
         assert conferir()  # até o arquivo já descrito depende do dono da tarefa aberta
 
 
+
+
+def test_hook_recupera_cauda_e_preserva_proxima_mensagem(tmp_path):
+    hook.registra(tmp_path, "s", ["primeira"])
+    with (tmp_path / "mensagens.jsonl").open("ab") as f:
+        f.write(b'{"texto":"incompleto')
+    hook.registra(tmp_path, "s", ["segunda"])
+    assert [m["texto"] for m in hook.mensagens(tmp_path)] == ["primeira", "segunda"]
+
+
+def test_hook_preserva_pedido_apos_comando():
+    assert hook.automatica("/model opus")
+    assert not hook.automatica("/clear, mas antes anote meu pedido")
+
+
+def test_lote_interrompido_preserva_prova_da_mensagem(tmp_path):
+    for nome in ("FILA.md", "estado.md", "crons.md"):
+        (tmp_path / nome).touch()
+    hook.registra(tmp_path, "s", ["antes da cópia"])
+    hook.copia_tudo(tmp_path)
+    (tmp_path / "mensagens.jsonl").write_text("")
+    (tmp_path / "fila-copias/FILA-29991231-235959-000000.md").touch()
+    assert _carrega_revezar().falta_mensagem_da_copia(tmp_path)

@@ -634,11 +634,21 @@ def copias_fila(orq):
             if re.fullmatch(r"FILA-\d{8}-\d{4,6}(-\d{6})?", f.stem)]
 
 
+def ultima_fila_completa(copias):
+    for fila in reversed(copias):
+        data = fila.stem[5:]
+        if all(fila.with_name(f"{base}-{data}.{ext}").is_file()
+               for base, ext in (("estado", "md"), ("crons", "md"), ("mensagens", "jsonl"))):
+            return fila
+    return None
+
+
 def ids_copiados(orq):
     """Considera a última cópia mesmo se antiga, além das cópias das últimas 24 h."""
     corte = time.strftime("%Y%m%d-%H%M%S", time.localtime(time.time() - 86400))
     copias = copias_fila(orq)
-    return {id_: f.name for f in copias if f == copias[-1] or f.stem[5:] >= corte
+    completa = ultima_fila_completa(copias)
+    return {id_: f.name for f in copias if f in (copias[-1], completa) or f.stem[5:] >= corte
             for id_ in ID_FILA.findall(f.read_text(encoding="utf-8"))}
 
 
@@ -767,12 +777,10 @@ def falta_codigo(cwd, orq, fila, estado):
 
 
 def falta_mensagem_da_copia(orq):
-    copias = copias_fila(orq)
-    if not copias:
+    fila = ultima_fila_completa(copias_fila(orq))
+    if not fila:
         return []
-    msg = copias[-1].with_name(copias[-1].name.replace("FILA-", "mensagens-").replace(".md", ".jsonl"))
-    if not msg.exists():
-        return []
+    msg = fila.with_name(f"mensagens-{fila.stem[5:]}.jsonl")
     tem = {m["id"] for m in hook.mensagens(orq)}
     anteriores = [json.loads(ln) for ln in msg.read_text(encoding="utf-8").splitlines() if ln.strip()]
     sumiram = sorted({m["id"] for m in anteriores if "texto" in m} - tem)

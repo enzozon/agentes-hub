@@ -14,6 +14,7 @@ import re
 import secrets
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -23,7 +24,7 @@ ABERTA = "sem resposta"
 PEDIDO_AUTOMATICO = ("[revezamento]", "Sessão nova após revezamento")
 AUTOMATICA = re.compile(r"\s*(<task-notification|<system-reminder|<agent-message|"
                         r"Another Claude session|<local-command|<bash-|\[Request interrupted)")
-COMANDO = re.compile(r"/[\w:-]+$|/(clear|compact|model|effort|fast|resume|config|rename|orq-trocar)\b")
+COMANDO = re.compile(r"/[\w:-]+|/(?:model|effort|fast|resume)\s+[\w.:-]+")
 _VALOR = r"[^\s,;\"'<>|]+"
 MASCARAS = [
     (re.compile(r"-----BEGIN [^-]+-----.*?(?:-----END [^-]+-----|\Z)", re.S), "[CHAVE]"),
@@ -58,7 +59,7 @@ def sem_embrulho(texto):
 def automatica(texto):
     """Texto vazio, aviso automático ou comando sem pedido junto (/clear, /model x)."""
     t = texto.strip()
-    return not t or sem_embrulho(t).startswith(PEDIDO_AUTOMATICO) or bool(AUTOMATICA.match(t) or COMANDO.match(t))
+    return not t or sem_embrulho(t).startswith(PEDIDO_AUTOMATICO) or bool(AUTOMATICA.match(t) or COMANDO.fullmatch(t))
 
 
 @contextmanager
@@ -67,6 +68,27 @@ def _aberto(orq):
     fd = os.open(orq / "mensagens.jsonl", os.O_CREAT | os.O_APPEND | os.O_RDWR, 0o600)
     with os.fdopen(fd, "a", encoding="utf-8") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
+        fim = os.fstat(fd).st_size
+        if fim and os.pread(fd, 1, fim - 1) != b"\n":
+            inicio = fim
+            while inicio:
+                pos = max(0, inicio - 8192)
+                quebra = os.pread(fd, inicio - pos, pos).rfind(b"\n")
+                inicio = pos
+                if quebra >= 0:
+                    inicio += quebra + 1
+                    break
+            cauda = os.pread(fd, fim - inicio, inicio)
+            try:
+                json.loads(cauda)
+            except ValueError:
+                with tempfile.NamedTemporaryFile(dir=orq, prefix="mensagens.parcial.", delete=False) as parcial:
+                    parcial.write(cauda)
+                os.ftruncate(fd, inicio)
+                print("orq-hook: cauda incompleta isolada em " + parcial.name, file=sys.stderr)
+            else:
+                f.write("\n")
+                f.flush()
         yield f
 
 
@@ -135,22 +157,23 @@ def copia_tudo(orq):
     dir_ = orq / "fila-copias"
     dir_.mkdir(exist_ok=True)
     with _aberto(orq):
-        pass  # cria o registro quando ainda não houve mensagens, preservando o mtime
-    # milionésimos: duas cópias no mesmo segundo (resumo automático e troca) não podem se barrar
-    data = f"{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() // 1000 % 1_000_000:06d}"
-    copias = {}
-    try:
-        for nome in ("FILA.md", "estado.md", "crons.md", "mensagens.jsonl"):
-            base, ext = nome.split(".")
-            destino = dir_ / f"{base}-{data}.{ext}"
-            conteudo = mascara_copia(nome, (orq / nome).read_bytes())
-            with os.fdopen(os.open(destino, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as f:
+        # A FILA publica o lote. Cada link só se torna visível depois de fechar o arquivo.
+        data = f"{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() // 1000 % 1_000_000:06d}"
+        copias = {}
+        try:
+            for nome in ("estado.md", "crons.md", "mensagens.jsonl", "FILA.md"):
+                base, ext = nome.split(".")
+                destino = dir_ / f"{base}-{data}.{ext}"
+                conteudo = mascara_copia(nome, (orq / nome).read_bytes())
+                with tempfile.NamedTemporaryFile(dir=dir_) as f:
+                    f.write(conteudo)
+                    f.flush()
+                    os.link(f.name, destino)
                 copias[nome] = destino
-                f.write(conteudo)
-    except (OSError, ValueError, AttributeError):
-        for c in copias.values():
-            c.unlink(missing_ok=True)
-        raise
+        except (OSError, ValueError, AttributeError):
+            for c in copias.values():
+                c.unlink(missing_ok=True)
+            raise
     return copias
 
 
