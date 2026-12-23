@@ -64,6 +64,21 @@ def test_cabecalho_errado_segura_a_tarefa(campos, erro):
     assert any(erro in e for e in p.erros) and escolher([p], est()) is None and "cabeçalho" in impedimento(p, est())
 
 
+@pytest.mark.parametrize(("linha", "nivel"), [
+    ("nivel: pesado", "pesado"), ("Nível: Pesado", "pesado"), ("nivel: médio", "medio"), ("nivel : leve", "leve"), ("", "medio"),
+    ("nivel: pesado (dados)", None), ("nivel:", None), ("Nível: alto", None), ("nivel: medio\nnivel: leve", "medio"),
+])
+def test_nivel_e_lido_igual_na_fila_e_no_orq_task_e_nunca_vira_medio_calado(tmp_path, linha, nivel):
+    pedido = tmp_path / "t.md"
+    pedido.write_text(texto() + linha + "\n")  # fora do cabeçalho também vale
+    p = ler_pedido("t", pedido.read_text())
+    r = subprocess.run(["bash", "-c", f'. "{RAIZ}/bin/orq-lib.sh"; orq_nivel "{pedido}"'], capture_output=True, text=True)
+    if nivel:
+        assert p.erros == [] and p.nivel == nivel == r.stdout.strip()
+    else:
+        assert any("nível inválido" in e for e in p.erros) and r.returncode == 2 and "nível inválido" in r.stderr and not r.stdout
+
+
 # ---------------------------------------------------------------- escolha
 def test_preferido_livre_recebe_e_reservas_padrao():
     assert escolher([ped("a")], est()) == Envio("a", "codex", "codex", "preferido livre")

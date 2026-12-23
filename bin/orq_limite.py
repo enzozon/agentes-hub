@@ -9,6 +9,7 @@ CLI (estado em <.orq>/limites.json; diretório por --orq, $ORQ_DIR ou ./.orq):
   orq_limite.py status <agente> [--orq D]         imprime HH:MM da volta e sai 0 se bloqueado; senão sai 1.
   orq_limite.py cota-codex <nivel>              consulta a janela de 5 h; sai 3 se o nível for recusado.
   orq_limite.py cota-claude2 <nivel>            o mesmo, com a janela de 5 h da conta 2 do Claude.
+  orq_limite.py nivel <pedido.md>                 imprime o nível escrito no pedido (medio se não houver), sem conferir.
   orq_limite.py volta-min [--excluir a,b] [--orq D]  imprime o epoch da menor volta futura; sai 1 se nenhuma.
   orq_limite.py log <tipo> <resumo>               linha no daily log do DevVault ($ORQ_DEVVAULT); ignora se não existir.
   orq_limite.py repassa <id> --de <agente> [--autor a] [--orq D]
@@ -253,6 +254,7 @@ RESERVAS = {"codex": ("codex", "claude2", "claude"), "claude": ("claude", "claud
 CRITICOS = {"claude", "claude2", "codex"}
 CLAUDE_MAX = 80  # % das 5 h da conta 1: o resto fica para o orquestrador
 MAX_REPASSES = 2
+NIVEIS = ("leve", "medio", "pesado")
 CHAVES = {"pronta", "agentes", "critica", "commit", "frente", "depende", "autor", "nivel"}
 ID = re.compile(r"[A-Za-z0-9_-]{1,40}")
 
@@ -280,6 +282,12 @@ class Pedido:
 
 def _sem_acento(texto: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFD", texto) if not unicodedata.combining(c)).casefold().strip()
+
+
+def nivel_do_pedido(texto: str) -> str:
+    """Primeira linha `nivel:` do pedido, em qualquer lugar; sem ela, medio. Quem chama confere se está em NIVEIS."""
+    m = re.search(r"^[ \t]*nivel[ \t]*:(.*)$", _sem_acento(texto), re.M)
+    return m[1].strip() if m else "medio"
 
 
 def ler_pedido(ide: str, texto: str, autor: str = "") -> Pedido:
@@ -314,12 +322,11 @@ def ler_pedido(ide: str, texto: str, autor: str = "") -> Pedido:
     p = Pedido(ide, campos.get("pronta") == "sim", tuple(lista("agentes")), sim_nao("critica"), sim_nao("commit"),
                campos.get("frente", ""), tuple(lista("depende")),
                frozenset(lista("autor")) | {x.strip() for x in autor.split(",") if x.strip()}, erros=erros)
-    if m := re.search(r"^nivel:\s*([A-Za-z]+)\s*$", texto, re.M):  # como o orq_nivel: vale em qualquer linha
-        p.nivel = m[1]
+    p.nivel = nivel_do_pedido(texto)
+    if p.nivel not in NIVEIS:
+        erros.append(f"nível inválido: '{p.nivel}'")
     if p.critica:
         p.nivel = "pesado"
-    if p.nivel not in ("leve", "medio", "pesado"):
-        erros.append(f"nível inválido: {p.nivel}")
     if not p.agentes or len(set(p.agentes)) < len(p.agentes) or set(p.agentes) - set(ORDEM):
         erros.append("`agentes:` vazio, repetido ou desconhecido")
         p.agentes = tuple(dict.fromkeys(a for a in p.agentes if a in ORDEM))
@@ -662,6 +669,9 @@ def main(argv: list[str]) -> int:
     cmd = argv[0] if argv else ""
     if cmd in ("cota-codex", "cota-claude2") and len(argv) >= 2:
         return _checa_cota(cmd.removeprefix("cota-"), argv[1], agora)
+    if cmd == "nivel" and len(argv) >= 2:
+        print(nivel_do_pedido(Path(argv[1]).read_text(encoding="utf-8", errors="replace")))
+        return 0
     if cmd == "log" and len(argv) >= 3:
         vault = os.environ.get("ORQ_DEVVAULT", DEVVAULT_PADRAO).strip()
         if vault:

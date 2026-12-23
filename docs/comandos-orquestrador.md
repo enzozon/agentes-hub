@@ -110,7 +110,7 @@ Contexto, worktree, arquivos, critério de pronto...
 | `frente` | Uma tarefa por frente ao mesmo tempo. Vale também em tarefa enviada à mão, se o pedido tiver `frente:` |
 | `depende` | Opcional. Ids separados por vírgula |
 | `autor` | Obrigatório em revisão. Quem implementou nunca recebe; se mais de um agente mexeu, liste todos. Trabalho seu: `orquestrador` |
-| `nivel` | Opcional, como nas outras tarefas |
+| `nivel` | Opcional: `leve`, `medio` ou `pesado`, sem mais nada na linha. Outro valor segura a tarefa, e o `orq-task` a recusa |
 
 `pronta`, `agentes`, `critica`, `commit` e `frente` são obrigatórias. Chave desconhecida, repetida ou inválida segura a tarefa, com um aviso.
 
