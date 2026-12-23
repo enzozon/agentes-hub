@@ -1,4 +1,5 @@
 """Fila de prontas: cabeçalho, escolha (função pura) e distribuição pelo vigia."""
+import fcntl
 import json
 import os
 import subprocess
@@ -236,6 +237,27 @@ def test_frente_vale_para_tarefa_enviada_a_mao(orq):
     assert roda(orq, Entregador(orq)) == []
     (orq / "tarefas/m.resultado.md").write_text("pronto")
     assert roda(orq, Entregador(orq)) == [("a", "codex")]
+
+
+def test_envio_manual_em_curso_ocupa_a_frente_e_a_vaga(orq):
+    t = orq / "tarefas"
+    (t / "m.md").write_text("# manual\nfrente: banco\n")
+    (t / "m.resultado.md").write_text("anterior")  # reenvio: o resultado velho só sai depois da entrega
+    for ide in ("x", "y"):
+        (t / f"{ide}.agente").write_text({"x": "agy", "y": "agy2"}[ide])
+    (t / "velha.envio.lock").touch()  # trava solta não conta
+    poe(orq, "a", idade=2, frente="banco")
+    poe(orq, "b", agentes="codex, claude2")
+    ent = Entregador(orq)
+    with (t / "m.envio.lock").open("a") as tarefa, (t / ".claude.painel.lock").open("a") as painel:
+        fcntl.flock(tarefa, fcntl.LOCK_EX)
+        fcntl.flock(painel, fcntl.LOCK_EX)
+        assert roda(orq, ent) == [("b", "codex")]  # `a` espera a frente; b é o quarto executor
+        poe(orq, "c", agentes="claude2")
+        assert roda(orq, ent) == []
+        assert ent.tentativas == [("b", "codex")]
+    (t / "b.resultado.md").write_text("pronto")
+    assert roda(orq, ent) == [("a", "codex"), ("c", "claude2")]
 
 
 def test_entrega_nao_libera_dependencia_so_a_mesclagem(orq):

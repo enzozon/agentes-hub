@@ -105,9 +105,20 @@ def _existe(t: Path, ide: str, *exts: str) -> bool:
     return any((t / f"{ide}{e}").exists() for e in exts)
 
 
+def travados(t: Path, sufixo: str) -> set[str]:
+    """Nomes dos arquivos *<sufixo> travados agora, sem o sufixo. Lê /proc/locks: testar com flock faria falhar o orq-task que chega."""
+    presos = {ln.split()[-3] for ln in Path("/proc/locks").read_text().splitlines() if " FLOCK " in ln and "->" not in ln}
+    achados = set()
+    for f in t.glob(f"*{sufixo}"):
+        st = f.stat()
+        if f"{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino}" in presos:
+            achados.add(f.name.removesuffix(sufixo).removeprefix("."))
+    return achados
+
+
 def abertas(t: Path) -> dict[str, str]:
-    """Tarefa em andamento -> agente. Envio sem confirmação conta como em andamento."""
-    em_curso = {}
+    """Tarefa em andamento -> agente ("" = envio em curso). Envio sem confirmação conta como em andamento."""
+    em_curso = dict.fromkeys(travados(t, ".envio.lock"), "")
     for ext in (".entrega-incerta", ".agente"):
         for f in t.glob(f"*{ext}"):
             ide = f.name.removesuffix(ext)
@@ -146,9 +157,15 @@ def medir(orq: Path, agora: datetime) -> Estado:
     return Estado(agora, voltas=voltas, uso={ag: u for ag, u in uso.items() if u}, mem_gb=mem_disponivel_gb())
 
 
-def com_tarefas(base: Estado, t: Path, fora: set[str]) -> Estado:
+def com_tarefas(base: Estado, t: Path, fora: set[str], meu: Envio | None = None) -> Estado:
+    """`meu`: envio cujas travas são desta rodada; não conta como trabalho de outro."""
     em_curso = abertas(t)
-    return replace(base, ocupados=set(em_curso.values()), fora=fora, mescladas={f.stem for f in t.glob("*.mesclada")},
+    paineis = travados(t, ".painel.lock")
+    if meu:
+        paineis.discard(meu.agente)
+        if not em_curso.get(meu.id):
+            em_curso.pop(meu.id, None)
+    return replace(base, ocupados=set(em_curso.values()) - {""} | paineis, fora=fora, mescladas={f.stem for f in t.glob("*.mesclada")},
                    frentes={fr for ide in em_curso if (fr := pedido_da_tarefa(t, ide).frente)})
 
 
@@ -232,11 +249,11 @@ def distribuir(orq: Path, base: Estado, enviar, avisar, telegram) -> list[Envio]
         fora: set[str] = set()
         pular: set[str] = set()
 
-        def proximo() -> Envio | None:
-            return escolher([p for p in ler_prontas(t) if p.id not in pular], com_tarefas(base, t, fora))
+        def proximo(meu: Envio | None = None) -> Envio | None:
+            return escolher([p for p in ler_prontas(t) if p.id not in pular], com_tarefas(base, t, fora, meu))
 
         while e := proximo():
-            cod = _enviar(orq, e, lambda e=e: proximo() == e, enviar)
+            cod = _enviar(orq, e, lambda e=e: proximo(e) == e, enviar)
             incerto = _existe(t, e.id, ".entrega-incerta")
             if cod == 0 or incerto:
                 nota = " (envio sem confirmação)" if incerto else ""
