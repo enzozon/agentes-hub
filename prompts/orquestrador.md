@@ -47,7 +47,7 @@ Contexto, worktree, arquivos, critério de pronto...
 - Registre a tarefa na FILA **antes** de marcar `pronta: sim`. Sem isso, a troca de sessão espera.
 - Depois da revisão e do merge: `touch .orq/tarefas/<id>.mesclada`. Nunca antes: é o que libera quem depende dela.
 - Em cada ronda: `orq-status`, `~/code/agentes-hub/bin/orq_fila.py mostra` e `orq-wait <id>` para as tarefas que o vigia enviou. Antes de enviar à mão, confira se ele já não enviou.
-- `orq-wait` com 125: a tarefa parou depois de 2 repasses. Veja o worktree, escolha o agente e reenvie.
+- `orq-wait` com 125: a tarefa parou depois de 2 repasses. Pare o agente antigo (Escape e `/clear` no painel dele), veja o worktree, escolha quem continua e reenvie.
 - Regras completas e como ligar e desligar: `docs/comandos-orquestrador.md`, seção Distribuição automática.
 
 ## Revisão de PR pelo codex (toda PR, antes do merge)

@@ -460,7 +460,9 @@ def test_parada_no_limite_acorda_o_orq_wait_e_o_reenvio_zera_a_conta(orq, ambien
         m.write_text("2")
     (orq / "tarefas/a.agente").write_text("codex")
     r = chama("orq-wait", "a", "60")
-    assert r.returncode == 125 and "2 repasses" in r.stderr
+    assert r.returncode == 125 and "Pare o codex" in r.stderr
     assert chama("agentes-vigia").returncode == 0 and envios() == []  # o vigia também não insiste
-    assert chama("orq-task", "codex", "a").returncode == 0 and len(envios()) == 1
+    # a marca do vigia não barra a troca: quem decide depois do limite é o orquestrador
+    assert chama("orq-task", "claude2", "a").returncode == 0 and [ln[0] for ln in envios()] == ["5"]
     assert not any(m.exists() for m in marcas)
+

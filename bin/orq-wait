@@ -10,12 +10,12 @@ BIN="$(dirname "$(readlink -f "$0")")"
 AUTOR="$(cat "$D/tarefas/$ID.autor" 2>/dev/null || true)" # quem implementou (tarefa de revisão): nunca revisa a si mesmo
 fim=$(( $(date +%s) + TO )); n=0
 while [ ! -s "$R" ]; do
-  if [ -e "$D/tarefas/$ID.repasse-limite" ]; then
-    echo "orq-wait: $ID parou depois de 2 repasses (último: $AG). Escolha o agente e reenvie com orq-task" >&2; exit 125
-  fi
   agora=$(date +%s)
   novo="$(cat "$D/tarefas/$ID.agente" 2>/dev/null || echo '?')"
   if [ "$novo" != "$AG" ]; then AG="$novo"; fim=$(( agora + TO )); fi # repassada (aqui ou pelo vigia): prazo recomeça
+  if [ -e "$D/tarefas/$ID.repasse-limite" ]; then
+    echo "orq-wait: $ID parou no limite de 2 repasses (último: $AG). Pare o $AG antes (Escape e /clear no painel): ele pode retomar sozinho quando a cota voltar. Depois reenvie com orq-task" >&2; exit 125
+  fi
   if [ "$agora" -ge "$fim" ]; then
     orq_evento "$D" "$AG" orquestrador "$ID" timeout "sem resultado em ${TO}s"; echo "orq-wait: timeout ($ID, $AG)" >&2
     "$BIN/erro-registra" orq-wait erro "timeout $ID ($AG) em ${TO}s"; exit 124

@@ -521,7 +521,7 @@ def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, 
         if repasses >= MAX_REPASSES and proximo_livre(estado, agora, set(), (de,)) is None:
             limite.touch()
             esp.unlink(missing_ok=True)
-            msg = f"{ide}: parada depois de {MAX_REPASSES} repasses ({de} sem cota); decida quem continua"
+            msg = f"{ide}: parada depois de {MAX_REPASSES} repasses ({de} sem cota); pare o {de} e decida quem continua"
             _evento(orq, "orquestrador", ide, "fallback", msg)
             notificar(msg)
             return 4, atual
