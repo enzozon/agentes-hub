@@ -7,7 +7,7 @@ echo "== tarefas"
 for t in "$D"/tarefas/*.md; do
   [ -e "$t" ] || continue; case "$t" in *.resultado.md) continue ;; esac
   id="$(basename "$t" .md)"; ag="$(cat "$D/tarefas/$id.agente" 2>/dev/null || echo '-')"
-  if [ -s "$D/tarefas/$id.resultado.md" ]; then st="pronta"; elif [ -e "$D/tarefas/$id.cancelada" ]; then st="cancelada"; elif [ -f "$D/tarefas/$id.agente" ]; then st="em andamento"; else st="na fila"; fi
+  if [ -s "$D/tarefas/$id.resultado.md" ]; then st="pronta"; elif [ -e "$D/tarefas/$id.cancelada" ]; then st="cancelada"; elif [ -e "$D/tarefas/$id.repasse-limite" ]; then st="parada"; elif [ -f "$D/tarefas/$id.agente" ]; then st="em andamento"; else st="na fila"; fi
   printf '%-10s %-7s %-13s %s\n' "$id" "$ag" "$st" "$(grep -m1 -E '^# ' "$t" | sed 's/^# //')"
 done
 echo "== últimos eventos"

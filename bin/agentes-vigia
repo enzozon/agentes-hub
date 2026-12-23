@@ -49,11 +49,17 @@ relanca "$EXEC" agy2 "agy --model ${AGY2_MODELO:-claude-opus-5-5-high}"
 # → manda o agente continuar (até 3 vezes por tarefa). Pedido de permissão na tela: nunca
 # responde; só avisa (regra: permissões não se aprovam pelo tmux).
 repassa() { # repassa <id> <agente sem cota> — 0 repassada · 1 ninguém livre (fica em <id>.aguardando)
-  python3 -I "$HUB/bin/orq_limite.py" repassa "$1" --de "$2" --autor "$(cat "$DIR/.orq/tarefas/$1.autor" 2>/dev/null || true)" \
-    --orq "$DIR/.orq" >/dev/null 2>&1 || true
+  local out rc=0
+  out="$(python3 -I "$HUB/bin/orq_limite.py" repassa "$1" --de "$2" --autor "$(cat "$DIR/.orq/tarefas/$1.autor" 2>/dev/null || true)" \
+    --orq "$DIR/.orq" 2>/dev/null)" || rc=$?
+  case "$rc:$out" in 0:*|1:[0-9]*|3:*|4:*) rm -f "$EST/repasse-falhou-$1"; return 0 ;; esac # 1 sem a hora = o Python quebrou
+  [ -e "$EST/repasse-falhou-$1" ] && return 0
+  : > "$EST/repasse-falhou-$1"
+  "$HUB/bin/erro-registra" vigia erro "repasse de $1 ($2) falhou; rode orq_limite.py repassa $1 --de $2 para ver o motivo"
+  "$HUB/bin/notificar" "Repasse falhou" "$1 continua com o $2; veja o registro de erros" >/dev/null 2>&1 || true
 }
 reanima() {
-  local T="$DIR/.orq/tarefas" a id ag p tela h f n
+  local T="$DIR/.orq/tarefas" a id ag p cru tela h f n sit menu aberto fim
   [ -d "$T" ] || return 0
   for a in "$T"/*.agente; do
     [ -e "$a" ] || continue
@@ -69,13 +75,22 @@ reanima() {
     else
       rm -f "$T/$id.painel-ausente"
     fi
-    # esperando a cota de alguém voltar (ninguém estava livre): tenta de novo; o repassa respeita a hora
+    [ -e "$T/$id.repasse-limite" ] && continue # parou depois de 2 repasses: quem decide é o orquestrador
+    # esperando a cota de alguém voltar (ninguém estava livre): tenta de novo a cada minuto; o repassa não repete avisos
     if [ -e "$T/$id.aguardando" ]; then repassa "$id" "$ag"; continue; fi
     [ -n "$(find "$T/$id.inicio" -mmin +4 2>/dev/null)" ] || continue
     [ -n "$p" ] || continue
-    tela="$(tmux capture-pane -p -t "$p" | sed '/^\s*$/d' | head -n -5)"   # sem a barra de status (relógio/cota)
+    cru="$(tmux capture-pane -p -t "$p" | sed '/^\s*$/d')"; tela="$(head -n -5 <<<"$cru")"   # sem a barra de status (relógio/cota)
     f="$EST/parado-$id"
-    if grep -qiE 'do you want|allow|approve|permiss|\(y/n\)|yes, and' <<<"$(tail -12 <<<"$tela")"; then
+    sit="$(python3 -I "$HUB/bin/orq_limite.py" situacao <<<"$cru" 2>/dev/null)"
+    # menu aberto ocupa o lugar da barra de status: aí a tela vai inteira. (❯|›) porque o timer pode rodar sem locale UTF-8
+    menu=""; aberto=""; fim="$(tail -15 <<<"$tela")"
+    if grep -qE '^[[:space:]]*(❯|›)[[:space:]]*[0-9]\.' <<<"$(tail -15 <<<"$cru")" && grep -qE '^[[:space:]]*2\.' <<<"$(tail -15 <<<"$cru")"; then
+      aberto=1; fim="$(tail -15 <<<"$cru")"
+    fi
+    # menu de limite do Claude: não é pedido de permissão
+    [ "$sit" = parado ] && grep -qi 'what do you want to do' <<<"$cru" && { menu=1; fim="$(tail -15 <<<"$cru")"; }
+    if [ -z "$menu" ] && grep -qiE 'do you want|allow|approve|permiss|\(y/n\)|yes, and' <<<"$(tail -12 <<<"$fim")"; then
       [ "$(sed -n 3p "$f" 2>/dev/null)" = avisado ] || {
         "$HUB/bin/notificar" "Agente pede permissão" "$ag ($id) espera aprovação — resolva sem aprovar pelo tmux" >/dev/null 2>&1 || true
         printf '0\n\navisado\n' > "$f"; }
@@ -83,13 +98,22 @@ reanima() {
     fi
     # sem cota: não insistir; registra em limites.json e passa a tarefa ao próximo agente livre
     # (mesmo código e lock por tarefa do orq-wait: os dois juntos repassam uma vez só)
-    if out="$(python3 -I "$HUB/bin/orq_limite.py" detecta "$ag" --orq "$DIR/.orq" <<<"$(tail -15 <<<"$tela")" 2>/dev/null)"; then
+    # agente trabalhando: o texto na tela é da tarefa (pode citar "429"), não aviso de cota
+    if [ "$sit" != trabalhando ] &&
+       out="$(python3 -I "$HUB/bin/orq_limite.py" detecta "$ag" --orq "$DIR/.orq" <<<"$fim" 2>/dev/null)"; then
       rm -f "$f"
       if [ "${out%%$'\t'*}" = novo ]; then
         IFS=$'\t' read -r _ hora _ <<<"$out"
         "$HUB/bin/orq-evento" limite "$ag bloqueado até $hora" "$id" >/dev/null 2>&1 || true
       fi
       repassa "$id" "$ag"; continue
+    fi
+    # menu aberto (qualquer um): texto + Enter escolheria uma opção; só avisa
+    if [ -n "$menu$aberto" ]; then
+      [ "$(sed -n 3p "$f" 2>/dev/null)" = avisado ] || {
+        "$HUB/bin/notificar" "Agente num menu" "$ag ($id) está num menu; resolva no painel" >/dev/null 2>&1 || true
+        printf '0\n\navisado\n' > "$f"; }
+      continue
     fi
     h="$(md5sum <<<"$tela" | cut -c1-12)"
     if [ "$(sed -n 2p "$f" 2>/dev/null)" != "$h" ]; then printf '0\n%s\n%s\n' "$h" "$(sed -n 3p "$f" 2>/dev/null | grep -E '^[0-9]+$' || echo 0)" > "$f"; continue; fi
@@ -109,3 +133,8 @@ reanima() {
 (cd "$DIR" && reanima)
 # reserva do revezamento quando o serviço está inativo (desligar: ORQ_REVEZAR=0)
 [ "${ORQ_REVEZAR:-1}" = 0 ] || timeout 120 "$HUB/bin/orq-revezar" vigia-rodada >/dev/null 2>&1 || true
+# distribuição das tarefas prontas aos agentes livres: nasce desligada (ligar: ORQ_DISTRIBUIR=1)
+if [ "${ORQ_DISTRIBUIR:-0}" = 1 ]; then
+  python3 -I "$HUB/bin/orq_fila.py" distribui --orq "$DIR/.orq" >/dev/null 2>&1 ||
+    "$HUB/bin/erro-registra" vigia erro "distribuição automática falhou; rode orq_fila.py mostra"
+fi

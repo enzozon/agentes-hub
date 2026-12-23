@@ -32,6 +32,7 @@ Não há servidor intermediário nem API própria: os agentes são as CLIs ofici
 | **Modelo por tarefa** | O nível `leve`, `medio` ou `pesado` escolhe o modelo de cada executor (`config/modelos.toml`) |
 | **Revezamento de contexto** | A partir de 50% do contexto, o orquestrador salva tudo, passa pelas travas, é limpo e retoma |
 | **Vigia** | Relança agentes caídos, reanima parados e repassa tarefas de quem ficou sem cota |
+| **Distribuição automática** | Entrega as tarefas marcadas como prontas aos agentes livres, sem gastar IA (desligada por padrão) |
 | **Painéis ao vivo** | TUI no terminal (Textual) e painel web em 3D |
 | **Skills** | `/maestro` (fluxo com portões humanos) e `/orq` (controle dos executores) |
 
@@ -160,9 +161,12 @@ flowchart TD
     K -- sem cota --> F[repassa ao próximo agente livre]
     K -- tela parada 3 min --> C[manda continuar, até 3 vezes]
     N & F & C --> V[orq-revezar]
+    V --> Q[distribui as prontas<br/>se ORQ_DISTRIBUIR=1]
 ```
 
-**Cotas:** a mensagem de limite esgotado é lida no painel e a hora de volta fica em `.orq/limites.json`. A tarefa passa a um executor livre (ordem: codex, agy, agy2, claude2, claude), nunca para quem implementou o que está sendo revisado. Se ninguém estiver livre, ela aguarda e é reenviada depois.
+**Cotas:** a mensagem de limite esgotado é lida no painel e a hora de volta fica em `.orq/limites.json`. A tarefa passa a um executor livre (ordem: codex, agy, agy2, claude2, claude), nunca para quem implementou o que está sendo revisado. Se o pedido tiver `agentes:`, vale a lista dele. Se ninguém estiver livre, ela aguarda e sai no primeiro minuto em que um agente permitido ficar livre, sem esperar a hora da cota. São no máximo 2 repasses por tarefa. No terceiro ela para, com aviso.
+
+**Distribuição automática:** com `ORQ_DISTRIBUIR=1`, o vigia entrega a cada minuto as tarefas marcadas com `pronta: sim` aos agentes livres, sempre pelo `orq-task`. O cabeçalho, as regras de escolha e como ligar e desligar estão em [`docs/comandos-orquestrador.md`](docs/comandos-orquestrador.md#distribuição-automática).
 
 ## Instalação
 
@@ -219,7 +223,8 @@ código 3. Se a leitura da cota estiver indisponível, avisa no stderr e envia.
 | `tmux-claude2 [sessão]` | Acrescenta só o painel claude2 a uma sessão já aberta; pode repetir sem duplicar |
 | `tmux-focus <papel>` | Foca ou amplia o painel de um agente |
 | `orq-task <agente> <id>` | Zera o contexto, escolhe o modelo e envia a tarefa |
-| `orq-wait <id> [timeout]` | Espera o resultado (sai com 124 no timeout) |
+| `orq-wait <id> [timeout]` | Espera o resultado (sai com 124 no timeout e 125 se a tarefa parou depois de 2 repasses) |
+| `bin/orq_fila.py mostra` | Lista as tarefas prontas e o que segura cada uma |
 | `orq-status [n]` | Tarefas e últimos eventos |
 | `orq-evento <tipo> <texto>` | Registra uma decisão na linha do tempo |
 | `orq-revezar` | Revezamento de contexto do orquestrador |

@@ -9,12 +9,16 @@ CLI (estado em <.orq>/limites.json; diretório por --orq, $ORQ_DIR ou ./.orq):
   orq_limite.py status <agente> [--orq D]         imprime HH:MM da volta e sai 0 se bloqueado; senão sai 1.
   orq_limite.py cota-codex <nivel>              consulta a janela de 5 h; sai 3 se o nível for recusado.
   orq_limite.py cota-claude2 <nivel>            o mesmo, com a janela de 5 h da conta 2 do Claude.
+  orq_limite.py situacao                          lê a tela inteira no stdin; imprime trabalhando|parado|incerto.
+  orq_limite.py nivel <pedido.md>                 imprime o nível escrito no pedido (medio se não houver), sem conferir.
   orq_limite.py volta-min [--excluir a,b] [--orq D]  imprime o epoch da menor volta futura; sai 1 se nenhuma.
   orq_limite.py log <tipo> <resumo>               linha no daily log do DevVault ($ORQ_DEVVAULT); ignora se não existir.
   orq_limite.py repassa <id> --de <agente> [--autor a] [--orq D]
                                                    passa a tarefa do agente sem cota ao próximo livre (lock por tarefa).
                                                    0 = repassada (imprime o novo) · 1 = ninguém livre (imprime o epoch
-                                                   da espera; fica em <id>.aguardando) · 3 = nada a fazer (imprime o atual).
+                                                   da espera; fica em <id>.aguardando) · 3 = nada a fazer (imprime o atual;
+                                                   inclui o dono que voltou a trabalhar: o limite dele é apagado)
+                                                   4 = parou depois de 2 repasses (<id>.repasse-limite; imprime o atual).
 Só stdlib.
 """
 from __future__ import annotations
@@ -26,8 +30,11 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import time
+import unicodedata
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -40,6 +47,7 @@ DEVVAULT_PADRAO = "/mnt/c/Users/user/Documents/DevVault"
 
 SINAIS = re.compile(
     r"hit your (?:session |weekly |usage )?limit|usage limit reached|\d+-hour limit reached"
+    r"|wait for (?:the )?limit to reset"
     r"|RESOURCE_EXHAUSTED|exhausted your capacity|quota (?:limit )?(?:exceeded|exhausted|reached)"
     r"|(?:API Error|HTTP|status|error)[:\s]+429\b|\b429\b.{0,30}(?:Too Many Requests|RESOURCE_EXHAUSTED|rate|quota)"
     r"|rate.?limit(?:ed| exceeded| reached)",
@@ -55,6 +63,38 @@ _PARTE_DURACAO = re.compile(rf"(\d+)\s*({_UNIDADE})", re.IGNORECASE)
 
 
 RECEM_PASSOU = timedelta(minutes=30)  # horário vencido há menos disso = "já voltou"
+
+
+TRABALHANDO = re.compile(r"esc to int|Working \(", re.I)
+PROGRESSO = re.compile(r"…\s*\(\d+[hms]")  # painel estreito corta o "esc to interrupt"; a linha de progresso fica
+MENU_LIMITE = re.compile(r"what do you want to do", re.I)  # menu do Claude ao bater no limite: não é pedido de permissão
+DIALOGO = re.compile(r"do you want|would you like to|allow (?:once|this|command)|approve|\(y/n\)|yes, and", re.I)
+
+
+def situacao_painel(tela: str) -> str:
+    """trabalhando | parado (mensagem de limite à vista) | incerto. Só `parado` permite passar a tarefa a outro."""
+    fim = "\n".join([ln for ln in tela.splitlines() if ln.strip()][-20:])
+    if TRABALHANDO.search(fim):
+        return "trabalhando"
+    if menu_limite_aberto(fim):  # o "Esc to cancel" dele não é agente trabalhando
+        return "parado"
+    if PROGRESSO.search(fim):
+        return "trabalhando"
+    limite = SINAIS.search(" ".join(fim.split()))
+    if limite and MENU_LIMITE.search(fim):
+        return "parado"
+    if DIALOGO.search(fim):
+        return "incerto"
+    if re.search(r"esc to can", fim, re.I):  # agy trabalhando; nos diálogos, tratados acima, é só o rodapé
+        return "trabalhando"
+    return "parado" if limite else "incerto"
+
+
+def menu_limite_aberto(tela: str) -> bool:
+    """Cabeçalho do menu com a opção selecionada logo abaixo: qualquer tecla ali pode escolher algo pago."""
+    fim = "\n".join([ln for ln in tela.splitlines() if ln.strip()][-20:])
+    m = MENU_LIMITE.search(fim)
+    return bool(m and re.search(r"^\s*❯\s*\d\.", fim[m.end():], re.M))
 
 
 def _hora_volta(texto: str, agora: datetime) -> datetime | None:
@@ -215,7 +255,7 @@ def _checa_cota(agente: str, nivel: str, agora: datetime) -> int:
         print(f"orq-task: aviso — cota de 5 h do {agente} indisponível; seguindo com o envio", file=sys.stderr)
         return 0
     uso, volta = cota
-    if (uso > 80 and nivel != "leve") or (uso > 50 and nivel == "pesado"):
+    if cota_barra(uso, nivel):
         opcao = "leve" if uso > 80 else "leve ou medio"
         print(f"orq-task: {agente} usou {uso:g}% da cota de 5 h (volta às {volta:%H:%M}). "
               f"Aguarde, use outro agente ou reenvie com nível {opcao} se couber à tarefa.", file=sys.stderr)
@@ -223,9 +263,116 @@ def _checa_cota(agente: str, nivel: str, agora: datetime) -> int:
     return 0
 
 
-def proximo_livre(estado: dict, agora: datetime, excluir: set[str]) -> str | None:
+RESERVAS = {"codex": ("codex", "claude2", "claude"), "claude": ("claude", "claude2", "codex"),
+            "claude2": ("claude2", "claude", "codex")}  # só para `agentes:` com um nome
+CRITICOS = {"claude", "claude2", "codex"}
+CLAUDE_MAX = 80  # % das 5 h da conta 1: o resto fica para o orquestrador
+MAX_REPASSES = 2
+NIVEIS = ("leve", "medio", "pesado")
+CHAVES = {"pronta", "agentes", "critica", "commit", "frente", "depende", "autor", "nivel"}
+ID = re.compile(r"[A-Za-z0-9_-]{1,40}")
+
+
+@dataclass
+class Pedido:
+    """Cabeçalho do pedido: linhas `chave: valor` logo abaixo do título, até a primeira linha em branco."""
+    id: str
+    pronta: bool = False
+    agentes: tuple[str, ...] = ()
+    critica: bool | None = None
+    commit: bool | None = None
+    frente: str = ""
+    depende: tuple[str, ...] = ()
+    autor: frozenset[str] = frozenset()
+    nivel: str = "medio"
+    erros: list[str] = field(default_factory=list)
+
+    def candidatos(self) -> list[str]:
+        """Quem pode fazer, em ordem. Sem `agentes:`, a ordem geral do repasse."""
+        base = RESERVAS.get(self.agentes[0], self.agentes) if len(self.agentes) == 1 else self.agentes or ORDEM
+        return [ag for ag in base if ag not in self.autor and not (self.critica and ag not in CRITICOS)
+                and not (self.commit and ag == "agy2")]
+
+
+def _sem_acento(texto: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFD", texto) if not unicodedata.combining(c)).casefold().strip()
+
+
+def nivel_do_pedido(texto: str) -> str:
+    """Primeira linha `nivel:` do pedido, em qualquer lugar; sem ela, medio. Quem chama confere se está em NIVEIS."""
+    m = re.search(r"^[ \t]*nivel[ \t]*:(.*)$", _sem_acento(texto), re.M)
+    return m[1].strip() if m else "medio"
+
+
+def ler_pedido(ide: str, texto: str, autor: str = "") -> Pedido:
+    """`autor`: conteúdo de <id>.autor, somado ao do cabeçalho. Os erros só importam em pedido marcado como pronto."""
+    linhas = texto.lstrip("\ufeff \r\n").splitlines()
+    titulo = linhas.pop(0) if linhas and linhas[0].startswith("# ") else ""
+    while linhas and not linhas[0].strip():
+        linhas.pop(0)
+    campos, erros = {}, []
+    for ln in linhas:
+        if not ln.strip():
+            break
+        chave, sep, valor = ln.partition(":")
+        chave = _sem_acento(chave)
+        if not sep or chave not in CHAVES:
+            erros.append(f"linha desconhecida no cabeçalho: {ln.strip()[:40]}")
+        elif chave in campos:
+            erros.append(f"`{chave}:` repetido")
+        else:
+            campos[chave] = _sem_acento(valor) if chave != "depende" else valor.strip()
+
+    def lista(chave: str) -> list[str]:
+        valor = campos.get(chave, "")
+        return [] if _sem_acento(valor) in ("", "-", "nenhum", "nenhuma") else [x.strip() for x in valor.split(",") if x.strip()]
+
+    def sim_nao(chave: str) -> bool | None:
+        valor = {"sim": True, "nao": False}.get(campos.get(chave, ""))
+        if valor is None:
+            erros.append(f"`{chave}:` precisa ser sim ou nao")
+        return valor
+
+    p = Pedido(ide, campos.get("pronta") == "sim", tuple(lista("agentes")), sim_nao("critica"), sim_nao("commit"),
+               campos.get("frente", ""), tuple(lista("depende")),
+               frozenset(lista("autor")) | {x.strip() for x in autor.split(",") if x.strip()}, erros=erros)
+    p.nivel = nivel_do_pedido(texto)
+    if p.nivel not in NIVEIS:
+        erros.append(f"nível inválido: '{p.nivel}'")
+    if p.critica:
+        p.nivel = "pesado"
+    if not p.agentes or len(set(p.agentes)) < len(p.agentes) or set(p.agentes) - set(ORDEM):
+        erros.append("`agentes:` vazio, repetido ou desconhecido")
+        p.agentes = tuple(dict.fromkeys(a for a in p.agentes if a in ORDEM))
+    if not p.frente:
+        erros.append("falta `frente:`")
+    if any(not ID.fullmatch(d) for d in p.depende):
+        erros.append("`depende:` com id inválido")
+    if p.autor - set(ORDEM) - {"orquestrador"}:
+        erros.append("`autor:` desconhecido")
+    if not p.autor and (re.search(r"\brevis[aeo]", _sem_acento(titulo)) or re.search(r"(^|[_-])rev([_-]|$)", ide)):
+        erros.append("revisão sem `autor:`")
+    if p.agentes and not p.candidatos():
+        erros.append("nenhum agente da lista pode fazer a tarefa")
+    return p
+
+
+def pedido_da_tarefa(tarefas: Path, ide: str) -> Pedido:
+    def le(ext: str) -> str:
+        try:
+            return (tarefas / f"{ide}{ext}").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return ""
+    return ler_pedido(ide, le(".md"), le(".autor").strip())
+
+
+def cota_barra(uso: float, nivel: str) -> bool:
+    return (uso > 80 and nivel != "leve") or (uso > 50 and nivel == "pesado")
+
+
+def proximo_livre(estado: dict, agora: datetime, excluir: set[str], ordem=ORDEM) -> str | None:
     ref = _dt(agora)
-    for ag in ORDEM:
+    for ag in ordem:
         volta = _dt((estado.get(ag) or {}).get("volta"))
         if ag not in excluir and not (volta and volta > ref):
             return ag
@@ -275,6 +422,17 @@ def _escrever(orq: Path, estado: dict) -> None:
 def _gravar(orq: Path, estado: dict) -> None:
     with _lock(orq):
         _escrever(orq, estado)
+
+
+def limpar(orq: Path, ag: str, agora: datetime, forcar: bool = False) -> None:
+    if not (orq / "limites.json").exists():
+        return
+    with _lock(orq):
+        estado = _ler(orq)
+        volta = _dt((estado.get(ag) or {}).get("volta"))
+        if ag in estado and (forcar or not (volta and volta > agora)):
+            del estado[ag]
+            _escrever(orq, estado)
 
 
 def registrar_log(tipo: str, resumo: str, agora: datetime, vault: Path) -> bool:
@@ -327,16 +485,19 @@ def _ocupados(tarefas: Path, menos: str) -> set[str]:
     return occ
 
 
-def _evento(orq: Path, para: str, tarefa: str, tipo: str, resumo: str) -> None:
-    linha = {"ts": round(datetime.now().timestamp(), 1), "de": "orquestrador", "para": para,
+def _evento(orq: Path, para: str, tarefa: str, tipo: str, resumo: str, de: str = "orquestrador") -> None:
+    linha = {"ts": round(datetime.now().timestamp(), 1), "de": de, "para": para,
              "tarefa": tarefa, "tipo": tipo, "resumo": resumo[:300]}
     with (orq / "eventos.jsonl").open("a", encoding="utf-8") as f:
         f.write(json.dumps(linha, ensure_ascii=False) + "\n")
 
 
-def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, interromper, notificar, *, herda_travas=False) -> tuple[int, str]:
+def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, situacao, interromper, notificar, *, herda_travas=False,
+             guardar_claude=False) -> tuple[int, str]:
     """Passa <ide> de `de` (sem cota) ao próximo agente livre. Lock por tarefa: orq-wait e vigia juntos
-    repassam uma vez só. enviar(ag, ide, manter) -> bool; interromper(ag); notificar(msg)."""
+    repassam uma vez só. enviar(ag, ide, manter) -> bool; situacao(ag) -> situacao_painel; interromper(ag); notificar(msg).
+    O dono pode ter voltado a trabalhar (429 passageiro): aí a tarefa continua com ele. Sem certeza, espera.
+    guardar_claude: a conta 1 está perto do fim, o claude não recebe tarefa de outro."""
     t = orq / "tarefas"
     t.mkdir(parents=True, exist_ok=True)
     with (t / f"{ide}.envio.lock").open("a+", encoding="utf-8") as lk:
@@ -346,17 +507,60 @@ def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, 
         res = t / f"{ide}.resultado.md"
         if atual != de or (res.exists() and res.stat().st_size) or (t / f"{ide}.cancelada").exists():
             return 3, atual  # já repassada por outro, pronta ou cancelada
+        duvida = t / f"{ide}.painel-incerto"
+
+        def continua_com_o_dono() -> tuple[int, str]:
+            esp.unlink(missing_ok=True)
+            duvida.unlink(missing_ok=True)
+            limpar(orq, de, agora, forcar=True)
+            return 3, atual
+
+        if situacao(de) == "trabalhando":
+            return continua_com_o_dono()
+        contador, limite = t / f"{ide}.repasses", t / f"{ide}.repasse-limite"
+        if limite.exists():
+            return 4, atual
+        try:
+            repasses, motivo = int(contador.read_text()) if contador.exists() else 0, f"parada depois de {MAX_REPASSES} repasses"
+        except ValueError:  # vazio ou estragado: não dá para saber quantos foram, vale como limite
+            repasses, motivo = MAX_REPASSES, "parada, contador de repasses ilegível"
         pendente = t / f"{ide}.entrega-incerta"
         try:
             ate = int(esp.read_text(encoding="utf-8").strip())
         except (OSError, ValueError):
             ate = 0
-        if ate > agora.timestamp():
-            return 1, str(ate)  # ninguém livre ainda: espera a menor volta sem repetir o aviso
+        esperando = esp.exists()  # já avisou: tenta de novo a cada chamada, sem repetir evento nem aviso
         estado = _ler(orq)
-        exc = {autor} | _ocupados(t, ide)
-        avisado = False
-        while (novo := proximo_livre(estado, agora, exc)):
+        pedido_lido = pedido_da_tarefa(t, ide)
+        autores = pedido_lido.autor | {x.strip() for x in autor.split(",")}
+        exc = set(autores) | _ocupados(t, ide) | ({"claude"} - {de} if guardar_claude else set())
+        ordem = (de, *(ag for ag in pedido_lido.candidatos() if ag != de))  # cota de volta: continua quem já estava nela
+        if repasses >= MAX_REPASSES and proximo_livre(estado, agora, set(), (de,)) is None:
+            limite.touch()
+            esp.unlink(missing_ok=True)
+            msg = f"{ide}: {motivo} ({de} sem cota); pare o {de} e decida quem continua"
+            _evento(orq, "orquestrador", ide, "fallback", msg)
+            notificar(msg)
+            return 4, atual
+
+        def saiu_do_antigo() -> None:
+            tmp = contador.with_suffix(".repasses.tmp")
+            tmp.write_text(str(repasses + 1))
+            tmp.replace(contador)
+            interromper(de)  # o antigo retomaria sozinho quando a cota voltar: dois no mesmo worktree
+
+        nivel = pedido_lido.nivel  # tarefa crítica vai com --nivel pesado: a linha errada não impede
+        if nivel not in NIVEIS and not pedido_lido.critica:  # o orq-task recusaria em todos: parece falta de provedor
+            if not esperando:
+                msg = f"{ide}: não repassei, nível inválido '{nivel}' no pedido (leve|medio|pesado)"
+                _evento(orq, "orquestrador", ide, "fallback", msg)
+                notificar(msg)
+            ate = int(agora.timestamp()) + 60
+            esp.write_text(str(ate), encoding="utf-8")
+            return 1, str(ate)
+
+        avisado = incerto = False
+        while (novo := proximo_livre(estado, agora, exc, ordem)):
             exc.add(novo)
             with (t / f".{novo}.painel.lock").open("a+") as painel:
                 try:
@@ -366,24 +570,31 @@ def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, 
                 if novo in _ocupados(t, ide):
                     continue
                 mesmo = novo == de  # a cota do próprio agente voltou: reenvia sem /clear
+                if not mesmo and (visto := situacao(de)) != "parado":  # a cada tentativa: a anterior leva até 1 min
+                    if visto == "trabalhando":
+                        return continua_com_o_dono()
+                    incerto = True
+                    break
+                duvida.unlink(missing_ok=True)
                 if not mesmo and not avisado:
                     avisado = True
-                    pedido = t / f"{ide}.md"
-                    with pedido.open("a", encoding="utf-8") as f:
-                        f.write(f"\n\n## Continuação (repasse automático)\n{AVISO_REPASSE.format(de=de)}\n")
+                    pedido, aviso = t / f"{ide}.md", AVISO_REPASSE.format(de=de)
+                    if not pedido.read_text(encoding="utf-8").rstrip().endswith(aviso):  # tentativa anterior já escreveu
+                        with pedido.open("a", encoding="utf-8") as f:
+                            f.write(f"\n\n## Continuação (repasse automático)\n{aviso}\n")
                 pendente.unlink(missing_ok=True)  # `de` está sem cota: a dúvida do envio anterior acabou
                 fds = (lk.fileno(), painel.fileno()) if herda_travas else ()
                 if enviar(novo, ide, mesmo, *fds):
                     esp.unlink(missing_ok=True)
                     if not mesmo:
-                        interromper(de)  # o antigo retomaria sozinho quando a cota voltar: dois no mesmo worktree
+                        saiu_do_antigo()
                     _evento(orq, novo, ide, "fallback", f"{ide}: {de} → {novo}")
                     notificar(f"{ide}: {de} sem cota → {novo}")
                     return 0, novo
                 if pendente.exists():  # o novo pode ter recebido: fica dono, e o antigo não retoma em paralelo
                     esp.unlink(missing_ok=True)
                     if not mesmo:
-                        interromper(de)
+                        saiu_do_antigo()
                     _evento(orq, novo, ide, "fallback", f"{ide}: {de} → {novo} (envio sem confirmação)")
                     notificar(f"{ide}: envio sem confirmação em {novo}; confira o painel")
                     return 0, novo
@@ -391,42 +602,85 @@ def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, 
                     tmp = ag_arq.with_suffix(".agente.tmp")
                     tmp.write_text(atual + "\n", encoding="utf-8")
                     tmp.replace(ag_arq)
-        voltas = [v for ag, e in estado.items() if ag != autor and (v := _dt((e or {}).get("volta"))) and v > agora]
+                if mesmo:  # tem cota e não aceitou: pode ter retomado sozinho. Outro agente aqui seriam dois no worktree
+                    esp.unlink(missing_ok=True)
+                    return 3, atual
+        if incerto and not duvida.exists():
+            duvida.touch()
+            msg = f"{ide}: não repassei, o painel do {de} não mostra se ele parou; confira"
+            _evento(orq, "orquestrador", ide, "fallback", msg)
+            notificar(msg)
+        if ate > agora.timestamp():
+            return 1, str(ate)
+        voltas = [v for ag, e in estado.items() if ag not in autores and (v := _dt((e or {}).get("volta"))) and v > agora]
         ate = int(min(voltas).timestamp()) if voltas else int(agora.timestamp()) + 3600
         esp.write_text(str(ate), encoding="utf-8")
+        if esperando or incerto:
+            return 1, str(ate)
         hhmm = datetime.fromtimestamp(ate).strftime("%H:%M")
         _evento(orq, "orquestrador", ide, "fallback", f"{ide}: sem provedor livre ({de} bloqueado); espera até {hhmm}")
         notificar(f"{ide}: sem provedor livre até {hhmm}")
         return 1, str(ate)
 
 
-def _repassar_cli(orq: Path, argv: list[str], agora: datetime) -> int:
-    import subprocess
+BIN = Path(__file__).resolve().parent
 
+
+def roda_orq_task(orq: Path, ag: str, ide: str, extra: list[str], fds: tuple[int, int], origem: str) -> int:
+    """Único caminho de envio. Empresta as travas da tarefa e do painel; roda na raiz do repositório do .orq."""
+    env = {**os.environ, "ORQ_FD_TAREFA": str(fds[0]), "ORQ_FD_PAINEL": str(fds[1]), "ORQ_ORIGEM": origem}
+    return subprocess.run([str(BIN / "orq-task"), ag, ide, *extra], cwd=orq.resolve().parent, env=env, pass_fds=fds,
+                          capture_output=True, text=True).returncode
+
+
+def avisa_windows(orq: Path, msg: str) -> None:
+    subprocess.run([str(BIN / "notificar"), "Orquestrador", msg], cwd=orq.resolve().parent, capture_output=True)
+
+
+def avisa_telegram(orq: Path, msg: str) -> None:
+    """Pela fila do orq-revezar: o token só existe no serviço orq-telegram."""
+    subprocess.run([str(BIN / "orq-revezar"), "avisa-telegram", msg], cwd=orq.resolve().parent, capture_output=True)
+
+
+def uso_conta1(agora: datetime) -> tuple[float, datetime] | None:
+    return uso_claude_5h(Path.home() / ".cache/agents-dash/claude", Path.home() / ".claude", agora)
+
+
+def _repassar_cli(orq: Path, argv: list[str], agora: datetime) -> int:
     def opt(nome: str) -> str:
         return argv[argv.index(nome) + 1] if nome in argv and argv.index(nome) + 1 < len(argv) else ""
 
-    binario = Path(__file__).resolve().parent
-    cwd = orq.resolve().parent  # orq-task/notificar acham o .orq pelo repositório do diretório atual
-
     def enviar(ag: str, ide: str, manter: bool, tarefa_fd: int, painel_fd: int) -> bool:
-        cmd = [str(binario / "orq-task"), ag, ide] + (["--manter-contexto"] if manter else [])
-        env = {**os.environ, "ORQ_FD_TAREFA": str(tarefa_fd), "ORQ_FD_PAINEL": str(painel_fd)}
-        return subprocess.run(cmd, cwd=cwd, env=env, pass_fds=(tarefa_fd, painel_fd),
-                              capture_output=True, text=True).returncode == 0
+        extra = ["--manter-contexto"] if manter else ["--nivel", "pesado"] if pedido_da_tarefa(orq / "tarefas", ide).critica else []
+        return roda_orq_task(orq, ag, ide, extra, (tarefa_fd, painel_fd), "repasse") == 0
 
-    def interromper(ag: str) -> None:
+    def painel(ag: str) -> str:
         sessao = os.environ.get("ORQ_SESSION", "crm-dev")
         r = subprocess.run(["tmux", "list-panes", "-s", "-t", sessao, "-F", "#{pane_id} #{@role}"],
                            capture_output=True, text=True)
-        pane = next((ln.split()[0] for ln in r.stdout.splitlines() if ln.split()[1:] == [ag]), "")
-        if pane:  # Escape + /clear, como o orq-wait fazia
+        return next((ln.split()[0] for ln in r.stdout.splitlines() if ln.split()[1:] == [ag]), "")
+
+    def situacao(ag: str) -> str:
+        if not (pane := painel(ag)):
+            return "incerto"
+        r = subprocess.run(["tmux", "capture-pane", "-p", "-t", pane], capture_output=True, text=True, errors="replace")
+        return situacao_painel(r.stdout) if r.returncode == 0 else "incerto"
+
+    def interromper(ag: str) -> None:
+        if pane := painel(ag):  # Escape + /clear, como o orq-wait fazia
             for k in (["Escape"], ["-l", "/clear"], ["Enter"]):
                 subprocess.run(["tmux", "send-keys", "-t", pane, *k])
                 time.sleep(1)
+                if k == ["Escape"]:  # o menu de limite não fechou: nada se digita nele
+                    r = subprocess.run(["tmux", "capture-pane", "-p", "-t", pane], capture_output=True, text=True, errors="replace")
+                    if menu_limite_aberto(r.stdout):
+                        return
+
+    avisos = []
 
     def notificar(msg: str) -> None:
-        subprocess.run([str(binario / "notificar"), "Orquestrador", msg], cwd=cwd, capture_output=True)
+        avisos.append(msg)
+        avisa_windows(orq, msg)
         vault = os.environ.get("ORQ_DEVVAULT", DEVVAULT_PADRAO).strip()
         if vault:
             registrar_log("fallback", msg, agora, Path(vault))
@@ -434,7 +688,10 @@ def _repassar_cli(orq: Path, argv: list[str], agora: datetime) -> int:
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", argv[1]):
         print(f"id inválido '{argv[1]}'", file=sys.stderr)
         return 2
-    cod, saida = repassar(orq, argv[1], opt("--de"), opt("--autor"), agora, enviar, interromper, notificar, herda_travas=True)
+    cod, saida = repassar(orq, argv[1], opt("--de"), opt("--autor"), agora, enviar, situacao, interromper, notificar, herda_travas=True,
+                          guardar_claude=(uso_conta1(agora) or (0,))[0] >= CLAUDE_MAX)
+    if avisos and (cod == 4 or (cod == 0 and saida != opt("--de"))):
+        avisa_telegram(orq, avisos[-1])
     if saida:
         print(saida)
     return cod
@@ -445,6 +702,12 @@ def main(argv: list[str]) -> int:
     cmd = argv[0] if argv else ""
     if cmd in ("cota-codex", "cota-claude2") and len(argv) >= 2:
         return _checa_cota(cmd.removeprefix("cota-"), argv[1], agora)
+    if cmd == "situacao":
+        print(situacao_painel(sys.stdin.read()))
+        return 0
+    if cmd == "nivel" and len(argv) >= 2:
+        print(nivel_do_pedido(Path(argv[1]).read_text(encoding="utf-8", errors="replace")))
+        return 0
     if cmd == "log" and len(argv) >= 3:
         vault = os.environ.get("ORQ_DEVVAULT", DEVVAULT_PADRAO).strip()
         if vault:
@@ -490,15 +753,7 @@ def main(argv: list[str]) -> int:
         print(f"novo\t{volta:%H:%M}\t{r['trecho']}")
         return 0
     if cmd == "limpa" and len(argv) >= 2:
-        ag = argv[1]
-        if (orq / "limites.json").exists():
-            with _lock(orq):
-                estado = _ler(orq)
-                if ag in estado:
-                    volta = _dt((estado.get(ag) or {}).get("volta"))
-                    if "--forcar" in argv or not (volta and volta > agora):
-                        del estado[ag]
-                        _escrever(orq, estado)
+        limpar(orq, argv[1], agora, "--forcar" in argv)
         return 0
     estado = _ler(orq)
     if cmd == "livre":

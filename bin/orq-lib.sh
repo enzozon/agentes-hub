@@ -41,7 +41,7 @@ orq_checa_limite() { # orq_checa_limite <dir .orq> <agente> [tarefa] — 0 = blo
   p="$(orq_painel "$2")"; [ -n "$p" ] || return 1
   tela="$(tmux capture-pane -p -t "$p" 2>/dev/null | { grep -v '^[[:space:]]*$' || true; } | tail -15)"
   # agente trabalhando: o texto na tela é da tarefa (pode citar "429"/"limit"), não aviso de cota
-  grep -qE 'esc to (interr|canc)|Working \(' <<<"$tela" && return 1
+  [ "$(orq_limite situacao <<<"$tela")" = trabalhando ] && return 1
   out="$(orq_limite detecta "$2" --orq "$1" <<<"$tela")" || return 1
   IFS=$'\t' read -r tipo hora trecho <<<"$out"
   if [ "$tipo" = novo ]; then
@@ -52,8 +52,7 @@ orq_checa_limite() { # orq_checa_limite <dir .orq> <agente> [tarefa] — 0 = blo
 }
 orq_nivel() { # orq_nivel <pedido.md> [nivel da flag] — flag > linha `nivel:` do pedido > medio
   local n="${2:-}"
-  [ -n "$n" ] || n="$(sed -nE 's/^nivel:[[:space:]]*([A-Za-z]+)[[:space:]]*$/\1/p' "$1" 2>/dev/null | head -1)"
-  n="${n:-medio}"
+  [ -n "$n" ] || n="$(orq_limite nivel "$1")" || return 2
   case "$n" in leve|medio|pesado) echo "$n" ;; *) echo "nível inválido '$n' (leve|medio|pesado)" >&2; return 2 ;; esac
 }
 orq_modelo() { # orq_modelo <agente> <nivel> — imprime "<modelo>\t<comando de troca>"; comando vazio = sem troca
