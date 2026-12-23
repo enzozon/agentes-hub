@@ -708,6 +708,18 @@ def test_barra_arquivo_de_worktree_ativo_omitido(completo):
     assert _limpou(c.tmp) == 0
 
 
+def test_cache_do_pytest_sem_commit_nao_barra(completo):
+    c, rv = completo, _carrega_revezar()
+    cache = c.wt / ".pytest_cache"
+    cache.mkdir()
+    (cache / "temporario").touch()
+    estado = (c.orq / "estado.md").read_text()
+    assert ".pytest_cache" in subprocess.check_output(["git", "-C", str(c.wt), "status", "--porcelain"], text=True)
+    assert rv.falta_codigo(c.proj, c.orq, "", estado) == []
+    (c.wt / "outro.py").touch()
+    assert "outro.py" in rv.falta_codigo(c.proj, c.orq, "", estado)[0]
+
+
 def test_rejeita_arquivo_alheio_como_tarefa(completo):
     c = completo
     estado = c.orq / "estado.md"
@@ -1029,3 +1041,75 @@ def test_r061_trabalho_apos_codigo_exige_novo_pedido(tmp_path):
     _roda(env)
     assert _limpou(tmp_path) == 0 and len(_pedidos(tmp_path)) == 2
     assert "mudaram depois do código" in _instrucao_pedido(proj)
+
+
+@pytest.mark.parametrize("painel,dono,libera", [("codex codex", "codex", True), ("codex bash", "codex", False),
+                                                ("agy agy", "codex", False), ("codex codex", "", False)])
+def test_executor_durante_conferencia(completo, monkeypatch, painel, dono, libera):
+    c, rv = completo, _carrega_revezar()
+    t = c.orq / "tarefas"
+    t.mkdir(exist_ok=True)
+    (t / "r1.inicio").touch()
+    (t / "r1.md").write_text(f"Clone: {c.wt} (branch teste)")
+    if dono:
+        (t / "r1.agente").write_text(dono)
+    monkeypatch.setattr(rv, "tmux", lambda *args: painel)
+    (c.wt / "edicao").touch()
+    def conferir():
+        return rv.falta_codigo(c.proj, c.orq, "", (c.orq / "estado.md").read_text())
+    assert bool(conferir()) != libera
+    if libera:
+        assert not conferir()
+        assert (c.orq / "estado.md").read_text().count(f"executor codex | worktree: {c.wt} | tarefa: r1") == 1
+    else:
+        (c.wt / "edicao").unlink()
+        assert conferir()  # até o arquivo já descrito depende do dono da tarefa aberta
+
+
+@pytest.mark.parametrize("linha, declara", [
+    ("Worktree: /x/.worktrees/a", True), ("- Worktree da branch: `/x/.worktrees/a`", True),
+    ("Repositório: /x/.worktrees/a", True), ("**Pasta de trabalho:** /x/.worktrees/a", True),
+    ("Tarefa crítica. Worktree: /x/.worktrees/a", True), ("Use o clone: /x/.worktrees/a", True),
+    ("Não mexa no worktree /x/.worktrees/a", False), ("Leia /x/.worktrees/a/spec.md", False),
+])
+def test_rotulos_que_declaram_o_worktree(linha, declara):
+    rv = _carrega_revezar()
+    achados = [p for ln in rv.LINHA_WORKTREE.findall(linha) for p in rv.WORKTREE.findall(ln)]
+    assert achados == (["/x/.worktrees/a"] if declara else [])
+
+
+def test_worktree_so_citado_no_pedido_nao_tem_dono(completo, monkeypatch):
+    c, rv = completo, _carrega_revezar()
+    t = c.orq / "tarefas"
+    t.mkdir(exist_ok=True)
+    (t / "r1.inicio").touch()
+    (t / "r1.agente").write_text("codex")
+    (t / "r1.md").write_text(f"Worktree: /x/.worktrees/outro\nNão mexa em {c.wt}\n")
+    monkeypatch.setattr(rv, "tmux", lambda *args: "codex codex")
+    (c.wt / "edicao").touch()
+    assert "edicao" in rv.falta_codigo(c.proj, c.orq, "", (c.orq / "estado.md").read_text())[0]
+
+
+
+
+def test_hook_recupera_cauda_e_preserva_proxima_mensagem(tmp_path):
+    hook.registra(tmp_path, "s", ["primeira"])
+    with (tmp_path / "mensagens.jsonl").open("ab") as f:
+        f.write(b'{"texto":"incompleto')
+    hook.registra(tmp_path, "s", ["segunda"])
+    assert [m["texto"] for m in hook.mensagens(tmp_path)] == ["primeira", "segunda"]
+
+
+def test_hook_preserva_pedido_apos_comando():
+    assert hook.automatica("/model opus")
+    assert not hook.automatica("/clear, mas antes anote meu pedido")
+
+
+def test_lote_interrompido_preserva_prova_da_mensagem(tmp_path):
+    for nome in ("FILA.md", "estado.md", "crons.md"):
+        (tmp_path / nome).touch()
+    hook.registra(tmp_path, "s", ["antes da cópia"])
+    hook.copia_tudo(tmp_path)
+    (tmp_path / "mensagens.jsonl").write_text("")
+    (tmp_path / "fila-copias/FILA-29991231-235959-000000.md").touch()
+    assert _carrega_revezar().falta_mensagem_da_copia(tmp_path)

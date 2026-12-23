@@ -224,18 +224,19 @@ def _evento(orq: Path, para: str, tarefa: str, tipo: str, resumo: str) -> None:
         f.write(json.dumps(linha, ensure_ascii=False) + "\n")
 
 
-def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, interromper, notificar) -> tuple[int, str]:
+def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, interromper, notificar, *, herda_travas=False) -> tuple[int, str]:
     """Passa <ide> de `de` (sem cota) ao próximo agente livre. Lock por tarefa: orq-wait e vigia juntos
     repassam uma vez só. enviar(ag, ide, manter) -> bool; interromper(ag); notificar(msg)."""
     t = orq / "tarefas"
     t.mkdir(parents=True, exist_ok=True)
-    with (t / f"{ide}.repasse.lock").open("a+", encoding="utf-8") as lk:
+    with (t / f"{ide}.envio.lock").open("a+", encoding="utf-8") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
         ag_arq, esp = t / f"{ide}.agente", t / f"{ide}.aguardando"
         atual = ag_arq.read_text(encoding="utf-8").strip() if ag_arq.exists() else ""
         res = t / f"{ide}.resultado.md"
         if atual != de or (res.exists() and res.stat().st_size) or (t / f"{ide}.cancelada").exists():
             return 3, atual  # já repassada por outro, pronta ou cancelada
+        pendente = t / f"{ide}.entrega-incerta"
         try:
             ate = int(esp.read_text(encoding="utf-8").strip())
         except (OSError, ValueError):
@@ -246,20 +247,40 @@ def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, 
         exc = {autor} | _ocupados(t, ide)
         avisado = False
         while (novo := proximo_livre(estado, agora, exc)):
-            mesmo = novo == de  # a cota do próprio agente voltou: reenvia sem /clear
-            if not mesmo and not avisado:
-                avisado = True
-                pedido = t / f"{ide}.md"
-                with pedido.open("a", encoding="utf-8") as f:
-                    f.write(f"\n\n## Continuação (repasse automático)\n{AVISO_REPASSE.format(de=de)}\n")
-            if enviar(novo, ide, mesmo):
-                esp.unlink(missing_ok=True)
-                if not mesmo:
-                    interromper(de)  # o antigo retomaria sozinho quando a cota voltar: dois no mesmo worktree
-                _evento(orq, novo, ide, "fallback", f"{ide}: {de} → {novo}")
-                notificar(f"{ide}: {de} sem cota → {novo}")
-                return 0, novo
             exc.add(novo)
+            with (t / f".{novo}.painel.lock").open("a+") as painel:
+                try:
+                    fcntl.flock(painel, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                if novo in _ocupados(t, ide):
+                    continue
+                mesmo = novo == de  # a cota do próprio agente voltou: reenvia sem /clear
+                if not mesmo and not avisado:
+                    avisado = True
+                    pedido = t / f"{ide}.md"
+                    with pedido.open("a", encoding="utf-8") as f:
+                        f.write(f"\n\n## Continuação (repasse automático)\n{AVISO_REPASSE.format(de=de)}\n")
+                pendente.unlink(missing_ok=True)  # `de` está sem cota: a dúvida do envio anterior acabou
+                fds = (lk.fileno(), painel.fileno()) if herda_travas else ()
+                if enviar(novo, ide, mesmo, *fds):
+                    esp.unlink(missing_ok=True)
+                    if not mesmo:
+                        interromper(de)  # o antigo retomaria sozinho quando a cota voltar: dois no mesmo worktree
+                    _evento(orq, novo, ide, "fallback", f"{ide}: {de} → {novo}")
+                    notificar(f"{ide}: {de} sem cota → {novo}")
+                    return 0, novo
+                if pendente.exists():  # o novo pode ter recebido: fica dono, e o antigo não retoma em paralelo
+                    esp.unlink(missing_ok=True)
+                    if not mesmo:
+                        interromper(de)
+                    _evento(orq, novo, ide, "fallback", f"{ide}: {de} → {novo} (envio sem confirmação)")
+                    notificar(f"{ide}: envio sem confirmação em {novo}; confira o painel")
+                    return 0, novo
+                if ag_arq.read_text(encoding="utf-8").strip() != atual:
+                    tmp = ag_arq.with_suffix(".agente.tmp")
+                    tmp.write_text(atual + "\n", encoding="utf-8")
+                    tmp.replace(ag_arq)
         voltas = [v for ag, e in estado.items() if ag != autor and (v := _dt((e or {}).get("volta"))) and v > agora]
         ate = int(min(voltas).timestamp()) if voltas else int(agora.timestamp()) + 3600
         esp.write_text(str(ate), encoding="utf-8")
@@ -278,9 +299,11 @@ def _repassar_cli(orq: Path, argv: list[str], agora: datetime) -> int:
     binario = Path(__file__).resolve().parent
     cwd = orq.resolve().parent  # orq-task/notificar acham o .orq pelo repositório do diretório atual
 
-    def enviar(ag: str, ide: str, manter: bool) -> bool:
+    def enviar(ag: str, ide: str, manter: bool, tarefa_fd: int, painel_fd: int) -> bool:
         cmd = [str(binario / "orq-task"), ag, ide] + (["--manter-contexto"] if manter else [])
-        return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True).returncode == 0
+        env = {**os.environ, "ORQ_FD_TAREFA": str(tarefa_fd), "ORQ_FD_PAINEL": str(painel_fd)}
+        return subprocess.run(cmd, cwd=cwd, env=env, pass_fds=(tarefa_fd, painel_fd),
+                              capture_output=True, text=True).returncode == 0
 
     def interromper(ag: str) -> None:
         sessao = os.environ.get("ORQ_SESSION", "crm-dev")
@@ -301,7 +324,7 @@ def _repassar_cli(orq: Path, argv: list[str], agora: datetime) -> int:
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", argv[1]):
         print(f"id inválido '{argv[1]}'", file=sys.stderr)
         return 2
-    cod, saida = repassar(orq, argv[1], opt("--de"), opt("--autor"), agora, enviar, interromper, notificar)
+    cod, saida = repassar(orq, argv[1], opt("--de"), opt("--autor"), agora, enviar, interromper, notificar, herda_travas=True)
     if saida:
         print(saida)
     return cod

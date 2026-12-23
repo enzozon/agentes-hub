@@ -176,3 +176,57 @@ def test_regex_mensagens_reais_de_todos_os_provedores():
         assert r is not None, texto
         if volta is not None:
             assert r["volta"] == volta, texto
+
+
+def test_repasse_reserva_destino_para_uma_tarefa(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    orq = _orq(tmp_path, {"codex": _bloq(AGORA + timedelta(hours=1))}, {"r1": "codex", "r2": "codex"})
+    f = Fakes(orq)
+    entrou, libera = threading.Event(), threading.Event()
+
+    def enviar(ag, ide, manter):
+        if ide == "r1":
+            entrou.set()
+            assert libera.wait(5)
+        return f.enviar(ag, ide, manter)
+
+    def tenta(ide):
+        return repassar(orq, ide, "codex", "", AGORA, enviar, lambda _: None, lambda _: None)
+
+    with ThreadPoolExecutor(2) as pool:
+        primeiro = pool.submit(tenta, "r1")
+        assert entrou.wait(5)
+        try:
+            segundo = tenta("r2")
+        finally:
+            libera.set()
+        assert primeiro.result() == (0, "agy")
+        assert segundo == (0, "agy2")
+
+
+def test_repasse_falho_preserva_dono(tmp_path):
+    orq = _orq(tmp_path, {"codex": _bloq(AGORA + timedelta(hours=1))}, {"r1": "codex"})
+    dono = orq / "tarefas/r1.agente"
+
+    def falha(ag, ide, manter):
+        dono.write_text(ag)
+        return False
+
+    assert repassar(orq, "r1", "codex", "", AGORA, falha, lambda _: None, lambda _: None)[0] == 1
+    assert dono.read_text().strip() == "codex"
+
+
+def test_repasse_sem_confirmacao_muda_o_dono_e_para_o_antigo(tmp_path):
+    orq = _orq(tmp_path, {"codex": _bloq(AGORA + timedelta(hours=1))}, {"r1": "codex"})
+    f, incerta = Fakes(orq), orq / "tarefas/r1.entrega-incerta"
+    incerta.write_text("codex")  # dúvida de um envio anterior ao próprio codex
+
+    def incerto(ag, ide, manter):
+        assert not incerta.exists()
+        incerta.write_text(ag)
+        (orq / "tarefas/r1.agente").write_text(ag)
+        return False
+
+    assert repassar(orq, "r1", "codex", "", AGORA, incerto, *f.args()[1:]) == (0, "agy")
+    assert f.interrompidos == ["codex"] and len(f.avisos) == 1
+    assert (orq / "tarefas/r1.agente").read_text() == "agy"
