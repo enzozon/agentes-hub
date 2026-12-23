@@ -537,3 +537,22 @@ def test_confirmada_com_painel_ocupado_avisa_uma_vez(tmp_path):
     _roda(env)
     _roda(env)
     assert _log(tmp_path).count("aviso") == 1 and not _limpou(tmp_path)
+
+
+@pytest.mark.parametrize("troca", ["projeto", "painel"])
+def test_retomada_rejeita_destino_errado(tmp_path, troca):
+    env, home, proj = _ambiente(tmp_path)
+    st, eco = _prepara_etapa2(tmp_path, env, home, proj)
+    _confirma_transcricao(tmp_path, home, st)
+    (tmp_path / "tela").write_text(f"{eco}\n● {st['codigo']}\n❯ \n")
+    _roda({**env, "ORQ_REVEZAR_TENTATIVAS": "0"})
+    pend = home / ".cache/orq-revezar/retomada.json"
+    snap = home / ".cache/agents-dash/claude/s2.json"
+    d = json.loads(snap.read_text())
+    if troca == "projeto":
+        d["workspace"] = {"project_dir": str(tmp_path)}
+    else:
+        env["ORQ_PAINEL"] = d["tmux_pane"] = "%2"
+    snap.write_text(json.dumps(d))
+    _roda(env)
+    assert pend.exists() and not _retomadas(tmp_path)

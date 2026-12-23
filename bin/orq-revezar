@@ -922,6 +922,20 @@ def retoma(pane, arq):
     if not isinstance(hora, (int, float)) or not all(isinstance(x, str) for x in (sid, cwd, transcrito)):
         return False
     d = snapshot(pane)
+    esperado = p.get("painel")
+    if not esperado and Path(sid).name == sid:
+        antigo = le_json(Path.home() / ".cache/agents-dash/claude" / f"{sid}.json")
+        if raiz_snapshot(antigo) == cwd:
+            esperado = antigo.get("tmux_pane")
+
+    def destino_certo(snap):
+        raiz = raiz_snapshot(snap) if snap else None
+        return (esperado == pane and raiz and Path(raiz).resolve() == Path(cwd).resolve()
+                and acha_painel() == pane)
+
+    if d and not destino_certo(d):
+        aguarda(cwd, None, "retomada: projeto ou painel diferente do registrado antes da troca")
+        return True
     nova = d and d["session_id"] != sid
     if time.time() - hora > RETOMADA_MAX:
         motivo = "retomada presa há mais de 10 min"
@@ -941,7 +955,11 @@ def retoma(pane, arq):
         except OSError as erro:
             aguarda(cwd, None, f"retomada: falha ao gravar {ARQ_RETOMADA} ({type(erro).__name__})")
             return True
-        motivo = envia(pane, LINHA_RETOMADA, exigir_parado=True)
+        def mesma_sessao():
+            atual = snapshot(pane)
+            return destino_certo(atual) and atual["session_id"] == d["session_id"]
+
+        motivo = envia(pane, LINHA_RETOMADA, exigir_parado=True, confirma=mesma_sessao)
         if motivo:
             aguarda(cwd, None, f"retomada: {motivo}")
         else:
@@ -1015,7 +1033,7 @@ def troca(pane, d, st, pct, cwd):
 
         if continua_valido():
             # Persiste a retomada antes de enviar /clear.
-            grava(pendente, {"sid": sid, "hora": time.time(), "cwd": cwd, "transcrito": str(caminho),
+            grava(pendente, {"sid": sid, "painel": pane, "hora": time.time(), "cwd": cwd, "transcrito": str(caminho),
                              "contexto": pct, "ativos": vivos, "copias": {n: str(c) for n, c in copias.items()}})
             erro = envia(pane, "/clear", exigir_parado=True, confirma=continua_valido)
             if erro is None:
