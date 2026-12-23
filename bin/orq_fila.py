@@ -9,21 +9,31 @@ Só entra na fila o pedido (.orq/tarefas/<id>.md) com `pronta: sim` no cabeçalh
   frente: <nome>               uma tarefa por frente ao mesmo tempo
   depende: t1, t2              opcional; libera com .orq/tarefas/<id>.mesclada, criado pelo orquestrador
   autor: codex                 obrigatório em revisão: quem implementou nunca recebe
+
+CLI (na pasta do repositório, ou com --orq D):
+  orq_fila.py mostra      lista as prontas e o que segura cada uma; não envia nada
+  orq_fila.py distribui   uma rodada, chamada pelo agentes-vigia a cada minuto; só age com ORQ_DISTRIBUIR=1
 Só stdlib.
 """
 from __future__ import annotations
 
+import fcntl
+import json
+import os
 import sys
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I não inclui a pasta do script
 
-from orq_limite import Pedido, cota_barra  # noqa: E402
+import orq_limite  # noqa: E402
+from orq_limite import ID, Pedido, cota_barra, pedido_da_tarefa  # noqa: E402
 
 MAX_EXECUTORES = 4
-MEM_MIN_GB = 1.5
+MEM_MIN_GB = float(os.environ.get("ORQ_MEM_MIN_GB", 1.5))
 ESPERA_COTA = timedelta(minutes=15)
 CLAUDE_MAX = 80  # % das 5 h da conta 1: o resto fica para o orquestrador
 
@@ -88,3 +98,150 @@ def escolher(prontas: list[Pedido], est: Estado) -> Envio | None:
         elif livres and not reserva:  # só vale se nenhum agente livre tiver tarefa própria pronta
             reserva = Envio(p.id, livres[0], dono, f"{dono} ocupado" if dono in est.ocupados else f"painel do {dono} indisponível")
     return reserva
+
+
+# ---------------------------------------------------------------- leitura do .orq e do sistema
+def _existe(t: Path, ide: str, *exts: str) -> bool:
+    return any((t / f"{ide}{e}").exists() for e in exts)
+
+
+def abertas(t: Path) -> dict[str, str]:
+    """Tarefa em andamento -> agente. Envio sem confirmação conta como em andamento."""
+    em_curso = {}
+    for ext in (".entrega-incerta", ".agente"):
+        for f in t.glob(f"*{ext}"):
+            ide = f.name.removesuffix(ext)
+            r = t / f"{ide}.resultado.md"
+            if not _existe(t, ide, ".cancelada") and not (r.exists() and r.stat().st_size):
+                em_curso[ide] = f.read_text(encoding="utf-8").strip()
+    return em_curso
+
+
+def ler_prontas(t: Path) -> list[Pedido]:
+    """Marcadas e nunca enviadas, da mais antiga para a mais nova (data do pedido)."""
+    achadas = []
+    for f in t.glob("*.md"):
+        if ID.fullmatch(f.stem) and not _existe(t, f.stem, ".agente", ".entrega-incerta", ".cancelada", ".resultado.md", ".mesclada"):
+            p = pedido_da_tarefa(t, f.stem)
+            if p.pronta:
+                achadas.append((f.stat().st_mtime, f.stem, p))
+    return [p for *_, p in sorted(achadas, key=lambda a: a[:2])]
+
+
+def mem_disponivel_gb() -> float:
+    for ln in Path("/proc/meminfo").read_text().splitlines():
+        if ln.startswith("MemAvailable:"):
+            return int(ln.split()[1]) / 1024**2
+    return 0
+
+
+def medir(orq: Path, agora: datetime) -> Estado:
+    """Cotas e memória: lidas uma vez por rodada."""
+    voltas = {ag: v for ag, e in orq_limite._ler(orq).items() if (v := orq_limite._dt((e or {}).get("volta")))}
+    snaps = Path.home() / ".cache/agents-dash/claude"
+    codex = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
+    uso = {"codex": orq_limite.uso_codex_5h(codex, agora),
+           "claude": orq_limite.uso_claude_5h(snaps, Path.home() / ".claude", agora),
+           "claude2": orq_limite.uso_claude_5h(snaps, Path.home() / ".claude-conta2", agora)}
+    return Estado(agora, voltas=voltas, uso={ag: u for ag, u in uso.items() if u}, mem_gb=mem_disponivel_gb())
+
+
+def com_tarefas(base: Estado, t: Path, fora: set[str]) -> Estado:
+    em_curso = abertas(t)
+    return replace(base, ocupados=set(em_curso.values()), fora=fora, mescladas={f.stem for f in t.glob("*.mesclada")},
+                   frentes={fr for ide in em_curso if (fr := pedido_da_tarefa(t, ide).frente)})
+
+
+def espera(p: Pedido, est: Estado) -> str:
+    """Por que a tarefa continua na fila."""
+    if motivo := impedimento(p, est):
+        return motivo
+    if est.mem_gb < MEM_MIN_GB:
+        return f"pouca memória ({est.mem_gb:.1f} GB)"
+    if len(est.ocupados) >= MAX_EXECUTORES:
+        return f"{MAX_EXECUTORES} executores trabalhando"
+    volta = sem_cota(p.candidatos()[0], p.nivel, est)
+    return f"{p.candidatos()[0]} volta às {volta:%H:%M}" if volta else "nenhum agente permitido livre"
+
+
+# ---------------------------------------------------------------- distribuição
+@contextmanager
+def _trava(arq: Path):
+    """Entrega o arquivo travado, ou None se outro processo já o usa."""
+    with arq.open("a+", encoding="utf-8") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield None
+        else:
+            yield f
+
+
+def _enviar(orq: Path, e: Envio, confere: Callable[[], bool], enviar) -> int | None:
+    """Envia com as travas da tarefa e do painel, as mesmas do orq-task e do repasse. None = tarefa ou painel em uso."""
+    t = orq / "tarefas"
+    with _trava(t / f"{e.id}.envio.lock") as tarefa, _trava(t / f".{e.agente}.painel.lock") as painel:
+        if not tarefa or not painel or not confere():
+            return None
+        return enviar(e, (tarefa.fileno(), painel.fileno()))
+
+
+def distribuir(orq: Path, base: Estado, enviar, avisar) -> list[Envio]:
+    """Uma rodada: um envio por agente livre. enviar(envio, travas) -> código do orq-task; avisar(msg)."""
+    t = orq / "tarefas"
+    t.mkdir(parents=True, exist_ok=True)
+    feitos: list[Envio] = []
+    with _trava(t / ".distribuicao.lock") as trava:
+        if not trava:
+            return feitos  # outro vigia está distribuindo
+        fora: set[str] = set()
+        pular: set[str] = set()
+
+        def proximo() -> Envio | None:
+            return escolher([p for p in ler_prontas(t) if p.id not in pular], com_tarefas(base, t, fora))
+
+        while e := proximo():
+            cod = _enviar(orq, e, lambda e=e: proximo() == e, enviar)
+            incerto = _existe(t, e.id, ".entrega-incerta")
+            if cod == 0 or incerto:
+                nota = " (envio sem confirmação)" if incerto else ""
+                orq_limite._evento(orq, e.agente, e.id, "distribuicao", f"{e.id}: {e.dono} → {e.agente} · {e.motivo}{nota}", de="vigia")
+                feitos.append(e)
+                if incerto:
+                    avisar(f"{e.id}: envio sem confirmação em {e.agente}; confira o painel")
+            if cod in (None, 2) or _existe(t, e.id, ".agente", ".entrega-incerta"):
+                pular.add(e.id)  # em uso por outro, pedido recusado ou já entregue: não insiste nesta rodada
+            else:
+                fora.add(e.agente)  # painel não aceitou: a tarefa pode ir a uma reserva
+    return feitos
+
+
+def main(argv: list[str]) -> int:
+    orq = orq_limite._orq_dir(argv)
+    if argv[:1] == ["mostra"]:
+        est = com_tarefas(medir(orq, datetime.now().astimezone()), orq / "tarefas", set())
+        prontas = ler_prontas(orq / "tarefas")
+        proximo = escolher(prontas, est)
+        for p in prontas:
+            print(f"{p.id}: " + (f"próxima, {proximo.agente} ({proximo.motivo})" if proximo and proximo.id == p.id else espera(p, est)))
+        if not prontas:
+            print("nenhuma tarefa com `pronta: sim`")
+        return 0
+    if argv[:1] == ["distribui"]:
+        if os.environ.get("ORQ_DISTRIBUIR") != "1":
+            print("distribuição automática desligada (ORQ_DISTRIBUIR=1 liga)", file=sys.stderr)
+            return 0
+
+        def enviar(e: Envio, fds: tuple[int, int]) -> int:
+            critica = pedido_da_tarefa(orq / "tarefas", e.id).critica
+            return orq_limite.roda_orq_task(orq, e.agente, e.id, ["--nivel", "pesado"] if critica else [], fds, "vigia")
+
+        for e in distribuir(orq, medir(orq, datetime.now().astimezone()), enviar, lambda msg: orq_limite.avisa_windows(orq, msg)):
+            print(f"{e.id}: {e.dono} → {e.agente} · {e.motivo}")
+        return 0
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

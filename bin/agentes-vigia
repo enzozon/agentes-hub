@@ -109,3 +109,8 @@ reanima() {
 (cd "$DIR" && reanima)
 # reserva do revezamento quando o serviço está inativo (desligar: ORQ_REVEZAR=0)
 [ "${ORQ_REVEZAR:-1}" = 0 ] || timeout 120 "$HUB/bin/orq-revezar" vigia-rodada >/dev/null 2>&1 || true
+# distribuição das tarefas prontas aos agentes livres: nasce desligada (ligar: ORQ_DISTRIBUIR=1)
+if [ "${ORQ_DISTRIBUIR:-0}" = 1 ]; then
+  python3 -I "$HUB/bin/orq_fila.py" distribui --orq "$DIR/.orq" >/dev/null 2>&1 ||
+    "$HUB/bin/erro-registra" vigia erro "distribuição automática falhou; rode orq_fila.py mostra"
+fi

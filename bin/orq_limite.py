@@ -26,6 +26,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import unicodedata
@@ -428,8 +429,8 @@ def _ocupados(tarefas: Path, menos: str) -> set[str]:
     return occ
 
 
-def _evento(orq: Path, para: str, tarefa: str, tipo: str, resumo: str) -> None:
-    linha = {"ts": round(datetime.now().timestamp(), 1), "de": "orquestrador", "para": para,
+def _evento(orq: Path, para: str, tarefa: str, tipo: str, resumo: str, de: str = "orquestrador") -> None:
+    linha = {"ts": round(datetime.now().timestamp(), 1), "de": de, "para": para,
              "tarefa": tarefa, "tipo": tipo, "resumo": resumo[:300]}
     with (orq / "eventos.jsonl").open("a", encoding="utf-8") as f:
         f.write(json.dumps(linha, ensure_ascii=False) + "\n")
@@ -505,20 +506,27 @@ def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, 
         return 1, str(ate)
 
 
-def _repassar_cli(orq: Path, argv: list[str], agora: datetime) -> int:
-    import subprocess
+BIN = Path(__file__).resolve().parent
 
+
+def roda_orq_task(orq: Path, ag: str, ide: str, extra: list[str], fds: tuple[int, int], origem: str) -> int:
+    """Único caminho de envio. Empresta as travas da tarefa e do painel; roda na raiz do repositório do .orq."""
+    env = {**os.environ, "ORQ_FD_TAREFA": str(fds[0]), "ORQ_FD_PAINEL": str(fds[1]), "ORQ_ORIGEM": origem}
+    return subprocess.run([str(BIN / "orq-task"), ag, ide, *extra], cwd=orq.resolve().parent, env=env, pass_fds=fds,
+                          capture_output=True, text=True).returncode
+
+
+def avisa_windows(orq: Path, msg: str) -> None:
+    subprocess.run([str(BIN / "notificar"), "Orquestrador", msg], cwd=orq.resolve().parent, capture_output=True)
+
+
+def _repassar_cli(orq: Path, argv: list[str], agora: datetime) -> int:
     def opt(nome: str) -> str:
         return argv[argv.index(nome) + 1] if nome in argv and argv.index(nome) + 1 < len(argv) else ""
 
-    binario = Path(__file__).resolve().parent
-    cwd = orq.resolve().parent  # orq-task/notificar acham o .orq pelo repositório do diretório atual
-
     def enviar(ag: str, ide: str, manter: bool, tarefa_fd: int, painel_fd: int) -> bool:
-        cmd = [str(binario / "orq-task"), ag, ide] + (["--manter-contexto"] if manter else [])
-        env = {**os.environ, "ORQ_FD_TAREFA": str(tarefa_fd), "ORQ_FD_PAINEL": str(painel_fd)}
-        return subprocess.run(cmd, cwd=cwd, env=env, pass_fds=(tarefa_fd, painel_fd),
-                              capture_output=True, text=True).returncode == 0
+        extra = ["--manter-contexto"] if manter else []
+        return roda_orq_task(orq, ag, ide, extra, (tarefa_fd, painel_fd), "repasse") == 0
 
     def interromper(ag: str) -> None:
         sessao = os.environ.get("ORQ_SESSION", "crm-dev")
@@ -531,7 +539,7 @@ def _repassar_cli(orq: Path, argv: list[str], agora: datetime) -> int:
                 time.sleep(1)
 
     def notificar(msg: str) -> None:
-        subprocess.run([str(binario / "notificar"), "Orquestrador", msg], cwd=cwd, capture_output=True)
+        avisa_windows(orq, msg)
         vault = os.environ.get("ORQ_DEVVAULT", DEVVAULT_PADRAO).strip()
         if vault:
             registrar_log("fallback", msg, agora, Path(vault))

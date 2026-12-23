@@ -1,8 +1,13 @@
 """Fila de prontas: cabeçalho, escolha (função pura) e distribuição pelo vigia."""
+import json
+import os
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 
 import pytest
-from orq_fila import Envio, Estado, escolher, impedimento
+from conftest import RAIZ
+from orq_fila import Envio, Estado, abertas, distribuir, escolher, impedimento, ler_prontas
 from orq_limite import ler_pedido
 
 AGORA = datetime(2026, 12, 23, 16, 0).astimezone()
@@ -142,3 +147,187 @@ def test_conta_1_esgotada_codex_e_claude2_continuam():
     assert destino(fila, est(**sem)) == ("a", "claude2")
     assert destino(fila[1:], est(ocupados={"claude2"}, **sem)) == ("b", "codex")
     assert escolher(fila[2:], est(ocupados={"claude2", "codex"}, **sem)) is None
+
+
+# ---------------------------------------------------------------- rodada
+@pytest.fixture
+def orq(tmp_path):
+    (tmp_path / ".orq/tarefas").mkdir(parents=True)
+    return tmp_path / ".orq"
+
+
+def poe(orq, ide, idade=0, **campos):
+    f = orq / "tarefas" / f"{ide}.md"
+    f.write_text(texto(**({"frente": ide} | campos)), encoding="utf-8")
+    os.utime(f, (1_800_000_000 - idade,) * 2)
+
+
+def eventos(orq):
+    f = orq / "eventos.jsonl"
+    return [json.loads(ln) for ln in f.read_text(encoding="utf-8").splitlines()] if f.exists() else []
+
+
+class Entregador:
+    """O que o orq-task faz: 0 grava o dono; `recusas` = código por agente; `incertos` = sem confirmação."""
+    def __init__(self, orq, recusas=None, incertos=()):
+        self.t, self.recusas, self.incertos, self.tentativas = orq / "tarefas", recusas or {}, incertos, []
+
+    def __call__(self, e, fds):
+        self.tentativas.append((e.id, e.agente))
+        if cod := self.recusas.get(e.agente):
+            return cod
+        (self.t / f"{e.id}.agente").write_text(e.agente)
+        if e.agente in self.incertos:
+            (self.t / f"{e.id}.entrega-incerta").write_text(e.agente)
+            return 1
+        return 0
+
+
+def roda(orq, entregador, avisos=None, **estado):
+    return [(e.id, e.agente) for e in distribuir(orq, est(**estado), entregador, (avisos if avisos is not None else []).append)]
+
+
+def test_rodada_envia_uma_por_agente_na_ordem_do_pedido(orq):
+    poe(orq, "nova", idade=1)
+    poe(orq, "antiga", idade=9)
+    poe(orq, "outra", agentes="claude2")
+    poe(orq, "solta", pronta=None)
+    assert roda(orq, Entregador(orq)) == [("antiga", "codex"), ("outra", "claude2"), ("nova", "claude")]
+    ev = eventos(orq)[0]
+    assert (ev["de"], ev["para"], ev["tipo"]) == ("vigia", "codex", "distribuicao")
+    assert "antiga: codex → codex · preferido livre" == ev["resumo"]
+    assert roda(orq, Entregador(orq)) == []
+
+
+def test_codex_sem_cota_com_tarefa_nunca_enviada(orq):
+    poe(orq, "a")
+    assert roda(orq, Entregador(orq), voltas={"codex": em(90)}) == [("a", "claude2")]
+    assert eventos(orq)[-1]["resumo"] == f"a: codex → claude2 · codex sem cota até {em(90):%H:%M}"
+
+
+def test_cota_de_volta_pega_a_proxima_e_nao_toma_a_repassada(orq):
+    poe(orq, "a", idade=5)
+    assert roda(orq, Entregador(orq), voltas={"codex": em(90)}) == [("a", "claude2")]
+    poe(orq, "b")
+    assert roda(orq, Entregador(orq)) == [("b", "codex")] and abertas(orq / "tarefas") == {"a": "claude2", "b": "codex"}
+
+
+def test_painel_que_recusa_passa_a_vez_a_reserva(orq):
+    poe(orq, "a")
+    ent = Entregador(orq, recusas={"codex": 1, "claude2": 3})
+    assert roda(orq, ent) == [("a", "claude")] and ent.tentativas == [("a", "codex"), ("a", "claude2"), ("a", "claude")]
+
+
+def test_envio_sem_confirmacao_nunca_vai_a_outro(orq):
+    poe(orq, "a")
+    avisos, ent = [], Entregador(orq, incertos={"codex"})
+    assert roda(orq, ent, avisos) == [("a", "codex")] and len(avisos) == 1
+    assert "sem confirmação" in eventos(orq)[-1]["resumo"]
+    (orq / "tarefas/a.agente").unlink()  # só a marca de dúvida basta para segurar
+    assert roda(orq, ent, avisos, voltas={"codex": em(90)}) == [] and ent.tentativas == [("a", "codex")]
+    assert abertas(orq / "tarefas") == {"a": "codex"} and ler_prontas(orq / "tarefas") == []
+
+
+def test_frente_vale_para_tarefa_enviada_a_mao(orq):
+    (orq / "tarefas/m.md").write_text("# manual\nfrente: banco\n")
+    (orq / "tarefas/m.agente").write_text("agy")
+    poe(orq, "a", frente="Banco")
+    assert roda(orq, Entregador(orq)) == []
+    (orq / "tarefas/m.resultado.md").write_text("pronto")
+    assert roda(orq, Entregador(orq)) == [("a", "codex")]
+
+
+def test_entrega_nao_libera_dependencia_so_a_mesclagem(orq):
+    poe(orq, "a")
+    poe(orq, "b", agentes="claude2", depende="a")
+    ent = Entregador(orq)
+    assert roda(orq, ent) == [("a", "codex")]
+    (orq / "tarefas/a.resultado.md").write_text("entregue")
+    assert roda(orq, ent) == []
+    (orq / "tarefas/a.mesclada").touch()
+    assert roda(orq, ent) == [("b", "claude2")]
+
+
+def test_dois_vigias_ao_mesmo_tempo_no_mesmo_processo(orq):
+    poe(orq, "a")
+    ent = Entregador(orq)
+    with ThreadPoolExecutor(4) as pool:
+        feitos = [x for r in pool.map(lambda _: roda(orq, ent), range(4)) for x in r]
+    assert feitos == [("a", "codex")] == ent.tentativas
+
+
+# ---------------------------------------------------------------- com o orq-task de verdade e tmux falso
+@pytest.fixture
+def ambiente(tmp_path, orq):
+    subprocess.run(["git", "init", "-q", tmp_path], check=True)
+    falso = tmp_path / "falso"
+    falso.mkdir()
+    for nome, script in {
+        "sleep": "exec /usr/bin/sleep 0.02",
+        "systemctl": f'echo "$*" >> {tmp_path}/systemctl',
+        "tmux": f"""cd {tmp_path}
+case "$1" in list-panes) printf '%%1 claude\n%%2 codex\n%%3 agy\n%%4 agy2\n%%5 claude2\n'; exit;; has-session) exit 0;; esac
+p=$(grep -oE '%[1-5]' <<<"$*" | head -1); p=${{p#%}}
+case "$1" in
+display-message) case "$*" in *pane_pid*) echo 999999999;; *) set -- x claude codex agy agy claude; shift "$p"; echo "$1";; esac;;
+capture-pane) if [ -e "digitado$p" ]; then echo 'Working (esc to interrupt) (esc to cancel)'; else set -- x '❯' '›' '>' '>' '❯'; shift "$p"; echo "$1 "; fi;;
+send-keys) case "$*" in *'[fim:'*) echo "$p $*" >> envios; [ -n "${{MUDO:-}}" ] || touch "digitado$p";; esac;;
+esac""",
+    }.items():
+        (falso / nome).write_text("#!/bin/bash\n" + script)
+        (falso / nome).chmod(0o755)
+    env = {"PATH": f"{falso}:/usr/bin:/bin", "HOME": str(tmp_path), "ORQ_VAULTS": str(tmp_path), "ORQ_DEVVAULT": "", "ORQ_SESSION": "teste",
+           "ORQ_REVEZAR": "0", "ORQ_DISTRIBUIR": "1", "ORQ_MEM_MIN_GB": "0"}
+    (tmp_path / ".config/agentes-hub").mkdir(parents=True)
+    (tmp_path / ".config/agentes-hub/ultimo-dev").write_text(str(tmp_path))
+
+    def chama(*cmd, **mais):
+        return subprocess.run([RAIZ / "bin" / cmd[0], *cmd[1:]], cwd=tmp_path, env=env | mais, capture_output=True, text=True)
+
+    def envios():
+        f = tmp_path / "envios"
+        return f.read_text().splitlines() if f.exists() else []
+    return chama, envios
+
+
+def test_vigia_distribui_pelo_orq_task_so_quando_ligado(orq, ambiente):
+    chama, envios = ambiente
+    poe(orq, "a", critica="sim", nivel="leve")
+    (orq / "limites.json").write_text(json.dumps({"codex": {"volta": (datetime.now().astimezone() + timedelta(hours=2)).isoformat()}}))
+    for desligado in ("0", ""):
+        assert chama("agentes-vigia", ORQ_DISTRIBUIR=desligado).returncode == 0 and envios() == []
+    assert chama("agentes-vigia").returncode == 0
+    assert len(envios()) == 1 and envios()[0].startswith("5 ")
+    assert (orq / "tarefas/a.agente").read_text().strip() == "claude2" and (orq / "tarefas/a.vigia").exists()
+    evs = eventos(orq)
+    assert {e["de"] for e in evs} == {"vigia"} and [e["tipo"] for e in evs] == ["modelo", "envio", "distribuicao"]
+    assert "nível pesado" in evs[0]["resumo"]
+
+
+def test_dois_vigias_em_processos_separados_sem_envio_duplo(orq, ambiente):
+    chama, envios = ambiente
+    poe(orq, "a")
+    poe(orq, "b", agentes="agy")
+    with ThreadPoolExecutor(3) as pool:
+        assert all(r.returncode == 0 for r in pool.map(lambda _: chama("agentes-vigia"), range(3)))
+    assert sorted(ln[0] for ln in envios()) == ["2", "3"]
+
+
+def test_orquestrador_nao_reenvia_a_outro_o_que_o_vigia_enviou(orq, ambiente):
+    chama, envios = ambiente
+    poe(orq, "a")
+    chama("agentes-vigia")
+    r = chama("orq-task", "claude2", "a")
+    assert r.returncode == 1 and "o vigia já enviou a ao codex" in r.stderr and len(envios()) == 1
+    (orq / "tarefas/a.vigia").unlink()  # troca pedida de propósito
+    assert chama("orq-task", "claude2", "a").returncode == 0 and len(envios()) == 2
+
+
+def test_mostra_explica_a_espera_sem_enviar(orq, ambiente):
+    chama, envios = ambiente
+    poe(orq, "a", idade=3)
+    poe(orq, "b", idade=2, depende="z")
+    poe(orq, "c", idade=1, critica=None)
+    saida = chama("orq_fila.py", "mostra").stdout.splitlines()
+    assert saida[0] == "a: próxima, codex (preferido livre)" and saida[1] == "b: espera a mesclagem de z"
+    assert "critica" in saida[2] and envios() == []

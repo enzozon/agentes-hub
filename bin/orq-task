@@ -15,6 +15,8 @@ while [ $# -gt 0 ]; do case "$1" in
   --nivel) NIVEL_FLAG="${2:?$USO}"; shift 2 ;;
   *) echo "$USO" >&2; exit 2 ;; esac; done
 case "$AG" in claude|claude2|codex|agy|agy2) ;; *) echo "agente inválido: $AG" >&2; exit 2 ;; esac
+# ORQ_ORIGEM: vigia (distribuição automática) ou repasse; vazio = orquestrador
+DE=orquestrador; [ "${ORQ_ORIGEM:-}" = vigia ] && DE=vigia
 CONFERE_COTA=""; case "$AG" in codex|claude2) CONFERE_COTA=1 ;; esac
 if [ -n "$CONFERE_COTA" ]; then
   D="$(orq_raiz)/.orq" # orq_dir pode criar diretórios e alterar info/exclude
@@ -52,6 +54,11 @@ trava_entrega() {
 }
 trava_entrega "$D/tarefas/$ID.envio.lock" "${ORQ_FD_TAREFA:-}"
 trava_entrega "$D/tarefas/.$AG.painel.lock" "${ORQ_FD_PAINEL:-}"
+# o vigia pode ter enviado a tarefa sem o orquestrador ver: dois agentes no mesmo worktree, nunca
+DONO="$(cat "$D/tarefas/$ID.agente" 2>/dev/null || true)"
+if [ -z "${ORQ_ORIGEM:-}" ] && [ -e "$D/tarefas/$ID.vigia" ] && [ "$DONO" != "$AG" ] && [ ! -s "$R" ] && [ ! -e "$D/tarefas/$ID.cancelada" ]; then
+  echo "orq-task: o vigia já enviou $ID ao $DONO. Use orq-wait $ID; para trocar de agente, pare o $DONO, apague $D/tarefas/$ID.vigia e envie de novo" >&2; exit 1
+fi
 PENDENTE="$D/tarefas/$ID.entrega-incerta"
 if [ -e "$PENDENTE" ]; then
   if [ -s "$R" ] || [ -e "$D/tarefas/$ID.cancelada" ]; then
@@ -120,7 +127,7 @@ if [ -z "$MANTER" ] || [ -n "$NIVEL_FLAG" ]; then
   if [ -n "$TROCA" ]; then
     envia "$TROCA" ""; sleep 1.5
     espera_pronto
-    orq_evento "$D" orquestrador "$AG" "$ID" modelo "$AG: $MODELO (nível $NIVEL)"
+    orq_evento "$D" "$DE" "$AG" "$ID" modelo "$AG: $MODELO (nível $NIVEL)"
   else
     echo "orq-task: aviso — sem troca de modelo para $AG/$NIVEL (config/modelos.toml); segue com o modelo ativo" >&2
   fi
@@ -133,6 +140,7 @@ registra_dono() {
   mv -- "$D/tarefas/$ID.inicio.tmp" "$D/tarefas/$ID.inicio"
   mv -- "$D/tarefas/$ID.agente.tmp" "$D/tarefas/$ID.agente"
   rm -f "$D/tarefas/$ID.registrado"
+  case "${ORQ_ORIGEM:-}" in vigia) : > "$D/tarefas/$ID.vigia" ;; repasse) ;; *) rm -f "$D/tarefas/$ID.vigia" ;; esac
 }
 encerra_falha() {
   if [ -e "$PENDENTE" ]; then
@@ -150,6 +158,6 @@ envia "Tarefa $ID do orquestrador. Leia e execute $T . Ao terminar (ou se travar
 trap - EXIT
 registra_dono
 TITULO="$(grep -m1 -E '^# ' "$T" | sed 's/^# //' || true)"
-orq_evento "$D" orquestrador "$AG" "$ID" envio "${TITULO:-tarefa $ID}"
+orq_evento "$D" "$DE" "$AG" "$ID" envio "${TITULO:-tarefa $ID}"
 rm -f "$PENDENTE"
 echo "orq-task: $ID → $AG ($P) · nível $NIVEL · ${MODELO:-modelo ativo}"
