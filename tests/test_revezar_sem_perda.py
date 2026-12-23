@@ -708,6 +708,18 @@ def test_barra_arquivo_de_worktree_ativo_omitido(completo):
     assert _limpou(c.tmp) == 0
 
 
+def test_cache_do_pytest_sem_commit_nao_barra(completo):
+    c, rv = completo, _carrega_revezar()
+    cache = c.wt / ".pytest_cache"
+    cache.mkdir()
+    (cache / "temporario").touch()
+    estado = (c.orq / "estado.md").read_text()
+    assert ".pytest_cache" in subprocess.check_output(["git", "-C", str(c.wt), "status", "--porcelain"], text=True)
+    assert rv.falta_codigo(c.proj, c.orq, "", estado) == []
+    (c.wt / "outro.py").touch()
+    assert "outro.py" in rv.falta_codigo(c.proj, c.orq, "", estado)[0]
+
+
 def test_rejeita_arquivo_alheio_como_tarefa(completo):
     c = completo
     estado = c.orq / "estado.md"

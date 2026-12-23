@@ -756,6 +756,8 @@ def falta_codigo(cwd, orq, fila, estado):
         campos = iter(git(wt, "status", "--porcelain", "-z", "--untracked-files=all").split("\0")[:-1])
         mudou = []
         for ln in campos:
+            if ln.startswith("??") and ".pytest_cache" in Path(ln[3:]).parts:
+                continue  # temporário de teste não é código
             mudou.append(ln[3:])
             if "R" in ln[:2] or "C" in ln[:2]:
                 next(campos)
