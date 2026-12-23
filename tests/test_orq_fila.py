@@ -466,3 +466,30 @@ def test_parada_no_limite_acorda_o_orq_wait_e_o_reenvio_zera_a_conta(orq, ambien
     assert chama("orq-task", "claude2", "a").returncode == 0 and [ln[0] for ln in envios()] == ["5"]
     assert not any(m.exists() for m in marcas)
 
+
+@pytest.mark.parametrize("conteudo", ["", "x"])
+def test_contador_de_repasses_estragado_para_e_avisa(orq, ambiente, tmp_path, conteudo):
+    chama, envios = ambiente
+    poe(orq, "a")
+    (tmp_path / "tela2").write_text(LIMITE)
+    (orq / "tarefas/a.agente").write_text("codex")
+    (orq / "tarefas/a.aguardando").write_text("9999999999")
+    (orq / "tarefas/a.repasses").write_text(conteudo)
+    (orq / "limites.json").write_text(json.dumps({"codex": {"volta": (datetime.now().astimezone() + timedelta(hours=2)).isoformat()}}))
+    for _ in range(2):
+        chama("agentes-vigia", ORQ_DISTRIBUIR="0")
+    assert envios() == [] and (orq / "tarefas/a.repasse-limite").exists()
+    avisos = [e["resumo"] for e in eventos(orq) if e["tipo"] == "fallback"]
+    assert len(avisos) == 1 and "contador" in avisos[0] and "pare o codex" in avisos[0]
+
+
+def test_repasse_que_quebra_vira_erro_registrado_uma_vez(orq, ambiente, tmp_path):
+    chama, envios = ambiente
+    poe(orq, "a")
+    (orq / "tarefas/a.agente").write_text("codex")
+    (orq / "tarefas/a.aguardando").write_text("9999999999")
+    (orq / "tarefas/a.envio.lock").mkdir()  # qualquer falha inesperada do repassa
+    for _ in range(2):
+        chama("agentes-vigia", ORQ_DISTRIBUIR="0")
+    erros = (tmp_path / ".local/state/agentes-hub/erros.jsonl").read_text().splitlines()
+    assert len(erros) == 1 and "repasse de a" in erros[0] and envios() == []

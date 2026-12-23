@@ -506,7 +506,10 @@ def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, 
         contador, limite = t / f"{ide}.repasses", t / f"{ide}.repasse-limite"
         if limite.exists():
             return 4, atual
-        repasses = int(contador.read_text()) if contador.exists() else 0
+        try:
+            repasses, motivo = int(contador.read_text()) if contador.exists() else 0, f"parada depois de {MAX_REPASSES} repasses"
+        except ValueError:  # vazio ou estragado: não dá para saber quantos foram, vale como limite
+            repasses, motivo = MAX_REPASSES, "parada, contador de repasses ilegível"
         pendente = t / f"{ide}.entrega-incerta"
         try:
             ate = int(esp.read_text(encoding="utf-8").strip())
@@ -521,13 +524,15 @@ def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, 
         if repasses >= MAX_REPASSES and proximo_livre(estado, agora, set(), (de,)) is None:
             limite.touch()
             esp.unlink(missing_ok=True)
-            msg = f"{ide}: parada depois de {MAX_REPASSES} repasses ({de} sem cota); pare o {de} e decida quem continua"
+            msg = f"{ide}: {motivo} ({de} sem cota); pare o {de} e decida quem continua"
             _evento(orq, "orquestrador", ide, "fallback", msg)
             notificar(msg)
             return 4, atual
 
         def saiu_do_antigo() -> None:
-            contador.write_text(str(repasses + 1))
+            tmp = contador.with_suffix(".repasses.tmp")
+            tmp.write_text(str(repasses + 1))
+            tmp.replace(contador)
             interromper(de)  # o antigo retomaria sozinho quando a cota voltar: dois no mesmo worktree
 
         avisado = incerto = False
