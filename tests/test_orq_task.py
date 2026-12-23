@@ -1,0 +1,73 @@
+import fcntl
+import os
+import subprocess
+
+import pytest
+from conftest import RAIZ
+
+
+@pytest.fixture
+def entrega(tmp_path):
+    subprocess.run(["git", "init", "-q", tmp_path], check=True)
+    tarefas = tmp_path / ".orq/tarefas"
+    tarefas.mkdir(parents=True)
+    (tarefas / "r1.md").write_text("# exemplo")
+    (tarefas / "r1.resultado.md").write_text("anterior")
+    for nome, script in {
+        "sleep": "exit 0",
+        "tmux": """case "$1" in
+list-panes) echo '%2 codex';;
+display-message) echo codex;;
+capture-pane) if [ -e digitado ] && [ "$MODO" = ok ]; then echo 'Working (esc to interrupt)'
+  elif [ "$MODO" = iniciando ]; then echo iniciando; else echo '› '; fi;;
+send-keys) echo "$*" >> teclas; case "$*" in *'[fim:r1]'*) touch digitado;; esac;;
+esac""",
+    }.items():
+        p = tmp_path / nome
+        p.write_text("#!/bin/bash\n" + script)
+        p.chmod(0o755)
+
+    def envia(modo):
+        env = {**os.environ, "PATH": f"{tmp_path}:/usr/bin:/bin", "MODO": modo,
+               "ORQ_VAULTS": str(tmp_path), "ORQ_SESSION": "teste", "HOME": str(tmp_path)}
+        return subprocess.run([RAIZ / "bin/orq-task", "codex", "r1", "--manter-contexto"],
+                              cwd=tmp_path, env=env, capture_output=True)
+    return tarefas, envia
+
+
+@pytest.mark.parametrize("modo", ["iniciando", "sem_aceite", "ok"])
+def test_entrega_confirmada(entrega, modo):
+    t, envia = entrega
+    r = envia(modo)
+    if modo == "ok":
+        assert r.returncode == 0
+        assert not (t / "r1.resultado.md").exists()
+        assert any(p.read_text() == "anterior" for p in t.glob("r1.resultado.md.anterior.*"))
+        assert (t / "r1.agente").read_text().strip() == "codex"
+    else:
+        assert r.returncode == 1
+        assert (t / "r1.resultado.md").read_text() == "anterior"
+        assert not (t / "r1.agente").exists()
+        assert not (t.parent / "eventos.jsonl").exists()
+        if modo == "sem_aceite":
+            assert any(p.read_text() == "anterior" for p in t.glob("r1.resultado.md.anterior.*"))
+            assert (t / "r1.entrega-incerta").read_text().strip() == "codex"
+            assert envia("ok").returncode == 1
+        if modo == "iniciando":
+            assert not (t.parent.parent / "teclas").exists()
+
+
+@pytest.mark.parametrize("ocupado", ["outro", "r1.envio.lock", ".codex.painel.lock", "painel_global"])
+def test_recusa_entrega_concorrente(entrega, ocupado):
+    t, envia = entrega
+    arquivo = t / ocupado
+    if ocupado == "painel_global":
+        arquivo = t.parent.parent / ".cache/agentes-hub/paineis/%2.lock"
+        arquivo.parent.mkdir(parents=True)
+    with arquivo.open("a") as f:
+        if ocupado == "outro":
+            (t / "r2.agente").write_text("codex")
+        else:
+            fcntl.flock(f, fcntl.LOCK_EX)
+        assert envia("ok").returncode == 1
+        assert not (t.parent.parent / "teclas").exists()

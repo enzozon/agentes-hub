@@ -23,64 +23,105 @@ if VOLTA="$(orq_limite status "$AG" --orq "$D")"; then
   echo "orq-task: $AG está sem cota até $VOLTA (.orq/limites.json). Use outro agente (bin/orq_limite.py livre)" >&2; exit 3
 fi
 P="$(orq_painel "$AG")"; [ -n "$P" ] || { echo "orq-task: painel '$AG' não encontrado na sessão $ORQ_SESSION (rode dev)" >&2; exit 1; }
+# O mesmo painel pode ser alvo de comandos vindos de dois repositórios.
+cache_paineis="$HOME/.cache/agentes-hub/paineis"
+mkdir -p "$cache_paineis"
+exec {painel_global}>>"$cache_paineis/$P.lock"
+flock -n "$painel_global" || { echo "orq-task: painel $P em entrega" >&2; exit 1; }
 # o painel precisa estar rodando o agente (não um shell) e o agente não pode ter outra tarefa aberta
 CMD="$(tmux display-message -p -t "$P" '#{pane_current_command}')"
 case "$AG:$CMD" in claude:claude|claude:node|codex:codex|codex:node|agy:agy|agy2:agy) ;; *)
   echo "orq-task: o painel '$AG' está rodando '$CMD', não o agente. Use /orq reinicia $AG" >&2; exit 1 ;; esac
-if [ -z "$MANTER" ]; then
-  for a in "$D"/tarefas/*.agente; do
+exec 8>>"$D/tarefas/$ID.envio.lock"
+flock -n 8 || { echo "orq-task: tarefa $ID em entrega" >&2; exit 1; }
+exec 9>>"$D/tarefas/.$AG.painel.lock"
+flock -n 9 || { echo "orq-task: painel $AG em entrega" >&2; exit 1; }
+PENDENTE="$D/tarefas/$ID.entrega-incerta"
+for tentativa in "$D"/tarefas/*.entrega-incerta; do
+  [ -e "$tentativa" ] || continue
+  if [ "$tentativa" = "$PENDENTE" ] || [ "$(cat "$tentativa")" = "$AG" ]; then
+    echo "orq-task: confira a entrega no painel antes de remover $tentativa" >&2
+    exit 1
+  fi
+done
+for a in "$D"/tarefas/*.agente; do
     [ -e "$a" ] || continue; o="$(basename "$a" .agente)"
     if [ "$o" != "$ID" ] && [ "$(cat "$a")" = "$AG" ] && [ ! -s "$D/tarefas/$o.resultado.md" ] && [ ! -e "$D/tarefas/$o.cancelada" ]; then
-      echo "orq-task: $AG ainda está com a tarefa $o (sem resultado). Espere (orq-wait $o), cancele, ou retome com --manter-contexto" >&2; exit 1
+      echo "orq-task: $AG ainda está com a tarefa $o (sem resultado). Espere (orq-wait $o) ou cancele" >&2; exit 1
     fi
-  done
-fi
+done
 orq_limite limpa "$AG" --orq "$D" || true
-rm -f "$R"; echo "$AG" > "$D/tarefas/$ID.agente"; date +%s > "$D/tarefas/$ID.inicio"
-pronto_re() { case "$AG" in codex) echo 'Ask Codex|^› ' ;; claude) echo '^❯ |Try "' ;; agy|agy2) echo '^> |for shortcuts' ;; esac; }
+pronto_re() { case "$AG" in codex) echo '^›[[:space:]]*(Ask Codex.*)?$' ;; claude) echo '^❯[[:space:]]*(Try ".*)?$' ;; agy|agy2) echo '^>[[:space:]]*$' ;; esac; }
 espera_pronto() { # até 20 s pelo prompt vazio do agente
-  local _; for _ in $(seq 1 40); do
-    tmux capture-pane -p -t "$P" | tail -8 | grep -qE "$(pronto_re)" && return 0; sleep 0.5
-  done; return 1
+  local _ tela; for _ in $(seq 1 40); do
+    tela="$(tmux capture-pane -p -t "$P" | tail -15)" || return 1
+    if ! grep -qiE "$(ocupado_re)|do you want|allow once|approve|yes, and" <<<"$tela" &&
+       grep -qE "$(pronto_re)" <<<"$tela"; then return 0; fi; sleep 0.5
+  done; echo "orq-task: prompt do $AG indisponível" >&2; return 1
 }
 ocupado_re() { case "$AG" in codex) echo 'esc to interrupt|Working \(' ;; claude) echo 'esc to interrupt' ;; agy|agy2) echo 'esc to cancel' ;; esac; }
 envia() { # envia o texto e confirma que o agente começou; senão, Enter de novo
   local marca="$2" _ tela
-  tmux send-keys -t "$P" -l "$1"; sleep 0.8; tmux send-keys -t "$P" Enter
+  tmux send-keys -t "$P" -l "$1"
+  if [ -n "$marca" ]; then
+    printf '%s\n' "$AG" > "$PENDENTE.tmp"
+    mv -- "$PENDENTE.tmp" "$PENDENTE"
+  fi
+  sleep 0.8
+  tmux send-keys -t "$P" Enter
   [ -z "$marca" ] && return 0
   # prompt longo quebra em várias linhas (e painel pequeno esconde o rodapé): a marca é o FIM do texto,
   # que fica sempre nas últimas linhas do campo de entrada; a prova de envio é o indicador de "trabalhando".
   for _ in 1 2 3 4 5 6; do
     sleep 2
     tela="$(tmux capture-pane -p -t "$P" | { grep -v '^[[:space:]]*$' || true; } | tail -15)"
+    [ -s "$R" ] && return 0
+    grep -qiE 'do you want|allow once|approve|yes, and' <<<"$tela" && break
     grep -qE "$(ocupado_re)" <<<"$tela" && return 0
     # Enter de novo só se o texto ainda está no campo de entrada (nas últimas linhas, junto do rodapé).
     # Qualquer outra tela (ex.: pedido de permissão) não recebe tecla: nunca aprovar pelo tmux.
     if grep -qF "$marca" <<<"$(tail -6 <<<"$tela")"; then
       tmux send-keys -t "$P" Enter
-    else
-      return 0
     fi
   done
   echo "orq-task: aviso — não confirmei que o $AG começou; confira o painel $P" >&2
+  return 1
 }
+espera_pronto
 if [ -z "$MANTER" ]; then
   tmux send-keys -t "$P" Escape; sleep 0.3
   # todos com /clear: no Codex o /new abre a conversa num worktree próprio (~/.codex/worktrees), fora do repo
   envia "/clear" ""
   sleep 1.5
+  espera_pronto
 fi
-espera_pronto || echo "orq-task: aviso — não vi o prompt do $AG pronto; enviando mesmo assim" >&2
 if [ -z "$MANTER" ] || [ -n "$NIVEL_FLAG" ]; then
   if [ -n "$TROCA" ]; then
     envia "$TROCA" ""; sleep 1.5
-    espera_pronto || echo "orq-task: aviso — não vi o prompt do $AG depois de trocar o modelo" >&2
+    espera_pronto
     orq_evento "$D" orquestrador "$AG" "$ID" modelo "$AG: $MODELO (nível $NIVEL)"
   else
     echo "orq-task: aviso — sem troca de modelo para $AG/$NIVEL (config/modelos.toml); segue com o modelo ativo" >&2
   fi
 fi
+# O agente pode terminar antes da próxima captura. Separe a resposta anterior antes de digitar.
+anterior=""
+restaura_resultado() {
+  if [ -n "$anterior" ] && [ -f "$anterior" ] && [ ! -e "$R" ]; then cp -n -- "$anterior" "$R"; fi
+}
+if [ -e "$R" ]; then
+  anterior="$(mktemp "$R.anterior.XXXXXXXX")"
+  mv -- "$R" "$anterior"
+  trap restaura_resultado EXIT
+fi
 envia "Tarefa $ID do orquestrador. Leia e execute $T . Ao terminar (ou se travar), escreva $R com no máximo 30 linhas: o que mudou, arquivos, testes e resultado, problemas. Não fale com outros agentes: responda só nesse arquivo. [fim:$ID]" "[fim:$ID]"
+trap - EXIT
+printf '%s\n' "$AG" > "$D/tarefas/$ID.agente.tmp"
+date +%s > "$D/tarefas/$ID.inicio.tmp"
+mv -- "$D/tarefas/$ID.inicio.tmp" "$D/tarefas/$ID.inicio"
+mv -- "$D/tarefas/$ID.agente.tmp" "$D/tarefas/$ID.agente"
+rm -f "$D/tarefas/$ID.registrado"
 TITULO="$(grep -m1 -E '^# ' "$T" | sed 's/^# //' || true)"
 orq_evento "$D" orquestrador "$AG" "$ID" envio "${TITULO:-tarefa $ID}"
+rm -f "$PENDENTE"
 echo "orq-task: $ID → $AG ($P) · nível $NIVEL · ${MODELO:-modelo ativo}"
