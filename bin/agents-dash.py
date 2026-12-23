@@ -85,6 +85,19 @@ def sem_cota(papel: str, orq: dict, limites: dict, agora: datetime | None = None
     return rotulo, linha_tarefa(None)
 
 
+def linha_distribuicao(orq_dir: Path, agora: float) -> Text:
+    """O vigia regrava .orq/distribuicao.json a cada rodada; arquivo velho = distribuição desligada."""
+    d = le_json(orq_dir / "distribuicao.json") or {}
+    if agora - (d.get("ts") or 0) > 300:
+        return Text("distribuição automática: desligada", style="grey50")
+    linha = Text("distribuição automática: ligada", style="green3")
+    if u := d.get("ultimo"):
+        linha.append(f" · {time.strftime('%H:%M', time.localtime(u['ts']))} {u['resumo']}", style="bold")
+    for p in d.get("prontas") or []:
+        linha.append(f"\n  na fila {p['id']}: {p['espera']}", style="yellow3")
+    return linha
+
+
 def card(nome: str, papel: str, estado: str, linhas: list, pane: dict | None, tecla: str, rotulo: str | None = None) -> Panel:
     ic, st = SEMAFORO[estado]
     titulo = Text()
@@ -114,7 +127,7 @@ def cabecalho(sessao: str, raiz: Path, si: dict) -> Text:
 
 def bloco_agentes(pn: dict, por_nome: dict, orq: dict, cx: dict, raiz: Path) -> Group:
     """Cards um embaixo do outro; o texto quebra linha (sem truncar)."""
-    cards = []
+    cards = [linha_distribuicao(raiz / ".orq", time.time())]
     limites = orq_limite._ler(raiz / ".orq")
     for nome, papel, tecla, chave in (("ORQUESTRADOR", "orquestrador", "janela à esquerda", "orquestrador"), ("CLAUDE executor", "claude", "Alt+1", "executor"),
                                      ("CLAUDE2 executor (conta 2)", "claude2", "Alt+7", "executor2")):

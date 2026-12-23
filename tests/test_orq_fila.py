@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 
 import pytest
-from conftest import RAIZ
+from conftest import RAIZ, agents_dash
 from orq_fila import Envio, Estado, abertas, distribuir, escolher, impedimento, ler_prontas
 from orq_limite import ler_pedido
 
@@ -183,8 +183,9 @@ class Entregador:
         return 0
 
 
-def roda(orq, entregador, avisos=None, **estado):
-    return [(e.id, e.agente) for e in distribuir(orq, est(**estado), entregador, (avisos if avisos is not None else []).append)]
+def roda(orq, entregador, avisos=None, telegramas=None, agora=AGORA, **estado):
+    avisar, telegram = ([] if x is None else x for x in (avisos, telegramas))
+    return [(e.id, e.agente) for e in distribuir(orq, Estado(agora, **estado), entregador, avisar.append, telegram.append)]
 
 
 def test_rodada_envia_uma_por_agente_na_ordem_do_pedido(orq):
@@ -331,3 +332,56 @@ def test_mostra_explica_a_espera_sem_enviar(orq, ambiente):
     saida = chama("orq_fila.py", "mostra").stdout.splitlines()
     assert saida[0] == "a: próxima, codex (preferido livre)" and saida[1] == "b: espera a mesclagem de z"
     assert "critica" in saida[2] and envios() == []
+
+
+# ---------------------------------------------------------------- avisos e painel
+def test_todos_parados_avisa_uma_vez_por_telegram(orq):
+    poe(orq, "a", depende="z")
+    tg, ent = [], Entregador(orq)
+    for minuto in range(6):
+        roda(orq, ent, telegramas=tg, agora=em(minuto))
+    assert tg == ["todos os agentes parados com 1 tarefa(s) na fila: a (espera a mesclagem de z)"]
+    assert [e["tipo"] for e in eventos(orq)] == ["aviso"]
+    # alguém trabalhando zera a conta; agente sem cota com tarefa aberta também é agente parado
+    (orq / "tarefas/m.agente").write_text("agy")
+    roda(orq, ent, telegramas=tg, agora=em(7))
+    for minuto in (8, 9, 10, 11):
+        roda(orq, ent, telegramas=tg, agora=em(minuto), voltas={"agy": em(90)})
+    assert len(tg) == 2
+
+
+def test_distribuicao_normal_nao_manda_telegram(orq):
+    poe(orq, "a")
+    tg = []
+    assert roda(orq, Entregador(orq), telegramas=tg, voltas={"codex": em(90)}) == [("a", "claude2")] and tg == []
+
+
+def test_cabecalho_errado_avisa_uma_vez(orq):
+    poe(orq, "a", critica=None)
+    avisos = []
+    for _ in range(3):
+        assert roda(orq, Entregador(orq), avisos) == []
+    assert len(avisos) == 1 and "critica" in avisos[0] and len(eventos(orq)) == 1
+
+
+def test_painel_mostra_a_distribuicao(orq):
+    agora = datetime.now().astimezone()
+    assert "desligada" in agents_dash.linha_distribuicao(orq, agora.timestamp()).plain
+    poe(orq, "a")
+    poe(orq, "b", depende="a")
+    roda(orq, Entregador(orq), agora=agora, voltas={"codex": agora + timedelta(hours=1)})
+    linha = agents_dash.linha_distribuicao(orq, agora.timestamp()).plain
+    assert "ligada" in linha and "a: codex → claude2 · codex sem cota até" in linha and "na fila b: espera a mesclagem de a" in linha
+    assert "desligada" in agents_dash.linha_distribuicao(orq, agora.timestamp() + 400).plain
+
+
+def test_repasse_pelo_vigia_manda_telegram(orq, ambiente, tmp_path):
+    chama, envios = ambiente
+    poe(orq, "a")
+    (orq / "tarefas/a.agente").write_text("codex")
+    (orq / "tarefas/a.aguardando").write_text("9999999999")
+    (orq / "limites.json").write_text(json.dumps({"codex": {"volta": (datetime.now().astimezone() + timedelta(hours=2)).isoformat()}}))
+    assert chama("agentes-vigia", ORQ_DISTRIBUIR="0").returncode == 0  # espera marcada para muito depois: não segura
+    assert [ln[0] for ln in envios()] == ["5"] and (orq / "tarefas/a.repasses").read_text() == "1"
+    fila = list((tmp_path / ".cache/orq-revezar/telegram").glob("*.txt"))
+    assert [f.read_text().strip() for f in fila] == ["Orquestrador: a: codex sem cota → claude2"]

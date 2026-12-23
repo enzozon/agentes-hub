@@ -12,6 +12,7 @@ Se uma trava falha, não troca: o motivo volta no pedido. Estado em ~/.cache/orq
   orq-revezar mensagens                    lista as mensagens do Enzo sem resposta
   orq-revezar mensagens <id>... <situação> marca: "respondida" ou o número da tarefa
   orq-revezar confere                      compara FILA, mensagens, agentes e worktrees com a cópia
+  orq-revezar avisa-telegram "<texto>"      põe um aviso na fila do Telegram (repasse e distribuição)
   orq-revezar telegram                     envia os avisos pendentes (orq-telegram.service)
 """
 import fcntl
@@ -251,11 +252,11 @@ def avisa(cwd, motivo):
         pass
 
 
-def telegram(cwd, texto):
+def telegram(cwd, texto, assunto="Revezamento"):
     """Deixa o aviso na pasta e aciona a unit que tem o token: os segredos nunca entram neste processo."""
     try:
         (CACHE / "telegram").mkdir(parents=True, exist_ok=True)
-        grava_instrucao(CACHE / "telegram" / f"{time.time_ns()}.txt", "Revezamento: " + texto)
+        grava_instrucao(CACHE / "telegram" / f"{time.time_ns()}.txt", f"{assunto}: {texto}")
     except OSError as erro:
         evento(cwd, "revezamento", f"Telegram: falha ao gravar o aviso na fila ({type(erro).__name__})")
         return
@@ -609,10 +610,11 @@ def relogio():
 
 
 def eventos_tarefa(orq):
+    """Fora os do vigia: ele envia no meio da troca, e quem conta à sessão nova é o anota_vigia."""
     try:
         with (orq / "eventos.jsonl").open(encoding="utf-8") as f:
             return [e["ts"] for e in map(json.loads, filter(str.strip, f))
-                    if e.get("tipo") != "revezamento" and e.get("tarefa") not in (None, "", "-")]
+                    if e.get("tipo") != "revezamento" and e.get("de") != "vigia" and e.get("tarefa") not in (None, "", "-")]
     except FileNotFoundError:
         return []
 
@@ -722,6 +724,18 @@ def tarefas_abertas(orq):
             yield inicio.stem
 
 
+def anota_vigia(orq):
+    """Tarefa enviada pelo vigia entra no estado.md, para a sessão nova saber com quem está."""
+    estado = orq / "estado.md"
+    for id_ in tarefas_abertas(orq):
+        agente = orq / "tarefas" / f"{id_}.agente"
+        if (orq / "tarefas" / f"{id_}.vigia").exists() and agente.is_file():
+            linha = f"- enviada pelo vigia: {id_} | agente: {agente.read_text().strip()}"
+            if linha not in estado.read_text(encoding="utf-8").splitlines():
+                with estado.open("a", encoding="utf-8") as f:
+                    f.write("\n" + linha + "\n")
+
+
 def executor_do_worktree(wt, orq, donos):
     if len(donos) != 1:
         return None
@@ -802,6 +816,7 @@ def valida(cwd, orq, st, vivos, mudo=False):
         faltam = [f".orq/{n} não existe: a cópia ficaria incompleta" for n in nomes if not (orq / n).is_file()]
         if faltam:
             return None, "; ".join(faltam)
+        anota_vigia(orq)
         conteudo = {n: (orq / n).read_bytes() for n in (*nomes, "mensagens.jsonl") if (orq / n).exists()}
         fila, estado = conteudo["FILA.md"].decode(), conteudo["estado.md"].decode()
         if st.get("eventos_cobertos", 0) < st.get("eventos_vistos", 0):
@@ -1366,7 +1381,8 @@ def vigia(*, avulso=False):
 if __name__ == "__main__":
     cmd, *resto = sys.argv[1:] or [""]
     acoes = {"": main, "vigia": vigia, "agora": cmd_agora, "confere": cmd_confere, "telegram": envia_telegram,
-             "vigia-rodada": lambda: vigia(avulso=True), "mensagens": lambda: cmd_mensagens(resto)}
+             "vigia-rodada": lambda: vigia(avulso=True), "mensagens": lambda: cmd_mensagens(resto),
+             "avisa-telegram": lambda: telegram(Path.cwd(), hook.mascara(" ".join(resto)), "Orquestrador")}
     if cmd not in acoes:
         sys.exit(__doc__)
     erro = acoes[cmd]()

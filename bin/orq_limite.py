@@ -14,7 +14,8 @@ CLI (estado em <.orq>/limites.json; diretório por --orq, $ORQ_DIR ou ./.orq):
   orq_limite.py repassa <id> --de <agente> [--autor a] [--orq D]
                                                    passa a tarefa do agente sem cota ao próximo livre (lock por tarefa).
                                                    0 = repassada (imprime o novo) · 1 = ninguém livre (imprime o epoch
-                                                   da espera; fica em <id>.aguardando) · 3 = nada a fazer (imprime o atual).
+                                                   da espera; fica em <id>.aguardando) · 3 = nada a fazer (imprime o atual)
+                                                   4 = parou depois de 2 repasses (<id>.repasse-limite; imprime o atual).
 Só stdlib.
 """
 from __future__ import annotations
@@ -229,6 +230,8 @@ def _checa_cota(agente: str, nivel: str, agora: datetime) -> int:
 RESERVAS = {"codex": ("codex", "claude2", "claude"), "claude": ("claude", "claude2", "codex"),
             "claude2": ("claude2", "claude", "codex")}  # só para `agentes:` com um nome
 CRITICOS = {"claude", "claude2", "codex"}
+CLAUDE_MAX = 80  # % das 5 h da conta 1: o resto fica para o orquestrador
+MAX_REPASSES = 2
 CHAVES = {"pronta", "agentes", "critica", "commit", "frente", "depende", "autor", "nivel"}
 ID = re.compile(r"[A-Za-z0-9_-]{1,40}")
 
@@ -325,9 +328,9 @@ def cota_barra(uso: float, nivel: str) -> bool:
     return (uso > 80 and nivel != "leve") or (uso > 50 and nivel == "pesado")
 
 
-def proximo_livre(estado: dict, agora: datetime, excluir: set[str]) -> str | None:
+def proximo_livre(estado: dict, agora: datetime, excluir: set[str], ordem=ORDEM) -> str | None:
     ref = _dt(agora)
-    for ag in ORDEM:
+    for ag in ordem:
         volta = _dt((estado.get(ag) or {}).get("volta"))
         if ag not in excluir and not (volta and volta > ref):
             return ag
@@ -436,9 +439,11 @@ def _evento(orq: Path, para: str, tarefa: str, tipo: str, resumo: str, de: str =
         f.write(json.dumps(linha, ensure_ascii=False) + "\n")
 
 
-def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, interromper, notificar, *, herda_travas=False) -> tuple[int, str]:
+def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, interromper, notificar, *, herda_travas=False,
+             guardar_claude=False) -> tuple[int, str]:
     """Passa <ide> de `de` (sem cota) ao próximo agente livre. Lock por tarefa: orq-wait e vigia juntos
-    repassam uma vez só. enviar(ag, ide, manter) -> bool; interromper(ag); notificar(msg)."""
+    repassam uma vez só. enviar(ag, ide, manter) -> bool; interromper(ag); notificar(msg).
+    guardar_claude: a conta 1 está perto do fim, o claude não recebe tarefa de outro."""
     t = orq / "tarefas"
     t.mkdir(parents=True, exist_ok=True)
     with (t / f"{ide}.envio.lock").open("a+", encoding="utf-8") as lk:
@@ -448,6 +453,10 @@ def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, 
         res = t / f"{ide}.resultado.md"
         if atual != de or (res.exists() and res.stat().st_size) or (t / f"{ide}.cancelada").exists():
             return 3, atual  # já repassada por outro, pronta ou cancelada
+        contador, limite = t / f"{ide}.repasses", t / f"{ide}.repasse-limite"
+        if limite.exists():
+            return 4, atual
+        repasses = int(contador.read_text()) if contador.exists() else 0
         pendente = t / f"{ide}.entrega-incerta"
         try:
             ate = int(esp.read_text(encoding="utf-8").strip())
@@ -455,9 +464,24 @@ def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, 
             ate = 0
         esperando = esp.exists()  # já avisou: tenta de novo a cada chamada, sem repetir evento nem aviso
         estado = _ler(orq)
-        exc = {autor} | _ocupados(t, ide)
+        pedido_lido = pedido_da_tarefa(t, ide)
+        autores = pedido_lido.autor | {x.strip() for x in autor.split(",")}
+        exc = set(autores) | _ocupados(t, ide) | ({"claude"} - {de} if guardar_claude else set())
+        ordem = (de, *(ag for ag in pedido_lido.candidatos() if ag != de))  # cota de volta: continua quem já estava nela
+        if repasses >= MAX_REPASSES and proximo_livre(estado, agora, set(), (de,)) is None:
+            limite.touch()
+            esp.unlink(missing_ok=True)
+            msg = f"{ide}: parada depois de {MAX_REPASSES} repasses ({de} sem cota); decida quem continua"
+            _evento(orq, "orquestrador", ide, "fallback", msg)
+            notificar(msg)
+            return 4, atual
+
+        def saiu_do_antigo() -> None:
+            contador.write_text(str(repasses + 1))
+            interromper(de)  # o antigo retomaria sozinho quando a cota voltar: dois no mesmo worktree
+
         avisado = False
-        while (novo := proximo_livre(estado, agora, exc)):
+        while (novo := proximo_livre(estado, agora, exc, ordem)):
             exc.add(novo)
             with (t / f".{novo}.painel.lock").open("a+") as painel:
                 try:
@@ -478,14 +502,14 @@ def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, 
                 if enviar(novo, ide, mesmo, *fds):
                     esp.unlink(missing_ok=True)
                     if not mesmo:
-                        interromper(de)  # o antigo retomaria sozinho quando a cota voltar: dois no mesmo worktree
+                        saiu_do_antigo()
                     _evento(orq, novo, ide, "fallback", f"{ide}: {de} → {novo}")
                     notificar(f"{ide}: {de} sem cota → {novo}")
                     return 0, novo
                 if pendente.exists():  # o novo pode ter recebido: fica dono, e o antigo não retoma em paralelo
                     esp.unlink(missing_ok=True)
                     if not mesmo:
-                        interromper(de)
+                        saiu_do_antigo()
                     _evento(orq, novo, ide, "fallback", f"{ide}: {de} → {novo} (envio sem confirmação)")
                     notificar(f"{ide}: envio sem confirmação em {novo}; confira o painel")
                     return 0, novo
@@ -493,9 +517,12 @@ def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, 
                     tmp = ag_arq.with_suffix(".agente.tmp")
                     tmp.write_text(atual + "\n", encoding="utf-8")
                     tmp.replace(ag_arq)
+                if mesmo:  # tem cota e não aceitou: pode ter retomado sozinho. Outro agente aqui seriam dois no worktree
+                    esp.unlink(missing_ok=True)
+                    return 3, atual
         if ate > agora.timestamp():
             return 1, str(ate)
-        voltas = [v for ag, e in estado.items() if ag != autor and (v := _dt((e or {}).get("volta"))) and v > agora]
+        voltas = [v for ag, e in estado.items() if ag not in autores and (v := _dt((e or {}).get("volta"))) and v > agora]
         ate = int(min(voltas).timestamp()) if voltas else int(agora.timestamp()) + 3600
         esp.write_text(str(ate), encoding="utf-8")
         if esperando:
@@ -520,12 +547,21 @@ def avisa_windows(orq: Path, msg: str) -> None:
     subprocess.run([str(BIN / "notificar"), "Orquestrador", msg], cwd=orq.resolve().parent, capture_output=True)
 
 
+def avisa_telegram(orq: Path, msg: str) -> None:
+    """Pela fila do orq-revezar: o token só existe no serviço orq-telegram."""
+    subprocess.run([str(BIN / "orq-revezar"), "avisa-telegram", msg], cwd=orq.resolve().parent, capture_output=True)
+
+
+def uso_conta1(agora: datetime) -> tuple[float, datetime] | None:
+    return uso_claude_5h(Path.home() / ".cache/agents-dash/claude", Path.home() / ".claude", agora)
+
+
 def _repassar_cli(orq: Path, argv: list[str], agora: datetime) -> int:
     def opt(nome: str) -> str:
         return argv[argv.index(nome) + 1] if nome in argv and argv.index(nome) + 1 < len(argv) else ""
 
     def enviar(ag: str, ide: str, manter: bool, tarefa_fd: int, painel_fd: int) -> bool:
-        extra = ["--manter-contexto"] if manter else []
+        extra = ["--manter-contexto"] if manter else ["--nivel", "pesado"] if pedido_da_tarefa(orq / "tarefas", ide).critica else []
         return roda_orq_task(orq, ag, ide, extra, (tarefa_fd, painel_fd), "repasse") == 0
 
     def interromper(ag: str) -> None:
@@ -538,7 +574,10 @@ def _repassar_cli(orq: Path, argv: list[str], agora: datetime) -> int:
                 subprocess.run(["tmux", "send-keys", "-t", pane, *k])
                 time.sleep(1)
 
+    avisos = []
+
     def notificar(msg: str) -> None:
+        avisos.append(msg)
         avisa_windows(orq, msg)
         vault = os.environ.get("ORQ_DEVVAULT", DEVVAULT_PADRAO).strip()
         if vault:
@@ -547,7 +586,10 @@ def _repassar_cli(orq: Path, argv: list[str], agora: datetime) -> int:
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", argv[1]):
         print(f"id inválido '{argv[1]}'", file=sys.stderr)
         return 2
-    cod, saida = repassar(orq, argv[1], opt("--de"), opt("--autor"), agora, enviar, interromper, notificar, herda_travas=True)
+    cod, saida = repassar(orq, argv[1], opt("--de"), opt("--autor"), agora, enviar, interromper, notificar, herda_travas=True,
+                          guardar_claude=(uso_conta1(agora) or (0,))[0] >= CLAUDE_MAX)
+    if avisos and (cod == 4 or (cod == 0 and saida != opt("--de"))):
+        avisa_telegram(orq, avisos[-1])
     if saida:
         print(saida)
     return cod

@@ -1114,3 +1114,33 @@ def test_lote_interrompido_preserva_prova_da_mensagem(tmp_path):
     (tmp_path / "mensagens.jsonl").write_text("")
     (tmp_path / "fila-copias/FILA-29991231-235959-000000.md").touch()
     assert _carrega_revezar().falta_mensagem_da_copia(tmp_path)
+
+
+def test_vigia_envia_no_meio_da_troca_sem_perder_a_tarefa(completo):
+    """O vigia distribui depois da confirmação: a troca segue e a sessão nova encontra a tarefa e o agente."""
+    c = completo
+    t = c.orq / "tarefas"
+    t.mkdir(exist_ok=True)
+    (t / "F2.md").write_text("# F2\n")
+    (t / "F2.agente").write_text("claude2\n")
+    for ext in ("inicio", "vigia"):
+        (t / f"F2.{ext}").touch()
+    with (c.orq / "eventos.jsonl").open("a") as f:
+        for tipo in ("modelo", "envio", "distribuicao"):
+            f.write(json.dumps({"ts": time.time() + 5, "de": "vigia", "para": "claude2", "tipo": tipo, "tarefa": "F2"}) + "\n")
+    _roda(c.env)
+    assert _limpou(c.tmp) == 1
+    copia = max((c.orq / "fila-copias").glob("estado-*.md")).read_text()
+    assert copia.count("- enviada pelo vigia: F2 | agente: claude2") == 1
+    assert _carrega_revezar().tarefas_abertas(c.orq).__next__() == "F2"
+
+
+def test_vigia_envia_tarefa_fora_da_fila_e_a_troca_espera(completo):
+    c = completo
+    t = c.orq / "tarefas"
+    t.mkdir(exist_ok=True)
+    (t / "T99.agente").write_text("claude2")
+    for ext in ("inicio", "vigia"):
+        (t / f"T99.{ext}").touch()
+    _roda(c.env)
+    assert _limpou(c.tmp) == 0 and "não contém a tarefa aberta T99" in _instrucao_pedido(c.proj)

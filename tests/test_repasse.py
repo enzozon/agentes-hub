@@ -139,10 +139,41 @@ def test_espera_vencida_ou_recusada_nao_repete_aviso(tmp_path):
     f = Fakes(orq, recusa=orq_limite.ORDEM)
     for minuto in (0, 1, 2):
         assert repassar(orq, "r1", "codex", "", AGORA + timedelta(minutes=minuto), *f.args())[0] == 1
-    cod, ate = repassar(orq, "r1", "codex", "", AGORA + timedelta(minutes=40), *f.args())
-    assert cod == 1 and int(ate) > (AGORA + timedelta(minutes=40)).timestamp()  # nova espera, calada
+    # a cota do codex voltou e o painel não aceita: pode ter retomado sozinho, então ninguém mais recebe
+    assert repassar(orq, "r1", "codex", "", AGORA + timedelta(minutes=40), *f.args()) == (3, "codex")
+    assert not (orq / "tarefas/r1.aguardando").exists()
     assert len(f.avisos) == 1 and len(_eventos(orq)) == 1
     assert (orq / "tarefas/r1.md").read_text(encoding="utf-8").count("Continuação") == 1
+
+
+def test_no_maximo_dois_repasses(tmp_path):
+    orq = _orq(tmp_path, {}, {"r1": "codex"})
+    f, voltas = Fakes(orq), {}
+    for de, para in (("codex", "agy"), ("agy", "agy2")):
+        voltas[de] = _bloq(AGORA + timedelta(hours=3))
+        (orq / "limites.json").write_text(json.dumps(voltas))
+        assert repassar(orq, "r1", de, "", AGORA, *f.args()) == (0, para)
+    voltas["agy2"] = _bloq(AGORA + timedelta(hours=1))
+    (orq / "limites.json").write_text(json.dumps(voltas))
+    for minuto in (0, 1, 90):  # claude2 e claude livres; depois, até a cota de volta: parada até o orquestrador decidir
+        assert repassar(orq, "r1", "agy2", "", AGORA + timedelta(minutes=minuto), *f.args()) == (4, "agy2")
+    assert len(f.envios) == 2 and len(f.avisos) == 3 and "parada depois de 2 repasses" in f.avisos[-1]
+    assert (orq / "tarefas/r1.repasse-limite").exists()
+
+
+def test_repasse_segue_o_cabecalho(tmp_path):
+    orq = _orq(tmp_path, {"codex": _bloq(AGORA + timedelta(hours=3))}, {"r1": "codex"})
+    pedido = orq / "tarefas/r1.md"
+    pedido.write_text("# x\nagentes: codex, agy, agy2, claude\ncritica: sim\ncommit: sim\n")
+    f = Fakes(orq)
+    assert repassar(orq, "r1", "codex", "", AGORA, *f.args(), guardar_claude=True)[0] == 1  # agy e agy2 não fazem crítica
+    assert repassar(orq, "r1", "codex", "", AGORA, *f.args()) == (0, "claude")
+
+
+def test_repasse_do_cabecalho_exclui_o_autor(tmp_path):
+    orq = _orq(tmp_path, {"codex": _bloq(AGORA + timedelta(hours=3))}, {"r1": "codex"})
+    (orq / "tarefas/r1.md").write_text("# Revisão\nagentes: codex\nautor: claude2\n")
+    assert repassar(orq, "r1", "codex", "", AGORA, *Fakes(orq).args()) == (0, "claude")
 
 
 def test_tarefa_pronta_ou_ja_repassada_nada_faz(tmp_path):

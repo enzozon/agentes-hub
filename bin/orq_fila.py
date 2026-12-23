@@ -30,12 +30,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I não inclui a pasta do script
 
 import orq_limite  # noqa: E402
-from orq_limite import ID, Pedido, cota_barra, pedido_da_tarefa  # noqa: E402
+from orq_limite import CLAUDE_MAX, ID, Pedido, cota_barra, pedido_da_tarefa  # noqa: E402
 
 MAX_EXECUTORES = 4
 MEM_MIN_GB = float(os.environ.get("ORQ_MEM_MIN_GB", 1.5))
 ESPERA_COTA = timedelta(minutes=15)
-CLAUDE_MAX = 80  # % das 5 h da conta 1: o resto fica para o orquestrador
+PARADOS = 180  # segundos com todos parados e tarefa na fila até o aviso por Telegram
 
 
 @dataclass
@@ -141,7 +141,7 @@ def medir(orq: Path, agora: datetime) -> Estado:
     snaps = Path.home() / ".cache/agents-dash/claude"
     codex = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
     uso = {"codex": orq_limite.uso_codex_5h(codex, agora),
-           "claude": orq_limite.uso_claude_5h(snaps, Path.home() / ".claude", agora),
+           "claude": orq_limite.uso_conta1(agora),
            "claude2": orq_limite.uso_claude_5h(snaps, Path.home() / ".claude-conta2", agora)}
     return Estado(agora, voltas=voltas, uso={ag: u for ag, u in uso.items() if u}, mem_gb=mem_disponivel_gb())
 
@@ -186,8 +186,43 @@ def _enviar(orq: Path, e: Envio, confere: Callable[[], bool], enviar) -> int | N
         return enviar(e, (tarefa.fileno(), painel.fileno()))
 
 
-def distribuir(orq: Path, base: Estado, enviar, avisar) -> list[Envio]:
-    """Uma rodada: um envio por agente livre. enviar(envio, travas) -> código do orq-task; avisar(msg)."""
+def _registra(orq: Path, est: Estado, prontas: list[Pedido], feitos: list[Envio], avisar, telegram) -> None:
+    """Situação da fila para o painel (.orq/distribuicao.json) e avisos, cada um uma vez só."""
+    t, arq = orq / "tarefas", orq / "distribuicao.json"
+    try:
+        antes = json.loads(arq.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        antes = {}
+    agora = est.agora.timestamp()
+    agora_dict = {"ts": agora, "prontas": [{"id": p.id, "espera": espera(p, est)} for p in prontas], "ultimo": antes.get("ultimo"),
+                  "invalidas": {p.id: "; ".join(p.erros) for p in prontas if p.erros}}
+    if feitos:
+        e = feitos[-1]
+        agora_dict["ultimo"] = {"ts": agora, "resumo": f"{e.id}: {e.dono} → {e.agente} · {e.motivo}"}
+    for ide, erro in agora_dict["invalidas"].items():
+        if antes.get("invalidas", {}).get(ide) != erro:
+            msg = f"{ide}: não distribuo, {erro}"
+            orq_limite._evento(orq, "orquestrador", ide, "aviso", msg, de="vigia")
+            avisar(msg)
+    trabalhando = [ide for ide, ag in abertas(t).items() if not _existe(t, ide, ".aguardando", ".repasse-limite")
+                   and not (ag in est.voltas and est.voltas[ag] > est.agora)]
+    validas = [p for p in prontas if not p.erros]
+    if validas and not feitos and not trabalhando:
+        desde = agora_dict["parados_desde"] = antes.get("parados_desde") or agora
+        agora_dict["avisou"] = antes.get("avisou", False)
+        if agora - desde >= PARADOS and not agora_dict["avisou"]:
+            agora_dict["avisou"] = True
+            lista = "; ".join(f"{p.id} ({espera(p, est)})" for p in validas[:3])
+            msg = f"todos os agentes parados com {len(validas)} tarefa(s) na fila: {lista}"
+            orq_limite._evento(orq, "orquestrador", "-", "aviso", msg, de="vigia")
+            telegram(msg)
+    tmp = arq.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(agora_dict, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(arq)
+
+
+def distribuir(orq: Path, base: Estado, enviar, avisar, telegram) -> list[Envio]:
+    """Uma rodada: um envio por agente livre. enviar(envio, travas) -> código do orq-task; avisar(msg) no Windows; telegram(msg)."""
     t = orq / "tarefas"
     t.mkdir(parents=True, exist_ok=True)
     feitos: list[Envio] = []
@@ -213,6 +248,7 @@ def distribuir(orq: Path, base: Estado, enviar, avisar) -> list[Envio]:
                 pular.add(e.id)  # em uso por outro, pedido recusado ou já entregue: não insiste nesta rodada
             else:
                 fora.add(e.agente)  # painel não aceitou: a tarefa pode ir a uma reserva
+        _registra(orq, com_tarefas(base, t, fora), ler_prontas(t), feitos, avisar, telegram)
     return feitos
 
 
@@ -236,7 +272,8 @@ def main(argv: list[str]) -> int:
             critica = pedido_da_tarefa(orq / "tarefas", e.id).critica
             return orq_limite.roda_orq_task(orq, e.agente, e.id, ["--nivel", "pesado"] if critica else [], fds, "vigia")
 
-        for e in distribuir(orq, medir(orq, datetime.now().astimezone()), enviar, lambda msg: orq_limite.avisa_windows(orq, msg)):
+        for e in distribuir(orq, medir(orq, datetime.now().astimezone()), enviar, lambda msg: orq_limite.avisa_windows(orq, msg),
+                            lambda msg: orq_limite.avisa_telegram(orq, msg)):
             print(f"{e.id}: {e.dono} → {e.agente} · {e.motivo}")
         return 0
     print(__doc__, file=sys.stderr)
