@@ -506,22 +506,77 @@ def test_enter_falhou_limpa_o_texto_proprio_e_permite_repetir(tmp_path):
     assert len(_pedidos(tmp_path)) == 2 and _log(tmp_path).count("-t %1 Enter") == 1
 
 
-@pytest.mark.parametrize("mudou", [False, True])
-def test_limpeza_reconfere_a_caixa_ate_cinco_vezes(monkeypatch, mudou):
+@pytest.mark.parametrize("largura", [50, 65])
+@pytest.mark.parametrize("rascunho", ["", "rascunho alheio"])
+def test_limpeza_apaga_uma_linha_visual_por_vez(monkeypatch, largura, rascunho):
+    rev = _carrega_revezar()
+    texto = rev.LINHA_PEDIDO.format(cod="REVEZAR-PRONTO-0123ab")
+    primeira, segunda = texto[:largura - 2], texto[largura - 2:]
+    caixa = f"❯ {primeira}\n  {segunda}"
+    proxima = None
+    teclas = []
+    esperas = []
+
+    def tmux(comando, *args):
+        nonlocal proxima
+        if comando == "capture-pane":
+            return f"{caixa}\n{'─' * largura}"
+        assert comando == "send-keys" and args[-1] == "C-u" and proxima is None
+        teclas.append(args[-1])
+        esperas.clear()
+        proxima = f"❯ {rascunho or primeira}" if len(teclas) == 1 else "❯ "
+        return ""
+
+    def dormir(segundos):
+        nonlocal caixa, proxima
+        esperas.append(segundos)
+        if sum(esperas) >= 0.4:
+            caixa, proxima = proxima, None
+
+    monkeypatch.setattr(rev, "claude_vivo", lambda _: True)
+    monkeypatch.setattr(rev, "tmux", tmux)
+    monkeypatch.setattr(rev.time, "sleep", dormir)
+    rev.limpa_envio("%1", texto)
+    assert teclas == ["C-u"] * (1 if rascunho else 2)
+    assert caixa == f"❯ {rascunho}"
+
+
+@pytest.mark.parametrize("prefixo", [False, True])
+def test_limpeza_exige_eco_inteiro_no_inicio_e_limita_tentativas(monkeypatch, prefixo):
     rev = _carrega_revezar()
     texto = rev.LINHA_PEDIDO.format(cod="REVEZAR-PRONTO-0123ab")
     teclas = []
-    rascunho = texto.replace(" e siga.", "  e siga.")
-
-    def tela(_):
-        return "❯ " + (rascunho if mudou and teclas else texto)
 
     monkeypatch.setattr(rev, "claude_vivo", lambda _: True)
-    monkeypatch.setattr(rev, "tela", tela)
-    monkeypatch.setattr(rev, "tmux", lambda *args: teclas.append(args[-1]))
+    monkeypatch.setattr(rev, "tela", lambda _: "❯ " + (texto[:40] if prefixo else texto))
+
+    def tmux(*args):
+        teclas.append(args[-1])
+        return ""
+
+    monkeypatch.setattr(rev, "tmux", tmux)
     monkeypatch.setattr(rev.time, "sleep", lambda _: None)
     rev.limpa_envio("%1", texto)
-    assert teclas == ["C-u"] * (1 if mudou else 5)
+    assert teclas == ["C-u"] * (0 if prefixo else 5)
+
+
+def test_envio_aceita_eco_apos_um_segundo(monkeypatch):
+    rev = _carrega_revezar()
+    texto = rev.LINHA_PEDIDO.format(cod="REVEZAR-PRONTO-0123ab")
+    teclas = []
+    esperas = []
+
+    def tmux(*args):
+        teclas.append(args[-1])
+        return ""
+
+    monkeypatch.setattr(rev, "claude_vivo", lambda _: True)
+    monkeypatch.setattr(rev, "tmux", tmux)
+    monkeypatch.setattr(rev, "tela", lambda _: f"❯ {texto if sum(esperas) >= 1 else ''}")
+    monkeypatch.setattr(rev.time, "sleep", esperas.append)
+    assert rev.envia("%1", texto) is None
+    assert esperas == [0.2] * 5
+    assert teclas == [texto, "Enter"]
 
 
 @pytest.mark.parametrize("etapa", ["pedido", "retomada"])

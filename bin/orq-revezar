@@ -97,10 +97,9 @@ def envia(pane, texto, *, exigir_parado=False, confirma=None):
     if not claude_vivo(pane) or not (parado(antes) if exigir_parado else livre(antes)):
         return "o painel deixou de estar livre ou o Claude saiu"
     inseriu = tmux("send-keys", "-t", pane, "-l", texto) is not None
-    time.sleep(0.1)  # dá tempo para o Claude desenhar o texto na caixa
     if not inseriu:
         erro = "tmux falhou ao inserir o texto"
-    elif not eco_do_envio(tela(pane), texto) or not claude_vivo(pane) or not eco_do_envio(tela(pane), texto):
+    elif not espera_eco(pane, texto) or not claude_vivo(pane) or not eco_do_envio(tela(pane), texto):
         erro = "painel indisponível, com diálogo ou texto diferente durante o envio"
     elif confirma and not confirma():
         erro = "transcrição ou registro mudou durante o envio"
@@ -132,28 +131,40 @@ def trechos_da_caixa(t):
     return []
 
 
-def eco_do_envio(t, texto):
+def texto_da_caixa(t):
     trechos = trechos_da_caixa(t)
-    return bool(trechos and trechos[0]) and "".join("".join(trechos).split()) == "".join(texto.split())
+    return "".join("".join(trechos).split()) if trechos and trechos[0] else ""
+
+
+def eco_do_envio(t, texto):
+    caixa = texto_da_caixa(t)
+    return bool(caixa) and caixa == "".join(texto.split())
+
+
+def espera_eco(pane, texto):
+    for _ in range(25):
+        if eco_do_envio(tela(pane), texto):
+            return True
+        time.sleep(0.2)
+    return eco_do_envio(tela(pane), texto)
 
 
 def limpa_envio(pane, texto):
     """Apaga só um eco próprio, verificando a caixa antes de cada tentativa."""
-    for _ in range(5):
+    esperado = "".join(texto.split())
+    for tentativa in range(5):
         if not claude_vivo(pane):
             break
-        trechos = trechos_da_caixa(tela(pane))
-        resto = texto
-        for trecho in trechos:
-            if not trecho or not resto.startswith(trecho):
+        antes = tela(pane)
+        caixa = texto_da_caixa(antes)
+        if not caixa or (caixa != esperado and not (tentativa and esperado.startswith(caixa))):
+            break
+        if tmux("send-keys", "-t", pane, "C-u") is None:
+            break
+        for _ in range(5):
+            time.sleep(0.2)
+            if tela(pane) != antes:
                 break
-            resto = resto[len(trecho):].removeprefix(" ")
-        else:
-            if trechos and not resto:
-                tmux("send-keys", "-t", pane, "C-u")
-                time.sleep(0.1)
-                continue
-        break
 
 
 def grava_instrucao(destino, texto):
