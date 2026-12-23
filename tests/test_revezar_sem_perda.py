@@ -1,5 +1,6 @@
 """Revezamento sem perda: mensagem do Enzo, avisos e travas (tmux falso, HOME em tmp)."""
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -1144,3 +1145,38 @@ def test_vigia_envia_tarefa_fora_da_fila_e_a_troca_espera(completo):
         (t / f"T99.{ext}").touch()
     _roda(c.env)
     assert _limpou(c.tmp) == 0 and "não contém a tarefa aberta T99" in _instrucao_pedido(c.proj)
+
+
+def test_hook_pula_linha_com_utf8_invalido(tmp_path):
+    hook.registra(tmp_path, "s", ["primeira"])
+    hook.registra(tmp_path, "s", ["segunda"])
+    arquivo = tmp_path / "mensagens.jsonl"
+    primeira, segunda = arquivo.read_bytes().splitlines(keepends=True)
+    arquivo.write_bytes(primeira + b'{"texto":"\xff","id":"ruim"}\n' + segunda)
+    assert [m["texto"] for m in hook.abertas(tmp_path)] == ["primeira", "segunda"]
+
+
+def test_telegram_arquiva_aviso_vencido_e_invalido_sem_bloquear_fila(tmp_path, monkeypatch):
+    revezar = _carrega_revezar()
+    monkeypatch.setattr(revezar, "CACHE", tmp_path)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "ficticio")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "123")
+    fila = tmp_path / "telegram"
+    fila.mkdir()
+    velho, ruim, novo = [fila / f"{n}.txt" for n in range(3)]
+    velho.write_text("venceu")
+    os.utime(velho, (1, 1))
+    ruim.write_bytes(b"\xff")
+    novo.write_text("enviar")
+    enviados = []
+
+    def envia(req, timeout):
+        enviados.append(json.loads(req.data)["text"])
+        return io.BytesIO()
+
+    monkeypatch.setattr(revezar.urllib.request, "urlopen", envia)
+    assert revezar.envia_telegram() is None
+    assert enviados == ["enviar"]
+    assert not list(fila.glob("*.txt"))
+    assert (fila / "vencidos" / velho.name).read_text() == "venceu"
+    assert (fila / "invalidos" / ruim.name).read_bytes() == b"\xff"

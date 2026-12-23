@@ -286,14 +286,32 @@ def envia_telegram():
     if not token or not chat:
         return "TELEGRAM_BOT_TOKEN ou TELEGRAM_CHAT_ID ausente"
     for f in pendentes:
-        if time.time() - f.stat().st_mtime < 86400:
-            corpo = json.dumps({"chat_id": chat, "text": f.read_text()}).encode()
-            req = urllib.request.Request(f"https://api.telegram.org/bot{token}/sendMessage", corpo, {"Content-Type": "application/json"})
+        try:
+            if time.time() - f.stat().st_mtime >= 86400:
+                destino = "vencidos"
+            else:
+                texto = f.read_text(encoding="utf-8")
+                destino = None
+        except FileNotFoundError:
+            continue
+        except (UnicodeError, OSError):
+            destino = "invalidos"
+        if destino:
+            arquivo = f.parent / destino / f.name
+            arquivo.parent.mkdir(exist_ok=True)
             try:
-                urllib.request.urlopen(req, timeout=15).close()
-            except Exception as erro:  # a mensagem do erro pode levar a URL com o token: só o tipo
-                return f"falha no envio ({type(erro).__name__})"
-        f.unlink()
+                f.rename(arquivo)
+            except FileNotFoundError:
+                continue
+            print(f"Telegram: aviso arquivado em {destino}/{f.name}", file=sys.stderr)
+            continue
+        corpo = json.dumps({"chat_id": chat, "text": texto}).encode()
+        req = urllib.request.Request(f"https://api.telegram.org/bot{token}/sendMessage", corpo, {"Content-Type": "application/json"})
+        try:
+            urllib.request.urlopen(req, timeout=15).close()
+        except Exception as erro:  # a mensagem do erro pode levar a URL com o token: só o tipo
+            return f"falha no envio ({type(erro).__name__})"
+        f.unlink(missing_ok=True)
     return None
 
 
