@@ -28,6 +28,8 @@ import os
 import re
 import sys
 import time
+import unicodedata
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -215,12 +217,111 @@ def _checa_cota(agente: str, nivel: str, agora: datetime) -> int:
         print(f"orq-task: aviso — cota de 5 h do {agente} indisponível; seguindo com o envio", file=sys.stderr)
         return 0
     uso, volta = cota
-    if (uso > 80 and nivel != "leve") or (uso > 50 and nivel == "pesado"):
+    if cota_barra(uso, nivel):
         opcao = "leve" if uso > 80 else "leve ou medio"
         print(f"orq-task: {agente} usou {uso:g}% da cota de 5 h (volta às {volta:%H:%M}). "
               f"Aguarde, use outro agente ou reenvie com nível {opcao} se couber à tarefa.", file=sys.stderr)
         return 3
     return 0
+
+
+RESERVAS = {"codex": ("codex", "claude2", "claude"), "claude": ("claude", "claude2", "codex"),
+            "claude2": ("claude2", "claude", "codex")}  # só para `agentes:` com um nome
+CRITICOS = {"claude", "claude2", "codex"}
+CHAVES = {"pronta", "agentes", "critica", "commit", "frente", "depende", "autor", "nivel"}
+ID = re.compile(r"[A-Za-z0-9_-]{1,40}")
+
+
+@dataclass
+class Pedido:
+    """Cabeçalho do pedido: linhas `chave: valor` logo abaixo do título, até a primeira linha em branco."""
+    id: str
+    pronta: bool = False
+    agentes: tuple[str, ...] = ()
+    critica: bool | None = None
+    commit: bool | None = None
+    frente: str = ""
+    depende: tuple[str, ...] = ()
+    autor: frozenset[str] = frozenset()
+    nivel: str = "medio"
+    erros: list[str] = field(default_factory=list)
+
+    def candidatos(self) -> list[str]:
+        """Quem pode fazer, em ordem. Sem `agentes:`, a ordem geral do repasse."""
+        base = RESERVAS.get(self.agentes[0], self.agentes) if len(self.agentes) == 1 else self.agentes or ORDEM
+        return [ag for ag in base if ag not in self.autor and not (self.critica and ag not in CRITICOS)
+                and not (self.commit and ag == "agy2")]
+
+
+def _sem_acento(texto: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFD", texto) if not unicodedata.combining(c)).casefold().strip()
+
+
+def ler_pedido(ide: str, texto: str, autor: str = "") -> Pedido:
+    """`autor`: conteúdo de <id>.autor, somado ao do cabeçalho. Os erros só importam em pedido marcado como pronto."""
+    linhas = texto.lstrip("\ufeff \r\n").splitlines()
+    titulo = linhas.pop(0) if linhas and linhas[0].startswith("# ") else ""
+    while linhas and not linhas[0].strip():
+        linhas.pop(0)
+    campos, erros = {}, []
+    for ln in linhas:
+        if not ln.strip():
+            break
+        chave, sep, valor = ln.partition(":")
+        chave = _sem_acento(chave)
+        if not sep or chave not in CHAVES:
+            erros.append(f"linha desconhecida no cabeçalho: {ln.strip()[:40]}")
+        elif chave in campos:
+            erros.append(f"`{chave}:` repetido")
+        else:
+            campos[chave] = _sem_acento(valor) if chave != "depende" else valor.strip()
+
+    def lista(chave: str) -> list[str]:
+        valor = campos.get(chave, "")
+        return [] if _sem_acento(valor) in ("", "-", "nenhum", "nenhuma") else [x.strip() for x in valor.split(",") if x.strip()]
+
+    def sim_nao(chave: str) -> bool | None:
+        valor = {"sim": True, "nao": False}.get(campos.get(chave, ""))
+        if valor is None:
+            erros.append(f"`{chave}:` precisa ser sim ou nao")
+        return valor
+
+    p = Pedido(ide, campos.get("pronta") == "sim", tuple(lista("agentes")), sim_nao("critica"), sim_nao("commit"),
+               campos.get("frente", ""), tuple(lista("depende")),
+               frozenset(lista("autor")) | {x.strip() for x in autor.split(",") if x.strip()}, erros=erros)
+    if m := re.search(r"^nivel:\s*([A-Za-z]+)\s*$", texto, re.M):  # como o orq_nivel: vale em qualquer linha
+        p.nivel = m[1]
+    if p.critica:
+        p.nivel = "pesado"
+    if p.nivel not in ("leve", "medio", "pesado"):
+        erros.append(f"nível inválido: {p.nivel}")
+    if not p.agentes or len(set(p.agentes)) < len(p.agentes) or set(p.agentes) - set(ORDEM):
+        erros.append("`agentes:` vazio, repetido ou desconhecido")
+        p.agentes = tuple(dict.fromkeys(a for a in p.agentes if a in ORDEM))
+    if not p.frente:
+        erros.append("falta `frente:`")
+    if any(not ID.fullmatch(d) for d in p.depende):
+        erros.append("`depende:` com id inválido")
+    if p.autor - set(ORDEM) - {"orquestrador"}:
+        erros.append("`autor:` desconhecido")
+    if not p.autor and (re.search(r"\brevis[aeo]", _sem_acento(titulo)) or re.search(r"(^|[_-])rev([_-]|$)", ide)):
+        erros.append("revisão sem `autor:`")
+    if p.agentes and not p.candidatos():
+        erros.append("nenhum agente da lista pode fazer a tarefa")
+    return p
+
+
+def pedido_da_tarefa(tarefas: Path, ide: str) -> Pedido:
+    def le(ext: str) -> str:
+        try:
+            return (tarefas / f"{ide}{ext}").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return ""
+    return ler_pedido(ide, le(".md"), le(".autor").strip())
+
+
+def cota_barra(uso: float, nivel: str) -> bool:
+    return (uso > 80 and nivel != "leve") or (uso > 50 and nivel == "pesado")
 
 
 def proximo_livre(estado: dict, agora: datetime, excluir: set[str]) -> str | None:

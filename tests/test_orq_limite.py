@@ -150,6 +150,7 @@ def test_item1_redeteccao_apos_volta_vencida_e_limpa(tmp_path, monkeypatch, caps
     # limpa remove entrada vencida, mas preserva bloqueio ativo
     est = json.loads(arq.read_text(encoding="utf-8"))
     est["agy"]["volta"] = "2000-01-01T00:00:00+00:00"
+    est["codex"]["volta"] = (datetime.now().astimezone() + timedelta(hours=1)).isoformat()  # 16:15 já pode ter passado
     arq.write_text(json.dumps(est), encoding="utf-8")
     assert orq_limite.main(["limpa", "agy", "--orq", str(tmp_path)]) == 0
     assert orq_limite.main(["limpa", "codex", "--orq", str(tmp_path)]) == 0
