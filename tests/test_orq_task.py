@@ -71,3 +71,19 @@ def test_recusa_entrega_concorrente(entrega, ocupado):
             fcntl.flock(f, fcntl.LOCK_EX)
         assert envia("ok").returncode == 1
         assert not (t.parent.parent / "teclas").exists()
+
+
+def test_vigia_avisa_painel_ausente_uma_vez(tmp_path, entrega):
+    tarefas, _ = entrega
+    (tarefas / "r1.resultado.md").unlink()
+    (tarefas / "r1.agente").write_text("agy2")
+    est = tmp_path / ".config/agentes-hub"
+    est.mkdir(parents=True)
+    (est / "ultimo-dev").write_text(str(tmp_path))
+    (tmp_path / "tmux").write_text("#!/bin/sh\nexit 0\n")
+    env = {**os.environ, "HOME": str(tmp_path), "ORQ_REVEZAR": "0", "ORQ_SESSION": "teste",
+           "PATH": f"{tmp_path}:/usr/bin:/bin"}
+    for _ in range(2):
+        subprocess.run([RAIZ / "bin/agentes-vigia"], cwd=tmp_path, env=env, check=True)
+    avisos = (tmp_path / ".local/state/agentes-hub/erros.jsonl").read_text().splitlines()
+    assert len(avisos) == 1 and "agy2" in avisos[0] and "r1" in avisos[0]

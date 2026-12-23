@@ -57,11 +57,21 @@ reanima() {
   for a in "$T"/*.agente; do
     [ -e "$a" ] || continue
     id="$(basename "$a" .agente)"; ag="$(cat "$a")"
-    [ -s "$T/$id.resultado.md" ] || [ -e "$T/$id.cancelada" ] && { rm -f "$EST/parado-$id"; continue; }
+    [ -s "$T/$id.resultado.md" ] || [ -e "$T/$id.cancelada" ] && { rm -f "$EST/parado-$id" "$T/$id.painel-ausente"; continue; }
+    p="$(tmux list-panes -s -t "$EXEC" -F '#{pane_id} #{@role}' | awk -v r="$ag" '$2==r{print $1; exit}')"
+    if [ -z "$p" ]; then
+      if [ "$(cat "$T/$id.painel-ausente" 2>/dev/null)" != "$ag" ]; then
+        "$HUB/bin/erro-registra" vigia aviso "Painel ausente: $ag tem a tarefa aberta $id na sessão $EXEC"
+        "$HUB/bin/notificar" "Painel ausente" "Recupere o painel $ag na sessão $EXEC para continuar $id" >/dev/null 2>&1 || true
+        echo "$ag" > "$T/$id.painel-ausente"
+      fi
+    else
+      rm -f "$T/$id.painel-ausente"
+    fi
     # esperando a cota de alguém voltar (ninguém estava livre): tenta de novo; o repassa respeita a hora
     if [ -e "$T/$id.aguardando" ]; then repassa "$id" "$ag"; continue; fi
     [ -n "$(find "$T/$id.inicio" -mmin +4 2>/dev/null)" ] || continue
-    p="$(tmux list-panes -s -t "$EXEC" -F '#{pane_id} #{@role}' | awk -v r="$ag" '$2==r{print $1; exit}')"; [ -n "$p" ] || continue
+    [ -n "$p" ] || continue
     tela="$(tmux capture-pane -p -t "$p" | sed '/^\s*$/d' | head -n -5)"   # sem a barra de status (relógio/cota)
     f="$EST/parado-$id"
     if grep -qiE 'do you want|allow|approve|permiss|\(y/n\)|yes, and' <<<"$(tail -12 <<<"$tela")"; then
