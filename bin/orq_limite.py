@@ -14,7 +14,8 @@ CLI (estado em <.orq>/limites.json; diretório por --orq, $ORQ_DIR ou ./.orq):
   orq_limite.py repassa <id> --de <agente> [--autor a] [--orq D]
                                                    passa a tarefa do agente sem cota ao próximo livre (lock por tarefa).
                                                    0 = repassada (imprime o novo) · 1 = ninguém livre (imprime o epoch
-                                                   da espera; fica em <id>.aguardando) · 3 = nada a fazer (imprime o atual)
+                                                   da espera; fica em <id>.aguardando) · 3 = nada a fazer (imprime o atual;
+                                                   inclui o dono que voltou a trabalhar: o limite dele é apagado)
                                                    4 = parou depois de 2 repasses (<id>.repasse-limite; imprime o atual).
 Só stdlib.
 """
@@ -59,6 +60,26 @@ _PARTE_DURACAO = re.compile(rf"(\d+)\s*({_UNIDADE})", re.IGNORECASE)
 
 
 RECEM_PASSOU = timedelta(minutes=30)  # horário vencido há menos disso = "já voltou"
+
+
+TRABALHANDO = re.compile(r"esc to int|Working \(", re.I)
+MENU_LIMITE = re.compile(r"what do you want to do", re.I)  # menu do Claude ao bater no limite: não é pedido de permissão
+DIALOGO = re.compile(r"do you want|would you like to|allow (?:once|this|command)|approve|\(y/n\)|yes, and", re.I)
+
+
+def situacao_painel(tela: str) -> str:
+    """trabalhando | parado (mensagem de limite à vista) | incerto. Só `parado` permite passar a tarefa a outro."""
+    fim = "\n".join([ln for ln in tela.splitlines() if ln.strip()][-20:])
+    if TRABALHANDO.search(fim):
+        return "trabalhando"
+    limite = SINAIS.search(" ".join(fim.split()))
+    if limite and MENU_LIMITE.search(fim):
+        return "parado"
+    if DIALOGO.search(fim):
+        return "incerto"
+    if re.search(r"esc to can", fim, re.I):  # agy trabalhando; nos diálogos, tratados acima, é só o rodapé
+        return "trabalhando"
+    return "parado" if limite else "incerto"
 
 
 def _hora_volta(texto: str, agora: datetime) -> datetime | None:
@@ -382,6 +403,17 @@ def _gravar(orq: Path, estado: dict) -> None:
         _escrever(orq, estado)
 
 
+def limpar(orq: Path, ag: str, agora: datetime, forcar: bool = False) -> None:
+    if not (orq / "limites.json").exists():
+        return
+    with _lock(orq):
+        estado = _ler(orq)
+        volta = _dt((estado.get(ag) or {}).get("volta"))
+        if ag in estado and (forcar or not (volta and volta > agora)):
+            del estado[ag]
+            _escrever(orq, estado)
+
+
 def registrar_log(tipo: str, resumo: str, agora: datetime, vault: Path) -> bool:
     pasta = vault / "99-Daily-Logs"
     if not pasta.is_dir():
@@ -439,10 +471,11 @@ def _evento(orq: Path, para: str, tarefa: str, tipo: str, resumo: str, de: str =
         f.write(json.dumps(linha, ensure_ascii=False) + "\n")
 
 
-def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, interromper, notificar, *, herda_travas=False,
+def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, situacao, interromper, notificar, *, herda_travas=False,
              guardar_claude=False) -> tuple[int, str]:
     """Passa <ide> de `de` (sem cota) ao próximo agente livre. Lock por tarefa: orq-wait e vigia juntos
-    repassam uma vez só. enviar(ag, ide, manter) -> bool; interromper(ag); notificar(msg).
+    repassam uma vez só. enviar(ag, ide, manter) -> bool; situacao(ag) -> situacao_painel; interromper(ag); notificar(msg).
+    O dono pode ter voltado a trabalhar (429 passageiro): aí a tarefa continua com ele. Sem certeza, espera.
     guardar_claude: a conta 1 está perto do fim, o claude não recebe tarefa de outro."""
     t = orq / "tarefas"
     t.mkdir(parents=True, exist_ok=True)
@@ -453,6 +486,16 @@ def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, 
         res = t / f"{ide}.resultado.md"
         if atual != de or (res.exists() and res.stat().st_size) or (t / f"{ide}.cancelada").exists():
             return 3, atual  # já repassada por outro, pronta ou cancelada
+        duvida = t / f"{ide}.painel-incerto"
+
+        def continua_com_o_dono() -> tuple[int, str]:
+            esp.unlink(missing_ok=True)
+            duvida.unlink(missing_ok=True)
+            limpar(orq, de, agora, forcar=True)
+            return 3, atual
+
+        if situacao(de) == "trabalhando":
+            return continua_com_o_dono()
         contador, limite = t / f"{ide}.repasses", t / f"{ide}.repasse-limite"
         if limite.exists():
             return 4, atual
@@ -480,7 +523,7 @@ def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, 
             contador.write_text(str(repasses + 1))
             interromper(de)  # o antigo retomaria sozinho quando a cota voltar: dois no mesmo worktree
 
-        avisado = False
+        avisado = incerto = False
         while (novo := proximo_livre(estado, agora, exc, ordem)):
             exc.add(novo)
             with (t / f".{novo}.painel.lock").open("a+") as painel:
@@ -491,6 +534,12 @@ def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, 
                 if novo in _ocupados(t, ide):
                     continue
                 mesmo = novo == de  # a cota do próprio agente voltou: reenvia sem /clear
+                if not mesmo and (visto := situacao(de)) != "parado":  # a cada tentativa: a anterior leva até 1 min
+                    if visto == "trabalhando":
+                        return continua_com_o_dono()
+                    incerto = True
+                    break
+                duvida.unlink(missing_ok=True)
                 if not mesmo and not avisado:
                     avisado = True
                     pedido, aviso = t / f"{ide}.md", AVISO_REPASSE.format(de=de)
@@ -520,12 +569,17 @@ def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, 
                 if mesmo:  # tem cota e não aceitou: pode ter retomado sozinho. Outro agente aqui seriam dois no worktree
                     esp.unlink(missing_ok=True)
                     return 3, atual
+        if incerto and not duvida.exists():
+            duvida.touch()
+            msg = f"{ide}: não repassei, o painel do {de} não mostra se ele parou; confira"
+            _evento(orq, "orquestrador", ide, "fallback", msg)
+            notificar(msg)
         if ate > agora.timestamp():
             return 1, str(ate)
         voltas = [v for ag, e in estado.items() if ag not in autores and (v := _dt((e or {}).get("volta"))) and v > agora]
         ate = int(min(voltas).timestamp()) if voltas else int(agora.timestamp()) + 3600
         esp.write_text(str(ate), encoding="utf-8")
-        if esperando:
+        if esperando or incerto:
             return 1, str(ate)
         hhmm = datetime.fromtimestamp(ate).strftime("%H:%M")
         _evento(orq, "orquestrador", ide, "fallback", f"{ide}: sem provedor livre ({de} bloqueado); espera até {hhmm}")
@@ -564,12 +618,20 @@ def _repassar_cli(orq: Path, argv: list[str], agora: datetime) -> int:
         extra = ["--manter-contexto"] if manter else ["--nivel", "pesado"] if pedido_da_tarefa(orq / "tarefas", ide).critica else []
         return roda_orq_task(orq, ag, ide, extra, (tarefa_fd, painel_fd), "repasse") == 0
 
-    def interromper(ag: str) -> None:
+    def painel(ag: str) -> str:
         sessao = os.environ.get("ORQ_SESSION", "crm-dev")
         r = subprocess.run(["tmux", "list-panes", "-s", "-t", sessao, "-F", "#{pane_id} #{@role}"],
                            capture_output=True, text=True)
-        pane = next((ln.split()[0] for ln in r.stdout.splitlines() if ln.split()[1:] == [ag]), "")
-        if pane:  # Escape + /clear, como o orq-wait fazia
+        return next((ln.split()[0] for ln in r.stdout.splitlines() if ln.split()[1:] == [ag]), "")
+
+    def situacao(ag: str) -> str:
+        if not (pane := painel(ag)):
+            return "incerto"
+        r = subprocess.run(["tmux", "capture-pane", "-p", "-t", pane], capture_output=True, text=True, errors="replace")
+        return situacao_painel(r.stdout) if r.returncode == 0 else "incerto"
+
+    def interromper(ag: str) -> None:
+        if pane := painel(ag):  # Escape + /clear, como o orq-wait fazia
             for k in (["Escape"], ["-l", "/clear"], ["Enter"]):
                 subprocess.run(["tmux", "send-keys", "-t", pane, *k])
                 time.sleep(1)
@@ -586,7 +648,7 @@ def _repassar_cli(orq: Path, argv: list[str], agora: datetime) -> int:
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", argv[1]):
         print(f"id inválido '{argv[1]}'", file=sys.stderr)
         return 2
-    cod, saida = repassar(orq, argv[1], opt("--de"), opt("--autor"), agora, enviar, interromper, notificar, herda_travas=True,
+    cod, saida = repassar(orq, argv[1], opt("--de"), opt("--autor"), agora, enviar, situacao, interromper, notificar, herda_travas=True,
                           guardar_claude=(uso_conta1(agora) or (0,))[0] >= CLAUDE_MAX)
     if avisos and (cod == 4 or (cod == 0 and saida != opt("--de"))):
         avisa_telegram(orq, avisos[-1])
@@ -645,15 +707,7 @@ def main(argv: list[str]) -> int:
         print(f"novo\t{volta:%H:%M}\t{r['trecho']}")
         return 0
     if cmd == "limpa" and len(argv) >= 2:
-        ag = argv[1]
-        if (orq / "limites.json").exists():
-            with _lock(orq):
-                estado = _ler(orq)
-                if ag in estado:
-                    volta = _dt((estado.get(ag) or {}).get("volta"))
-                    if "--forcar" in argv or not (volta and volta > agora):
-                        del estado[ag]
-                        _escrever(orq, estado)
+        limpar(orq, argv[1], agora, "--forcar" in argv)
         return 0
     estado = _ler(orq)
     if cmd == "livre":

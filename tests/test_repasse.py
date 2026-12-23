@@ -29,6 +29,7 @@ def _bloq(volta: datetime) -> dict:
 class Fakes:
     def __init__(self, orq, recusa=()):
         self.orq, self.recusa, self.envios, self.interrompidos, self.avisos = orq, set(recusa), [], [], []
+        self.painel = "parado"  # o que se vê no painel do dono
 
     def enviar(self, ag, ide, manter):
         time.sleep(0.05)  # janela para a corrida no teste do lock
@@ -39,7 +40,7 @@ class Fakes:
         return True
 
     def args(self):
-        return self.enviar, self.interrompidos.append, self.avisos.append
+        return self.enviar, lambda ag: self.painel, self.interrompidos.append, self.avisos.append
 
 
 def _eventos(orq):
@@ -260,7 +261,7 @@ def test_repasse_reserva_destino_para_uma_tarefa(tmp_path):
         return f.enviar(ag, ide, manter)
 
     def tenta(ide):
-        return repassar(orq, ide, "codex", "", AGORA, enviar, lambda _: None, lambda _: None)
+        return repassar(orq, ide, "codex", "", AGORA, enviar, lambda _: "parado", lambda _: None, lambda _: None)
 
     with ThreadPoolExecutor(2) as pool:
         primeiro = pool.submit(tenta, "r1")
@@ -281,7 +282,7 @@ def test_repasse_falho_preserva_dono(tmp_path):
         dono.write_text(ag)
         return False
 
-    assert repassar(orq, "r1", "codex", "", AGORA, falha, lambda _: None, lambda _: None)[0] == 1
+    assert repassar(orq, "r1", "codex", "", AGORA, falha, lambda _: "parado", lambda _: None, lambda _: None)[0] == 1
     assert dono.read_text().strip() == "codex"
 
 
@@ -299,3 +300,51 @@ def test_repasse_sem_confirmacao_muda_o_dono_e_para_o_antigo(tmp_path):
     assert repassar(orq, "r1", "codex", "", AGORA, incerto, *f.args()[1:]) == (0, "agy")
     assert f.interrompidos == ["codex"] and len(f.avisos) == 1
     assert (orq / "tarefas/r1.agente").read_text() == "agy"
+
+
+# ---------------------------------------------------------------- o dono voltou a trabalhar: nunca dois no mesmo worktree
+def test_dono_trabalhando_de_novo_fica_com_a_tarefa(tmp_path):
+    orq = _orq(tmp_path, {"codex": _bloq(AGORA + timedelta(hours=1)), "agy": _bloq(AGORA + timedelta(hours=1))}, {"r1": "codex"})
+    (orq / "tarefas/r1.aguardando").write_text("9999999999")
+    (orq / "tarefas/r1.repasses").write_text("2")  # nem a parada por limite vale para quem está trabalhando
+    f = Fakes(orq)
+    f.painel = "trabalhando"
+    assert repassar(orq, "r1", "codex", "", AGORA, *f.args()) == (3, "codex")
+    assert f.envios == [] == f.interrompidos and not (orq / "tarefas/r1.aguardando").exists()
+    assert not (orq / "tarefas/r1.repasse-limite").exists()
+    assert set(json.loads((orq / "limites.json").read_text())) == {"agy"}  # só o limite do dono sai
+
+
+def test_dono_que_retoma_durante_as_tentativas_fica_com_a_tarefa(tmp_path):
+    orq = _orq(tmp_path, {"codex": _bloq(AGORA + timedelta(hours=1))}, {"r1": "codex"})
+    f = Fakes(orq)
+
+    def enviar(ag, ide, manter):
+        f.painel = "trabalhando"  # retomou enquanto o agy recusava
+        return ag != "agy" and f.enviar(ag, ide, manter)
+
+    assert repassar(orq, "r1", "codex", "", AGORA, enviar, *f.args()[1:]) == (3, "codex") and f.envios == []
+
+
+def test_painel_incerto_avisa_uma_vez_e_espera(tmp_path):
+    orq = _orq(tmp_path, {"codex": _bloq(AGORA + timedelta(hours=1))}, {"r1": "codex"})
+    f = Fakes(orq)
+    f.painel = "incerto"
+    for minuto in (0, 1, 2):
+        assert repassar(orq, "r1", "codex", "", AGORA + timedelta(minutes=minuto), *f.args())[0] == 1
+    assert f.envios == [] == f.interrompidos and len(f.avisos) == 1 == len(_eventos(orq)) and "painel do codex" in f.avisos[0]
+    f.painel = "parado"
+    assert repassar(orq, "r1", "codex", "", AGORA + timedelta(minutes=3), *f.args()) == (0, "agy")
+
+
+def test_situacao_do_painel():
+    limite = "■ You’ve hit your usage limit. Try again at 2:06 PM.\n"
+    for tela, esperado in {
+        limite + "› Ask Codex to do anything\n": "parado",
+        "Claude usage limit reached.\nWhat do you want to do?\n❯ 1. Stop and wait for limit to reset\n": "parado",
+        limite + "• Working (3s • esc to interrupt)\n› \n": "trabalhando",
+        limite + "⠋ Generating... esc to can…\n": "trabalhando",
+        limite + "Do you want to proceed?\n❯ 1. Yes\n": "incerto",
+        "": "incerto", "user@host:~$ \n": "incerto", "❯ \n": "incerto",
+    }.items():
+        assert orq_limite.situacao_painel(tela) == esperado, tela

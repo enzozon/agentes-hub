@@ -141,7 +141,7 @@ registra_dono() {
   mv -- "$D/tarefas/$ID.agente.tmp" "$D/tarefas/$ID.agente"
   rm -f "$D/tarefas/$ID.registrado"
   case "${ORQ_ORIGEM:-}" in vigia) : > "$D/tarefas/$ID.vigia" ;; repasse) ;; 
-    *) rm -f "$D/tarefas/$ID".{vigia,aguardando,repasses,repasse-limite} ;; esac # o orquestrador decidiu: recomeça a conta
+    *) rm -f "$D/tarefas/$ID".{vigia,aguardando,painel-incerto,repasses,repasse-limite} ;; esac # o orquestrador decidiu: recomeça a conta
 }
 encerra_falha() {
   if [ -e "$PENDENTE" ]; then

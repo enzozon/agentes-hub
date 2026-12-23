@@ -53,7 +53,7 @@ repassa() { # repassa <id> <agente sem cota> — 0 repassada · 1 ninguém livre
     --orq "$DIR/.orq" >/dev/null 2>&1 || true
 }
 reanima() {
-  local T="$DIR/.orq/tarefas" a id ag p tela h f n
+  local T="$DIR/.orq/tarefas" a id ag p cru tela h f n
   [ -d "$T" ] || return 0
   for a in "$T"/*.agente; do
     [ -e "$a" ] || continue
@@ -74,7 +74,7 @@ reanima() {
     if [ -e "$T/$id.aguardando" ]; then repassa "$id" "$ag"; continue; fi
     [ -n "$(find "$T/$id.inicio" -mmin +4 2>/dev/null)" ] || continue
     [ -n "$p" ] || continue
-    tela="$(tmux capture-pane -p -t "$p" | sed '/^\s*$/d' | head -n -5)"   # sem a barra de status (relógio/cota)
+    cru="$(tmux capture-pane -p -t "$p" | sed '/^\s*$/d')"; tela="$(head -n -5 <<<"$cru")"   # sem a barra de status (relógio/cota)
     f="$EST/parado-$id"
     if grep -qiE 'do you want|allow|approve|permiss|\(y/n\)|yes, and' <<<"$(tail -12 <<<"$tela")"; then
       [ "$(sed -n 3p "$f" 2>/dev/null)" = avisado ] || {
@@ -84,7 +84,9 @@ reanima() {
     fi
     # sem cota: não insistir; registra em limites.json e passa a tarefa ao próximo agente livre
     # (mesmo código e lock por tarefa do orq-wait: os dois juntos repassam uma vez só)
-    if out="$(python3 -I "$HUB/bin/orq_limite.py" detecta "$ag" --orq "$DIR/.orq" <<<"$(tail -15 <<<"$tela")" 2>/dev/null)"; then
+    # agente trabalhando: o texto na tela é da tarefa (pode citar "429"), não aviso de cota
+    if ! grep -qiE 'esc to (interr|canc)|Working \(' <<<"$(tail -15 <<<"$cru")" &&
+       out="$(python3 -I "$HUB/bin/orq_limite.py" detecta "$ag" --orq "$DIR/.orq" <<<"$(tail -15 <<<"$tela")" 2>/dev/null)"; then
       rm -f "$f"
       if [ "${out%%$'\t'*}" = novo ]; then
         IFS=$'\t' read -r _ hora _ <<<"$out"

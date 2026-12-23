@@ -271,7 +271,7 @@ case "$1" in list-panes) printf '%%1 claude\n%%2 codex\n%%3 agy\n%%4 agy2\n%%5 c
 p=$(grep -oE '%[1-5]' <<<"$*" | head -1); p=${{p#%}}
 case "$1" in
 display-message) case "$*" in *pane_pid*) echo 999999999;; *) set -- x claude codex agy agy claude; shift "$p"; echo "$1";; esac;;
-capture-pane) if [ -e "digitado$p" ]; then echo 'Working (esc to interrupt) (esc to cancel)'; else set -- x '❯' '›' '>' '>' '❯'; shift "$p"; echo "$1 "; fi;;
+capture-pane) if [ -e "digitado$p" ]; then echo 'Working (esc to interrupt) (esc to cancel)'; elif [ -e "tela$p" ]; then cat "tela$p"; else set -- x '❯' '›' '>' '>' '❯'; shift "$p"; echo "$1 "; fi;;
 send-keys) case "$*" in *'[fim:'*) echo "$p $*" >> envios; [ -n "${{MUDO:-}}" ] || touch "digitado$p";; esac;;
 esac""",
     }.items():
@@ -375,9 +375,37 @@ def test_painel_mostra_a_distribuicao(orq):
     assert "desligada" in agents_dash.linha_distribuicao(orq, agora.timestamp() + 400).plain
 
 
+LIMITE = "■ You've hit your usage limit. Try again at 2:06 PM.\n\n› \n"
+
+
+@pytest.mark.parametrize("comando", [("agentes-vigia",), ("orq-wait", "a", "3")])
+def test_dono_trabalhando_de_novo_nao_perde_a_tarefa(orq, ambiente, tmp_path, comando):
+    chama, envios = ambiente
+    poe(orq, "a")
+    (orq / "tarefas/a.agente").write_text("codex")
+    (orq / "tarefas/a.aguardando").write_text("9999999999")
+    (orq / "limites.json").write_text(json.dumps({"codex": {"volta": (datetime.now().astimezone() + timedelta(hours=1)).isoformat()}}))
+    (tmp_path / "tela2").write_text("API Error: 429 Too Many Requests\n• Working (3s • esc to interrupt)\n› \n")
+    chama(*comando, ORQ_DISTRIBUIR="0")  # o orq-wait repassa na 6ª volta (o sleep é falso)
+    assert envios() == [] and not (orq / "tarefas/a.aguardando").exists()
+    assert (orq / "tarefas/a.agente").read_text() == "codex" and json.loads((orq / "limites.json").read_text()) == {}
+
+
+def test_vigia_nao_le_limite_no_painel_de_quem_trabalha(orq, ambiente, tmp_path):
+    chama, envios = ambiente
+    poe(orq, "a")
+    (orq / "tarefas/a.agente").write_text("codex")
+    (orq / "tarefas/a.inicio").touch()
+    os.utime(orq / "tarefas/a.inicio", (1, 1))
+    (tmp_path / "tela2").write_text("API Error: 429 Too Many Requests\n" + "linha\n" * 5 + "• Working (3s • esc to interrupt)\n› \n")
+    chama("agentes-vigia", ORQ_DISTRIBUIR="0")
+    assert envios() == [] and eventos(orq) == [] and not (orq / "limites.json").exists()
+
+
 def test_repasse_pelo_vigia_manda_telegram(orq, ambiente, tmp_path):
     chama, envios = ambiente
     poe(orq, "a")
+    (tmp_path / "tela2").write_text(LIMITE)
     (orq / "tarefas/a.agente").write_text("codex")
     (orq / "tarefas/a.aguardando").write_text("9999999999")
     (orq / "limites.json").write_text(json.dumps({"codex": {"volta": (datetime.now().astimezone() + timedelta(hours=2)).isoformat()}}))
