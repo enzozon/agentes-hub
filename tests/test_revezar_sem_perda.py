@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 import subprocess
+import textwrap
 import time
 from datetime import UTC, datetime
 from importlib.machinery import SourceFileLoader
@@ -11,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import RAIZ
-from test_revezar import FAKE, _ambiente, _log, _retomadas, _envelhece, _limpou, _pedidos, _prepara_etapa2, _roda, _st
+from test_revezar import FAKE, _ambiente, _envelhece, _instrucao_pedido, _limpou, _log, _pedidos, _prepara_etapa2, _retomadas, _roda, _st
 
 _carga = SourceFileLoader("orq_hook", str(RAIZ / "bin/orq-hook"))
 hook = importlib.util.module_from_spec(importlib.util.spec_from_loader("orq_hook", _carga))
@@ -174,7 +175,7 @@ def test_trava_barra_quando_falta_um_item(completo, tira, motivo):
     elif tira == "copia":
         (c.orq / "crons.md").unlink()
     _roda(c.env)
-    assert _limpou(c.tmp) == 0 and motivo in _pedidos(c.tmp)[-1]
+    assert _limpou(c.tmp) == 0 and motivo in _instrucao_pedido(c.proj)
     assert motivo in (c.orq / "revezamentos.jsonl").read_text()
     assert (c.wt / "novo.py").exists()
 
@@ -238,7 +239,7 @@ def test_mensagem_18_s_depois_do_codigo_e_respondida_e_a_troca_e_refeita(tmp_pat
     reg = proj / ".orq/mensagens.jsonl"
     reg.write_text(reg.read_text().replace('"ts": 1', '"ts": 1, "z": 1'))
     _roda(env)  # a rodada seguinte já refaz: 5 s, não 30 min
-    assert len(_pedidos(tmp_path)) == 2 and "já foi respondido" in _pedidos(tmp_path)[-1]
+    assert len(_pedidos(tmp_path)) == 2 and "já foi respondido" in _instrucao_pedido(proj)
     _confirma(poe, _st(home), proj)
     _roda(env)
     assert _limpou(tmp_path) == 1
@@ -289,7 +290,7 @@ def test_resumo_automatico_com_pedido_pendente_nao_perde_nada_e_refaz(tmp_path):
     reg = orq / "mensagens.jsonl"
     reg.write_text(reg.read_text().replace('"ts": 1', '"ts": 1, "z": 1'))
     _roda(env)
-    assert len(_pedidos(tmp_path)) == 2 and "resumo automático" in _pedidos(tmp_path)[-1]
+    assert len(_pedidos(tmp_path)) == 2 and "resumo automático" in _instrucao_pedido(proj)
     _confirma(poe, _st(home), proj)
     (orq / "FILA.md").write_text("| 007 | a |\n| 009 | b |\n")
     _roda(env)
@@ -327,7 +328,7 @@ def test_relogio_voltando_1_4_s_nao_engana_a_validacao(tmp_path, certo):
     _roda(env)
     assert _limpou(tmp_path) == int(certo)
     if not certo:
-        assert "último evento de tarefa" in _pedidos(tmp_path)[-1]
+        assert "último evento de tarefa" in _instrucao_pedido(proj)
 
 
 # --- escada, avisos e troca manual ---
@@ -351,11 +352,11 @@ def test_escada_por_contexto(tmp_path):
         _sobe(home, pct)
         _envelhece(home, hora=time.time() - 61)
         _roda(env)
-        assert len(_pedidos(tmp_path)) == pedidos and f"passou de {pct - 1}%" in _pedidos(tmp_path)[-1]
+        assert len(_pedidos(tmp_path)) == pedidos and f"passou de {pct - 1}%" in _instrucao_pedido(proj)
         assert _cru(tmp_path).count("orq-telegram.service") == telegrama
         assert _cru(tmp_path).count("aviso\n") == 1
         assert (orq / "fila-copias").exists() == (pct == 81)
-    assert "PARE tudo" in _pedidos(tmp_path)[-1] and _limpou(tmp_path) == 0
+    assert "PARE tudo" in _instrucao_pedido(proj) and _limpou(tmp_path) == 0
 
 
 def test_duas_falhas_avisam_por_telegram_e_a_terceira_espera(tmp_path):
@@ -462,14 +463,103 @@ def test_marcar_mensagem_exige_tarefa_que_existe(tmp_path):
     assert hook.abertas(orq) == []
 
 
-def test_textos_enviados_nao_parecem_dialogo():
-    """Se o texto digitado casar com DIALOGO, o Enter nunca sai."""
+def _carrega_revezar():
     carga = SourceFileLoader("orq_revezar", str(RAIZ / "bin/orq-revezar"))
     rev = importlib.util.module_from_spec(importlib.util.spec_from_loader("orq_revezar", carga))
     carga.exec_module(rev)
-    pedido = rev.PEDIDO.format(n=80, motivo="", pare="PARE tudo. ", ativos="nenhum", cod="X")
-    for texto in (pedido, rev.RETOMADA.format(transcrito="/x.jsonl")):
-        assert not rev.DIALOGO.search(texto) and "\n" not in texto
+    return rev
+
+
+@pytest.mark.parametrize("largura", [50, 65, 200])
+def test_eco_de_linhas_curtas_mesmo_com_quebra_no_meio_da_palavra(largura):
+    rev = _carrega_revezar()
+    pedido = rev.LINHA_PEDIDO.format(cod="REVEZAR-PRONTO-0123ab")
+    for texto in (pedido, rev.LINHA_RETOMADA):
+        assert hook.automatica(texto) and len(texto) <= 100 and "\n" not in texto
+        assert not rev.DIALOGO.search(texto)
+        linha = "❯ " + texto
+        quebra = "\n  ".join(textwrap.wrap(linha, width=largura))
+        corte = "\n  ".join(linha[i:i + largura] for i in range(0, len(linha), largura))
+        for eco in (quebra, corte):
+            assert rev.eco_do_envio(f"{'─' * largura}\n{eco}\n{'─' * largura}\nstatus", texto)
+
+
+@pytest.mark.parametrize("caixa", ["[Pasted text #1]", "rascunho alheio"])
+def test_envio_nao_submete_nem_apaga_outra_caixa(tmp_path, caixa):
+    env, _, _ = _ambiente(tmp_path)
+    _tmux(tmp_path, '"$4" > "$FAKE_TELA"', f"'{caixa}' > \"$FAKE_TELA\"")
+    _roda(env)
+    assert len(_pedidos(tmp_path)) == 1
+    assert "-t %1 Enter" not in _log(tmp_path)
+    assert "-t %1 C-u" not in _log(tmp_path)
+    assert (tmp_path / "tela").read_text() == f"❯ {caixa}\n"
+
+
+def test_enter_falhou_limpa_o_texto_proprio_e_permite_repetir(tmp_path):
+    env, _, _ = _ambiente(tmp_path)
+    _tmux(tmp_path, 'send-keys) shift;', 'send-keys) [[ "$*" == *" Enter" ]] && exit 1; shift;')
+    _roda(env)
+    assert _log(tmp_path).count("-t %1 C-u") == 1
+    assert (tmp_path / "tela").read_text() == "algo\n❯ \n"
+    (tmp_path / "bin/tmux").write_text(FAKE)
+    _roda(env)
+    assert len(_pedidos(tmp_path)) == 2 and _log(tmp_path).count("-t %1 Enter") == 1
+
+
+@pytest.mark.parametrize("mudou", [False, True])
+def test_limpeza_reconfere_a_caixa_ate_cinco_vezes(monkeypatch, mudou):
+    rev = _carrega_revezar()
+    texto = rev.LINHA_PEDIDO.format(cod="REVEZAR-PRONTO-0123ab")
+    teclas = []
+    rascunho = texto.replace(" e siga.", "  e siga.")
+
+    def tela(_):
+        return "❯ " + (rascunho if mudou and teclas else texto)
+
+    monkeypatch.setattr(rev, "claude_vivo", lambda _: True)
+    monkeypatch.setattr(rev, "tela", tela)
+    monkeypatch.setattr(rev, "tmux", lambda *args: teclas.append(args[-1]))
+    monkeypatch.setattr(rev.time, "sleep", lambda _: None)
+    rev.limpa_envio("%1", texto)
+    assert teclas == ["C-u"] * (1 if mudou else 5)
+
+
+@pytest.mark.parametrize("etapa", ["pedido", "retomada"])
+def test_falha_ao_publicar_instrucao_impede_digitacao(tmp_path, etapa):
+    env, home, proj = _ambiente(tmp_path, pct=60)
+    arq = proj / ".orq" / f"revezamento-{etapa}.md"
+    if etapa == "retomada":
+        _confirma_na_tela(tmp_path, env, home, proj)
+    arq.mkdir()  # os.replace não pode substituir um diretório por um arquivo
+    _roda(env)
+    log = _log(tmp_path)
+    if etapa == "pedido":
+        assert not _pedidos(tmp_path) and "-t %1 Enter" not in log
+    else:
+        assert _limpou(tmp_path) == 1 and not _retomadas(tmp_path)
+        assert (home / ".cache/orq-revezar/retomada.json").exists()
+    assert f"falha ao gravar .orq/{arq.name}" in (arq.parent / "revezamentos.jsonl").read_text()
+
+
+def test_arquivos_de_instrucao_mascarados_e_privados(tmp_path):
+    env, home, proj = _ambiente(tmp_path, pct=60)
+    (home / ".cache/orq-revezar").mkdir()
+    (home / ".cache/orq-revezar/s1.json").write_text(json.dumps({"refazer": "senha: ficticia9."}))
+    poe = _com_transcricao(tmp_path, home)
+    st, _ = _prepara_etapa2(tmp_path, env, home, proj)
+    pedido = proj / ".orq/revezamento-pedido.md"
+    assert pedido.stat().st_mode & 0o777 == 0o600
+    assert "ficticia9" not in pedido.read_text()
+    assert "[SENHA]" in pedido.read_text()
+    assert str(tmp_path / "t.jsonl") in pedido.read_text()
+    assert st["codigo"] in pedido.read_text()
+    poe(_usuario(st["pedido"]), _fala(st["codigo"]))
+    _roda(env)
+    retomada = proj / ".orq/revezamento-retomada.md"
+    assert retomada.stat().st_mode & 0o777 == 0o600
+    assert str(tmp_path / "t.jsonl") in retomada.read_text()
+    assert "orq-revezar confere" in retomada.read_text()
+    assert "60% de contexto" in retomada.read_text()
 
 
 def test_lista_de_agentes_nao_segura_a_troca(monkeypatch):

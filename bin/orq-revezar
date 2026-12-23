@@ -21,6 +21,7 @@ import re
 import secrets
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from collections import Counter
@@ -35,6 +36,10 @@ hook = importlib.util.module_from_spec(importlib.util.spec_from_loader("orq_hook
 _carga.exec_module(hook)
 
 CACHE = Path.home() / ".cache/orq-revezar"
+ARQ_PEDIDO = ".orq/revezamento-pedido.md"
+ARQ_RETOMADA = ".orq/revezamento-retomada.md"
+LINHA_PEDIDO = f"[revezamento] Leia {ARQ_PEDIDO} e siga. Código {{cod}}"
+LINHA_RETOMADA = f"Sessão nova após revezamento. Leia {ARQ_RETOMADA} e siga."
 PEDIDO = ("[revezamento] Contexto em {n}%. {motivo}{pare}Não lance nada novo. "
           "PRIMEIRO: se há mensagem do Enzo sem resposta, responda a ela na tela. Depois rode `orq-revezar mensagens` e marque cada "
           "uma com `orq-revezar mensagens <id> respondida` ou `orq-revezar mensagens <id> <número da tarefa na FILA>`. "
@@ -46,8 +51,8 @@ PEDIDO = ("[revezamento] Contexto em {n}%. {motivo}{pare}Não lance nada novo. "
           "CÓDIGO: worktree de tarefa ativa com alteração recebe commit local de salvamento, sem push e nunca com .env, segredo "
           "ou dado real; se não puder, liste os arquivos alterados no estado.md. Nunca descarte alteração. "
           "Atualize o relatório (artefato). Termine com este código sozinho na última linha. Depois dele não comece nada: "
-          "se chegar aviso de comando ou de agente, só anote no .orq/estado.md. Código: {cod}")
-RETOMADA = ("Sessão nova após revezamento. Rode primeiro `orq-revezar confere`: ele compara FILA, mensagens, agentes e worktrees com a "
+          "se chegar aviso de comando ou de agente, só anote no .orq/estado.md. Código: {cod}\n\nTranscrição desta sessão: {transcrito}.")
+RETOMADA = ("Sessão nova após revezamento. {motivo}Rode primeiro `orq-revezar confere`: ele compara FILA, mensagens, agentes e worktrees com a "
             "cópia da troca. Comece respondendo às mensagens do Enzo sem resposta que ele listar. Depois leia só a ordem de "
             "execução e as linhas em andamento da .orq/FILA.md, o ponto de controle no topo do .orq/estado.md e o "
             ".orq/crons.md; abra os outros arquivos só quando a tarefa pedir. "
@@ -91,42 +96,76 @@ def envia(pane, texto, *, exigir_parado=False, confirma=None):
     antes = tela(pane)
     if not claude_vivo(pane) or not (parado(antes) if exigir_parado else livre(antes)):
         return "o painel deixou de estar livre ou o Claude saiu"
-    if tmux("send-keys", "-t", pane, "-l", texto) is None:
-        return "tmux falhou ao inserir o texto"
-    if not claude_vivo(pane):
-        return "o Claude saiu durante o envio"
+    inseriu = tmux("send-keys", "-t", pane, "-l", texto) is not None
     time.sleep(0.1)  # dá tempo para o Claude desenhar o texto na caixa
-    depois = tela(pane)
-    # A primeira captura pode anteceder uma mudança de caixa ou diálogo.
-    if not eco_do_envio(depois, texto) or not claude_vivo(pane) or not eco_do_envio(tela(pane), texto):
-        return "painel indisponível, com diálogo ou texto diferente durante o envio"
-    if confirma and not confirma():
-        return "transcrição ou registro mudou durante o envio"
-    if tmux("send-keys", "-t", pane, "Enter") is None:
-        return "tmux falhou ao enviar Enter"
-    return None
+    if not inseriu:
+        erro = "tmux falhou ao inserir o texto"
+    elif not eco_do_envio(tela(pane), texto) or not claude_vivo(pane) or not eco_do_envio(tela(pane), texto):
+        erro = "painel indisponível, com diálogo ou texto diferente durante o envio"
+    elif confirma and not confirma():
+        erro = "transcrição ou registro mudou durante o envio"
+    elif confirma and (not claude_vivo(pane) or not eco_do_envio(tela(pane), texto)):
+        erro = "painel indisponível, com diálogo ou texto diferente durante o envio"
+    elif tmux("send-keys", "-t", pane, "Enter") is None:
+        erro = "tmux falhou ao enviar Enter"
+    else:
+        return None
+    limpa_envio(pane, texto)
+    return erro
+
+
+def trechos_da_caixa(t):
+    if dialogo(t):
+        return []
+    linhas = t.splitlines()
+    for i in range(len(linhas) - 1, -1, -1):
+        m = re.match(r"^\s*[❯>] ?(.*)$", linhas[i])
+        if m:
+            if i and re.fullmatch(r"[─━ ]*↑.*[─━ ]+", linhas[i - 1]):
+                return []  # há texto acima da parte visível
+            trechos = [m[1]]
+            for linha in linhas[i + 1:]:
+                if re.fullmatch(r"\s*[─━]+\s*", linha):
+                    break
+                trechos.append(linha.lstrip(" "))
+            return trechos
+    return []
 
 
 def eco_do_envio(t, texto):
-    if dialogo(t):
-        return False
-    linhas = t.splitlines()
-    for i in range(len(linhas) - 1, -1, -1):
-        m = PROMPT.match(linhas[i])
-        if m:
-            resto = texto
-            trechos = [m[1].strip()]
-            for linha in linhas[i + 1:]:
-                trecho = linha.strip(" │|")
-                if not trecho or re.fullmatch(r"[─━]+", trecho):
-                    break
-                trechos.append(trecho)
-            for trecho in trechos:
-                if not resto.startswith(trecho):
-                    return False
-                resto = resto[len(trecho):].lstrip(" ")
-            return bool(trechos[0]) and not resto
-    return False
+    trechos = trechos_da_caixa(t)
+    return bool(trechos and trechos[0]) and "".join("".join(trechos).split()) == "".join(texto.split())
+
+
+def limpa_envio(pane, texto):
+    """Apaga só um eco próprio, verificando a caixa antes de cada tentativa."""
+    for _ in range(5):
+        if not claude_vivo(pane):
+            break
+        trechos = trechos_da_caixa(tela(pane))
+        resto = texto
+        for trecho in trechos:
+            if not trecho or not resto.startswith(trecho):
+                break
+            resto = resto[len(trecho):].removeprefix(" ")
+        else:
+            if trechos and not resto:
+                tmux("send-keys", "-t", pane, "C-u")
+                time.sleep(0.1)
+                continue
+        break
+
+
+def grava_instrucao(destino, texto):
+    """Publica as instruções mascaradas com permissão 0600 em uma única troca."""
+    f = tempfile.NamedTemporaryFile(dir=destino.parent, mode="w", encoding="utf-8", delete=False)
+    tmp = Path(f.name)
+    try:
+        with f:
+            f.write(hook.mascara(texto) + "\n")
+        os.replace(tmp, destino)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def sem_esmaecido(ln):
@@ -769,7 +808,14 @@ def retoma(pane, arq):
         if time.time() - hora <= RETOMADA_MAX:
             aguarda(cwd, None, "retomada: o Claude não está rodando no painel")
     elif nova and ocioso(pane)[0]:
-        motivo = envia(pane, RETOMADA.format(transcrito=transcrito), exigir_parado=True)
+        pct = p.get("contexto")
+        contexto = f"A sessão anterior chegou a {pct:.0f}% de contexto. " if isinstance(pct, (int, float)) else ""
+        try:
+            grava_instrucao(Path(cwd) / ARQ_RETOMADA, RETOMADA.format(motivo=contexto, transcrito=transcrito))
+        except OSError as erro:
+            aguarda(cwd, None, f"retomada: falha ao gravar {ARQ_RETOMADA} ({type(erro).__name__})")
+            return True
+        motivo = envia(pane, LINHA_RETOMADA, exigir_parado=True)
         if motivo:
             aguarda(cwd, None, f"retomada: {motivo}")
         else:
@@ -833,7 +879,7 @@ def troca(pane, d, st, pct, cwd):
         if continua_valido():
             # Persiste a retomada antes de enviar /clear.
             grava(pendente, {"sid": sid, "hora": time.time(), "cwd": cwd, "transcrito": str(caminho),
-                             "ativos": vivos, "copias": {n: str(c) for n, c in copias.items()}})
+                             "contexto": pct, "ativos": vivos, "copias": {n: str(c) for n, c in copias.items()}})
             erro = envia(pane, "/clear", exigir_parado=True, confirma=continua_valido)
             if erro is None:
                 registro(orq, "troca", pct, "travas conferidas", tarefas=len(set(ID_FILA.findall(conteudo["FILA.md"].decode()))),
@@ -1001,13 +1047,18 @@ def rodada(pane, manual):
         salva_textos(orq, vivos)
     except OSError as erro:
         evento(cwd, "revezamento", f"não gravei .orq/agentes: {erro}")
-    # palavra de diálogo dentro do motivo faria o envio parar antes do Enter
-    porque = DIALOGO.sub("…", motivo or "")[:600]
+    porque = hook.mascara(motivo or "")[:600]
+    instrucao = PEDIDO.format(n=round(pct), cod=cod, motivo=f"Refaça: {porque}. " if porque else "",
+                              pare="PARE tudo que não seja salvar o trabalho e trocar. " if pct >= 75 else "",
+                              ativos=", ".join(f"{v['tipo']} {k}" for k, v in vivos.items()) or "nenhum",
+                              transcrito=d.get("transcript_path") or "indisponível")
+    try:
+        grava_instrucao(Path(cwd) / ARQ_PEDIDO, instrucao)
+    except OSError as erro:
+        return aguarda(cwd, pct, f"pedido de troca: falha ao gravar {ARQ_PEDIDO} ({type(erro).__name__})")
     novo = {**st, "etapa": "enviando", "hora": time.time(), "codigo": cod,
             "sig_estado": assinatura(orq / "estado.md"), "sig_fila": assinatura(orq / "FILA.md"),
-            "pedido": PEDIDO.format(n=round(pct), cod=cod, motivo=f"Refaça: {porque}. " if porque else "",
-                                    pare="PARE tudo que não seja salvar o trabalho e trocar. " if pct >= 75 else "",
-                                    ativos=", ".join(f"{v['tipo']} {k}" for k, v in vivos.items()) or "nenhum")}
+            "pedido": LINHA_PEDIDO.format(cod=cod)}
     for k in ("refazer", "avisou_parado", "espera", "fila_vista", "eventos_vistos", "eventos_cobertos", "relogio"):
         novo.pop(k, None)
     # a FILA de antes do pedido não cobre evento nenhum: só vale o que for salvo depois

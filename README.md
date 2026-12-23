@@ -129,6 +129,8 @@ stateDiagram-v2
 | `orq-revezar mensagens` | Lista as mensagens sem resposta; `<id>... respondida` ou `<id>... <nº da tarefa>` marca |
 | `orq-revezar confere` | Na sessão nova, compara tudo com a cópia |
 
+O pedido e a retomada ficam em `.orq/revezamento-pedido.md` e `.orq/revezamento-retomada.md`, com conteúdo mascarado e permissão 0600. O script grava o arquivo inteiro antes de digitar uma linha curta com o caminho. Se o Enter falhar, o script tenta apagar apenas o próprio texto.
+
 Para limpar a conversa, a transcrição precisa estar legível e a confirmação precisa continuar válida até o envio. Antes de dar Enter, o script confere o texto exibido na caixa do Claude. Falha do tmux, rascunho ou diálogo aberto impedem a conclusão da etapa. As esperas prolongadas ficam registradas em `.orq/revezamentos.jsonl` e geram avisos. `ORQ_REVEZAR=0` desliga só a rodada do `agentes-vigia`; a de 5 s para com `systemctl --user stop orq-revezar`.
 
 **Instalação** (depois do `./install.sh`): copie `systemd/orq-revezar.service` e `systemd/orq-telegram.service` para `~/.config/systemd/user/`, rode `systemctl --user daemon-reload && systemctl --user enable --now orq-revezar.service` e acrescente em `hooks` no `~/.claude/settings.json`:
