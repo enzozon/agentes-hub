@@ -121,6 +121,30 @@ def test_ninguem_livre_fica_na_fila_ate_a_menor_volta(tmp_path):
     assert not (orq / "tarefas" / "t3.aguardando").exists()
 
 
+def test_espera_termina_quando_um_agente_fica_livre_antes_da_cota(tmp_path):
+    bloqueados = {ag: _bloq(AGORA + timedelta(hours=2)) for ag in ("agy2", "codex")}
+    orq = _orq(tmp_path, bloqueados, {"r1": "agy2", "a": "agy", "b": "claude2", "c": "claude"})
+    f = Fakes(orq)
+    assert repassar(orq, "r1", "agy2", "", AGORA, *f.args())[0] == 1
+    for minuto in (1, 2):  # todos ainda ocupados: calado
+        assert repassar(orq, "r1", "agy2", "", AGORA + timedelta(minutes=minuto), *f.args())[0] == 1
+    assert len(f.avisos) == 1 and len(_eventos(orq)) == 1
+    (orq / "tarefas/b.resultado.md").write_text("pronto")  # claude2 livre muito antes da volta da cota
+    assert repassar(orq, "r1", "agy2", "", AGORA + timedelta(minutes=3), *f.args()) == (0, "claude2")
+    assert not (orq / "tarefas/r1.aguardando").exists()
+
+
+def test_espera_vencida_ou_recusada_nao_repete_aviso(tmp_path):
+    orq = _orq(tmp_path, {"codex": _bloq(AGORA + timedelta(minutes=30))}, {"r1": "codex"})
+    f = Fakes(orq, recusa=orq_limite.ORDEM)
+    for minuto in (0, 1, 2):
+        assert repassar(orq, "r1", "codex", "", AGORA + timedelta(minutes=minuto), *f.args())[0] == 1
+    cod, ate = repassar(orq, "r1", "codex", "", AGORA + timedelta(minutes=40), *f.args())
+    assert cod == 1 and int(ate) > (AGORA + timedelta(minutes=40)).timestamp()  # nova espera, calada
+    assert len(f.avisos) == 1 and len(_eventos(orq)) == 1
+    assert (orq / "tarefas/r1.md").read_text(encoding="utf-8").count("Continuação") == 1
+
+
 def test_tarefa_pronta_ou_ja_repassada_nada_faz(tmp_path):
     orq = _orq(tmp_path, {"agy": _bloq(AGORA + timedelta(hours=1))}, {"t4": "codex", "t5": "agy"})
     (orq / "tarefas" / "t5.resultado.md").write_text("ok", encoding="utf-8")

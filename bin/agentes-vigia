@@ -69,7 +69,7 @@ reanima() {
     else
       rm -f "$T/$id.painel-ausente"
     fi
-    # esperando a cota de alguém voltar (ninguém estava livre): tenta de novo; o repassa respeita a hora
+    # esperando a cota de alguém voltar (ninguém estava livre): tenta de novo a cada minuto; o repassa não repete avisos
     if [ -e "$T/$id.aguardando" ]; then repassa "$id" "$ag"; continue; fi
     [ -n "$(find "$T/$id.inicio" -mmin +4 2>/dev/null)" ] || continue
     [ -n "$p" ] || continue

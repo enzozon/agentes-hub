@@ -351,8 +351,7 @@ def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, 
             ate = int(esp.read_text(encoding="utf-8").strip())
         except (OSError, ValueError):
             ate = 0
-        if ate > agora.timestamp():
-            return 1, str(ate)  # ninguém livre ainda: espera a menor volta sem repetir o aviso
+        esperando = esp.exists()  # já avisou: tenta de novo a cada chamada, sem repetir evento nem aviso
         estado = _ler(orq)
         exc = {autor} | _ocupados(t, ide)
         avisado = False
@@ -368,9 +367,10 @@ def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, 
                 mesmo = novo == de  # a cota do próprio agente voltou: reenvia sem /clear
                 if not mesmo and not avisado:
                     avisado = True
-                    pedido = t / f"{ide}.md"
-                    with pedido.open("a", encoding="utf-8") as f:
-                        f.write(f"\n\n## Continuação (repasse automático)\n{AVISO_REPASSE.format(de=de)}\n")
+                    pedido, aviso = t / f"{ide}.md", AVISO_REPASSE.format(de=de)
+                    if not pedido.read_text(encoding="utf-8").rstrip().endswith(aviso):  # tentativa anterior já escreveu
+                        with pedido.open("a", encoding="utf-8") as f:
+                            f.write(f"\n\n## Continuação (repasse automático)\n{aviso}\n")
                 pendente.unlink(missing_ok=True)  # `de` está sem cota: a dúvida do envio anterior acabou
                 fds = (lk.fileno(), painel.fileno()) if herda_travas else ()
                 if enviar(novo, ide, mesmo, *fds):
@@ -391,9 +391,13 @@ def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, 
                     tmp = ag_arq.with_suffix(".agente.tmp")
                     tmp.write_text(atual + "\n", encoding="utf-8")
                     tmp.replace(ag_arq)
+        if ate > agora.timestamp():
+            return 1, str(ate)
         voltas = [v for ag, e in estado.items() if ag != autor and (v := _dt((e or {}).get("volta"))) and v > agora]
         ate = int(min(voltas).timestamp()) if voltas else int(agora.timestamp()) + 3600
         esp.write_text(str(ate), encoding="utf-8")
+        if esperando:
+            return 1, str(ate)
         hhmm = datetime.fromtimestamp(ate).strftime("%H:%M")
         _evento(orq, "orquestrador", ide, "fallback", f"{ide}: sem provedor livre ({de} bloqueado); espera até {hhmm}")
         notificar(f"{ide}: sem provedor livre até {hhmm}")
