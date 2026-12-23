@@ -37,6 +37,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 # agy2 = Claude via agy (cota Claude da conta Google) · claude2 = conta 2 do Claude; o claude divide a cota com o orquestrador
@@ -495,7 +496,7 @@ def _evento(orq: Path, para: str, tarefa: str, tipo: str, resumo: str, de: str =
 def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, situacao, interromper, notificar, *, herda_travas=False,
              guardar_claude=False) -> tuple[int, str]:
     """Passa <ide> de `de` (sem cota) ao próximo agente livre. Lock por tarefa: orq-wait e vigia juntos
-    repassam uma vez só. enviar(ag, ide, manter) -> bool; situacao(ag) -> situacao_painel; interromper(ag); notificar(msg).
+    repassam uma vez só. enviar(ag, ide, manter) -> bool | "sem-cota"; situacao(ag) -> situacao_painel; interromper(ag); notificar(msg).
     O dono pode ter voltado a trabalhar (429 passageiro): aí a tarefa continua com ele. Sem certeza, espera.
     guardar_claude: a conta 1 está perto do fim, o claude não recebe tarefa de outro."""
     t = orq / "tarefas"
@@ -584,7 +585,8 @@ def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, 
                             f.write(f"\n\n## Continuação (repasse automático)\n{aviso}\n")
                 pendente.unlink(missing_ok=True)  # `de` está sem cota: a dúvida do envio anterior acabou
                 fds = (lk.fileno(), painel.fileno()) if herda_travas else ()
-                if enviar(novo, ide, mesmo, *fds):
+                envio = enviar(novo, ide, mesmo, *fds)
+                if envio is True:
                     esp.unlink(missing_ok=True)
                     if not mesmo:
                         saiu_do_antigo()
@@ -602,6 +604,12 @@ def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, 
                     tmp = ag_arq.with_suffix(".agente.tmp")
                     tmp.write_text(atual + "\n", encoding="utf-8")
                     tmp.replace(ag_arq)
+                if mesmo and envio == "sem-cota":
+                    # A janela de 5 h ainda impede o envio. O dono pode acordar sozinho:
+                    # mantenha a tarefa com ele e deixe o vigia tentar na próxima rodada.
+                    ate = max(ate, int(agora.timestamp()) + 60)
+                    esp.write_text(str(ate), encoding="utf-8")
+                    return 1, str(ate)
                 if mesmo:  # tem cota e não aceitou: pode ter retomado sozinho. Outro agente aqui seriam dois no worktree
                     esp.unlink(missing_ok=True)
                     return 3, atual
@@ -650,9 +658,10 @@ def _repassar_cli(orq: Path, argv: list[str], agora: datetime) -> int:
     def opt(nome: str) -> str:
         return argv[argv.index(nome) + 1] if nome in argv and argv.index(nome) + 1 < len(argv) else ""
 
-    def enviar(ag: str, ide: str, manter: bool, tarefa_fd: int, painel_fd: int) -> bool:
+    def enviar(ag: str, ide: str, manter: bool, tarefa_fd: int, painel_fd: int) -> bool | Literal["sem-cota"]:
         extra = ["--manter-contexto"] if manter else ["--nivel", "pesado"] if pedido_da_tarefa(orq / "tarefas", ide).critica else []
-        return roda_orq_task(orq, ag, ide, extra, (tarefa_fd, painel_fd), "repasse") == 0
+        codigo = roda_orq_task(orq, ag, ide, extra, (tarefa_fd, painel_fd), "repasse")
+        return "sem-cota" if codigo == 3 else codigo == 0
 
     def painel(ag: str) -> str:
         sessao = os.environ.get("ORQ_SESSION", "crm-dev")

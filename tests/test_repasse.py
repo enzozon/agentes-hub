@@ -480,3 +480,24 @@ def test_nivel_invalido_avisa_o_erro_real_uma_vez(tmp_path):
     for minuto in (0, 2, 4):
         assert repassar(orq, "r1", "codex", "", AGORA + timedelta(minutes=minuto), *f.args())[0] == 1
     assert f.envios == [] and len(f.avisos) == 1 and "nível inválido 'enorme'" in f.avisos[0]
+
+
+@pytest.mark.parametrize(("codigo_envio", "codigo_repasse"), [(3, 1), (1, 3)])
+def test_retorno_por_cota_do_proprio_dono_preserva_espera(tmp_path, monkeypatch, capsys, codigo_envio, codigo_repasse):
+    orq = _orq(tmp_path, {"codex": _bloq(AGORA - timedelta(minutes=1))}, {"r1": "codex"})
+    espera = orq / "tarefas/r1.aguardando"
+    espera.write_text(str(int(AGORA.timestamp()) - 60))
+
+    def enviar(orq, ag, ide, extra, fds, origem):
+        assert (ag, ide, extra, origem) == ("codex", "r1", ["--manter-contexto"], "repasse")
+        return codigo_envio
+
+    monkeypatch.setattr(orq_limite, "roda_orq_task", enviar)
+    monkeypatch.setattr(orq_limite, "uso_conta1", lambda agora: None)
+    monkeypatch.setattr(orq_limite.subprocess, "run",
+                        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "%2 codex\n", ""))
+    assert orq_limite._repassar_cli(orq, ["repassa", "r1", "--de", "codex"], AGORA) == codigo_repasse
+    assert espera.exists() == (codigo_envio == 3)
+    if codigo_envio == 3:
+        assert int(espera.read_text()) > AGORA.timestamp()
+        assert capsys.readouterr().out.strip() == espera.read_text()
