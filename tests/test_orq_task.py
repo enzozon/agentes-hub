@@ -22,6 +22,10 @@ case "$1" in
 list-panes) echo "%2 $AGENTE";;
 display-message) echo "$PROCESSO";;
 capture-pane) if [ -e digitado ] && [ "$MODO" = ok ]; then echo 'Working (esc to interrupt)'
+  elif [[ "$MODO" = agy-* ]]; then
+    echo '> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)'
+    if [ "$MODO" = agy-permissao ]; then echo 'Approve this command?'; fi
+    if [ -e digitado ]; then echo 'esc to cancel'; fi
   elif [ "$MODO" = iniciando ]; then echo iniciando
   elif [ "$MODO" = rascunho ]; then echo '› texto do Enzo'
   elif [ "$MODO" = cursor ] && [ ! -e digitado ]; then printf '› \033[7mA\033[0;2mlguma sugestão\033[0m\n'
@@ -273,3 +277,12 @@ esac""")
     nova = f"{prefixo}claude {args}"
     esperado = f"{prefixo}claude --resume {certo} {args} || {nova}" if com_conversa else nova
     assert (tmp_path / "teclas").read_text().splitlines() == [esperado]
+
+
+@pytest.mark.parametrize("agente", ["agy", "agy2"])
+@pytest.mark.parametrize(("modo", "codigo"), [("agy-dica", 0), ("agy-permissao", 1)])
+def test_dica_do_agy_nao_e_permissao(entrega, agente, modo, codigo):
+    tarefas, envia = entrega
+    resultado = envia(modo, agente=agente, processo="agy")
+    assert resultado.returncode == codigo, resultado.stderr
+    assert (tarefas.parent.parent / "teclas").exists() == (codigo == 0)

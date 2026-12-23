@@ -77,13 +77,19 @@ for a in "$D"/tarefas/*.agente; do
 done
 orq_limite limpa "$AG" --orq "$D" || true
 pronto_re() { case "$AG" in codex) echo '^›[[:space:]]*(Ask Codex.*)?$' ;; claude|claude2) echo '^❯[[:space:]]*(Try ".*)?$' ;; agy|agy2) echo '^>[[:space:]]*$' ;; esac; }
+limpa_dica_agy() {
+  case "$AG" in
+    agy|agy2) sed -E 's/^[[:space:]]*(>[[:space:]]*)?Auto mode: edits & safe commands auto-approved \(shift\+tab to cycle\)[[:space:]]*$/\1/' ;;
+    *) cat ;;
+  esac
+}
 espera_pronto() { # até 20 s pelo prompt vazio do agente
   # sugestão esmaecida (\e[2m), com ou sem o cursor em vídeo reverso (\e[7m) na 1ª letra, conta como campo vazio; o Claude põe um espaço inseparável depois do ❯
   local _ cru tela vazio cor=$'\x1b\\[[0-9;]*m' fraco=$'(\x1b\\[(0;)?7m[^\x1b]{1,4}(\x1b\\[(0|27)?m)?)?\x1b\\[([01];|27;)?2m[^\x1b]*' nbsp=$'\xc2\xa0'
   for _ in $(seq 1 40); do
     cru="$(tmux capture-pane -e -p -t "$P")" || return 1
-    tela="$(LC_ALL=C sed -E "s/$cor//g; s/$nbsp/ /g; /^[[:space:]]*\$/d" <<<"$cru" | tail -15)"
-    vazio="$(LC_ALL=C sed -E "s/$fraco//g; s/$cor//g; s/$nbsp/ /g; /^[[:space:]]*\$/d" <<<"$cru" | tail -15)"
+    tela="$(LC_ALL=C sed -E "s/$cor//g; s/$nbsp/ /g; /^[[:space:]]*\$/d" <<<"$cru" | limpa_dica_agy | tail -15)"
+    vazio="$(LC_ALL=C sed -E "s/$fraco//g; s/$cor//g; s/$nbsp/ /g; /^[[:space:]]*\$/d" <<<"$cru" | limpa_dica_agy | tail -15)"
     if ! grep -qiE "$(ocupado_re)|do you want|allow once|approve|yes, and" <<<"$tela" &&
        grep -qE "$(pronto_re)" <<<"$vazio"; then return 0; fi; sleep 0.5
   done; echo "orq-task: prompt do $AG indisponível" >&2; return 1
@@ -103,7 +109,7 @@ envia() { # envia o texto e confirma que o agente começou; senão, Enter de nov
   # que fica sempre nas últimas linhas do campo de entrada; a prova de envio é o indicador de "trabalhando".
   for _ in $(seq 1 15); do # o codex leva mais de 12 s para mostrar que começou
     sleep 2
-    tela="$(tmux capture-pane -p -t "$P" | { grep -v '^[[:space:]]*$' || true; } | tail -15)"
+    tela="$(tmux capture-pane -p -t "$P" | { grep -v '^[[:space:]]*$' || true; } | limpa_dica_agy | tail -15)"
     [ -s "$R" ] && return 0
     grep -qiE 'do you want|allow once|approve|yes, and' <<<"$tela" && break
     grep -qE "$(ocupado_re)" <<<"$tela" && return 0
