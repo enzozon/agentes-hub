@@ -36,4 +36,11 @@ if [ "${AGENTES_HUB_ESPELHO:-0}" = 1 ]; then
 else
   git -C "$ROOT" config --unset core.hooksPath 2>/dev/null || true
 fi
+# Units do usuário para revezamento e avisos; os segredos ficam com o serviço.
+UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+mkdir -p "$UNIT_DIR"
+install -m 0644 "$ROOT/systemd/orq-revezar.service" "$ROOT/systemd/orq-telegram.service" "$UNIT_DIR/"
+systemctl --user daemon-reload
+systemctl --user enable --now orq-telegram.service orq-revezar.service
+
 echo "agentes-hub instalado."

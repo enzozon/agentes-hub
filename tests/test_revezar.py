@@ -24,7 +24,17 @@ case "$1" in
       *"-l Sessão nova"*) etapa=retomada ;;
       *"-l [revezamento]"*) etapa=pedido ;;
       *" Enter") etapa=enter ;;
+      *" C-u") etapa=limpa ;;
     esac
+    if [[ "$3" == C-u && -f "$FAKE_TELA.entrada" ]]; then
+      mv "$FAKE_TELA.entrada" "$FAKE_TELA"
+      rm -f "$FAKE_TELA.clear"
+    elif [[ "$1" == -t && "$3" == -l ]]; then
+      cp "$FAKE_TELA" "$FAKE_TELA.entrada"
+      printf '❯ %s\\n' "$4" > "$FAKE_TELA"
+    elif [[ "$etapa" == enter && -f "$FAKE_TELA.entrada" ]]; then
+      mv "$FAKE_TELA.entrada" "$FAKE_TELA"
+    fi
     if [[ "${FAKE_DIALOGO_NO_ENVIO:-}" == "$etapa" ]]; then
       printf 'Do you want to proceed?\\n❯ 1. Yes\\n' > "$FAKE_TELA"
     fi
@@ -97,12 +107,13 @@ def _prepara_etapa2(tmp_path, env, home, proj, largura=40):
 
 
 def test_etapa1_dispara_uma_vez(tmp_path):
-    env, home, _ = _ambiente(tmp_path)
+    env, home, proj = _ambiente(tmp_path)
     _roda(env)
     _roda(env)
-    envios = [x for x in _log(tmp_path) if "[revezamento] Contexto em 75%" in x]
+    envios = [x for x in _log(tmp_path) if "[revezamento] Leia" in x]
     assert len(envios) == 1 and _st(home)["etapa"] == "pedido"
     assert "REVEZAR-PRONTO-" in _st(home)["codigo"]
+    assert "Contexto em 75%" in _instrucao_pedido(proj)
 
 
 def test_abaixo_do_limiar_nao_faz_nada(tmp_path):
@@ -111,15 +122,16 @@ def test_abaixo_do_limiar_nao_faz_nada(tmp_path):
     assert _log(tmp_path) == []
 
 
-def test_sem_mtime_novo_nao_reabre(tmp_path):
+def test_fila_ausente_nao_reabre(tmp_path):
     env, home, proj = _ambiente(tmp_path)
     (proj / ".orq/estado.md").write_text("x")
     _roda(env)
-    cod = _st(home)["codigo"]
-    (tmp_path / "tela").write_text(f"{cod}\n❯ \n")
+    st = _st(home)
+    _confirma_transcricao(tmp_path, home, st)
+    (tmp_path / "tela").write_text(f"{st['codigo']}\n❯ \n")
     _roda(env)
-    assert _limpou(tmp_path) == 0 and ".orq/estado.md" in _st(home)["pedido"]
-    assert "estado.md não foi atualizado" in _st(home)["pedido"]
+    assert _limpou(tmp_path) == 0
+    assert "FILA.md não existe" in _instrucao_pedido(proj)
 
 
 def test_caixa_de_permissao_nao_envia(tmp_path):
@@ -137,11 +149,11 @@ def test_ocupado_ou_rascunho_nao_envia(tmp_path):
         assert _log(tp) == []
 
 
-def test_tela_mudando_entre_capturas_nao_envia(tmp_path):
+def test_conversa_mudando_entre_capturas_nao_impede_envio(tmp_path):
     env, _, _ = _ambiente(tmp_path)
     (tmp_path / "tela.2").write_text("outra coisa\n❯ \n")
     _roda(env)
-    assert _log(tmp_path) == []
+    assert len(_pedidos(tmp_path)) == 1
 
 
 def test_permissao_na_segunda_captura_nao_envia(tmp_path):
@@ -159,9 +171,17 @@ def _retomadas(tmp_path):
     return [x for x in _log(tmp_path) if "Sessão nova após revezamento" in x]
 
 
+def _confirma_transcricao(tmp_path, home, st):
+    transcrito = tmp_path / "confirmacao.jsonl"
+    snap = home / ".cache/agents-dash/claude/s1.json"
+    snap.write_text(json.dumps({**json.loads(snap.read_text()), "transcript_path": str(transcrito)}))
+    transcrito.write_text(_fala({"type": "text", "text": st["codigo"]}))
+
+
 def test_etapa2_limpa_na_mesma_janela_e_retoma_uma_vez(tmp_path):
     env, home, proj = _ambiente(tmp_path)
     st, eco = _prepara_etapa2(tmp_path, env, home, proj)
+    _confirma_transcricao(tmp_path, home, st)
     (tmp_path / "tela").write_text(f"{eco}\n● {st['codigo']}\n❯ \n")
     _roda(env)
     _roda(env)
@@ -176,6 +196,7 @@ def test_etapa2_limpa_na_mesma_janela_e_retoma_uma_vez(tmp_path):
 def test_clear_lento_retoma_na_rodada_seguinte(tmp_path):
     env, home, proj = _ambiente(tmp_path)
     st, eco = _prepara_etapa2(tmp_path, env, home, proj)
+    _confirma_transcricao(tmp_path, home, st)
     (tmp_path / "tela").write_text(f"{eco}\n● {st['codigo']}\n❯ \n")
     _roda({**env, "FAKE_CLEAR_LENTO": "1"})
     assert _limpou(tmp_path) == 1 and _retomadas(tmp_path) == []
@@ -196,6 +217,7 @@ def test_clear_lento_retoma_na_rodada_seguinte(tmp_path):
 def test_clear_que_nao_pegou_recomeca_o_handoff(tmp_path):
     env, home, proj = _ambiente(tmp_path)
     st, eco = _prepara_etapa2(tmp_path, env, home, proj)
+    _confirma_transcricao(tmp_path, home, st)
     (tmp_path / "tela").write_text(f"{eco}\n● {st['codigo']}\n❯ \n")
     _roda({**env, "FAKE_CLEAR_LENTO": "1"})
     pend = home / ".cache/orq-revezar/retomada.json"
@@ -246,13 +268,13 @@ def test_json_corrompido_nao_reenvia(tmp_path):
     d.mkdir(parents=True)
     (d / "s1.json").write_text("{quebrado")
     _roda(env)
-    assert _log(tmp_path) == []
+    assert not _pedidos(tmp_path)
 
 
 def test_sugestao_esmaecida_no_prompt_conta_como_vazio(tmp_path):
     env, home, _ = _ambiente(tmp_path, tela="algo\n\x1b[39m❯\xa0\x1b[2mok, corrige e segue\x1b[0m\n")
     _roda(env)
-    assert any("[revezamento] Contexto em 75%" in x for x in _log(tmp_path)) and _st(home)["etapa"] == "pedido"
+    assert any("[revezamento] Leia" in x for x in _log(tmp_path)) and _st(home)["etapa"] == "pedido"
 
 
 def test_estado_lido_do_projeto_mesmo_com_cwd_em_worktree(tmp_path):
@@ -263,7 +285,8 @@ def test_estado_lido_do_projeto_mesmo_com_cwd_em_worktree(tmp_path):
     snap.write_text(json.dumps(d))
     (proj / ".orq/estado.md").write_text("x")
     st, eco = _prepara_etapa2(tmp_path, env, home, proj)
-    assert st["sig_estado"]
+    assert (proj / ".orq/revezamento-pedido.md").is_file()
+    _confirma_transcricao(tmp_path, home, st)
     (tmp_path / "tela").write_text(f"{eco}\n● {st['codigo']}\n❯ \n")
     _roda(env)
     assert _limpou(tmp_path) == 1
@@ -274,11 +297,15 @@ def _envelhece(home, **campos):
     arq.write_text(json.dumps({**json.loads(arq.read_text()), **campos}))
 
 
+def _instrucao_pedido(proj):
+    return (proj / ".orq/revezamento-pedido.md").read_text()
+
+
 def _pedidos(tmp_path):
-    return [x for x in _log(tmp_path) if "[revezamento] Contexto em" in x]
+    return [x for x in _log(tmp_path) if "[revezamento] Leia" in x]
 
 
-def test_pedido_sem_resposta_e_refeito_com_um_aviso(tmp_path):
+def test_pedido_sem_resposta_refaz_uma_vez_e_para(tmp_path):
     env, home, _ = _ambiente(tmp_path)
     _roda(env)
     antigo = _st(home)["codigo"]
@@ -290,7 +317,9 @@ def test_pedido_sem_resposta_e_refeito_com_um_aviso(tmp_path):
     assert len(_pedidos(tmp_path)) == 2
     _envelhece(home, hora=time.time() - 1801)
     _roda(env)
-    assert _log(tmp_path).count("aviso") == 1
+    assert len(_pedidos(tmp_path)) == 2
+    assert _log(tmp_path).count("aviso") == 2
+    assert "pedido sem confirmação" in _st(home)["parou"]
 
 
 def test_pedido_vencido_e_refeito_apos_contexto_baixar(tmp_path):
@@ -321,7 +350,7 @@ def test_ocupado_ha_10_min_com_rascunho_ou_dialogo_nao_envia(tmp_path):
         _roda(env)
         _envelhece(home, ocupado_desde=time.time() - 601)
         _roda(env)
-        assert _log(tp) == []
+        assert _log(tp) == ["aviso"]
 
 
 def test_dialogo_que_abre_durante_o_envio_nao_recebe_enter(tmp_path):
@@ -365,8 +394,14 @@ def test_confirmacao_vem_da_transcricao(tmp_path):
     transcrito.write_text(codigo + json.dumps({"type": "user", "message": {"content": "espera"}}) + "\n")
     _roda(env)
     assert _limpou(tmp_path) == 0
+    # A mensagem continua na transcrição, com resposta e baixa no registro.
+    registro = proj / ".orq/mensagens.jsonl"
+    mensagem = json.loads(registro.read_text())
+    with registro.open("a") as f:
+        f.write(json.dumps({"id": mensagem["id"], "situacao": "respondida"}) + "\n")
     # código já fora da tela, com uma frase antes, mas na última fala
-    transcrito.write_text(_fala({"type": "text", "text": f"Estado salvo.\n\n{st['codigo']}"}))
+    with transcrito.open("a") as f:
+        f.write(_fala({"type": "text", "text": f"Estado salvo.\n\n{st['codigo']}"}))
     _roda(env)
     assert _limpou(tmp_path) == 1
 
@@ -390,6 +425,7 @@ def test_limiar_configuravel(tmp_path):
 def test_dialogo_durante_clear_ou_retomada_nao_recebe_enter(tmp_path, etapa, enters):
     env, home, proj = _ambiente(tmp_path)
     st, eco = _prepara_etapa2(tmp_path, env, home, proj)
+    _confirma_transcricao(tmp_path, home, st)
     (tmp_path / "tela").write_text(f"{eco}\n● {st['codigo']}\n❯ \n")
     _roda({**env, "FAKE_DIALOGO_NO_ENVIO": etapa})
     _roda(env)
@@ -400,7 +436,7 @@ def test_dialogo_durante_clear_ou_retomada_nao_recebe_enter(tmp_path, etapa, ent
 
 
 @pytest.mark.parametrize(("caso", "motivo"), [
-    ("hora", "FILA.md não foi atualizada depois do pedido"),
+    ("estado", "estado.md não existe"),
     ("evento", "último evento de tarefa"),
     ("id", "não contém a tarefa aberta t1"),
     ("copia", "falha ao copiar"),
@@ -409,9 +445,8 @@ def test_trava_refaz_o_pedido_com_o_motivo(tmp_path, caso, motivo):
     env, home, proj = _ambiente(tmp_path)
     st, eco = _prepara_etapa2(tmp_path, env, home, proj)
     orq = proj / ".orq"
-    if caso == "hora":
-        s = (orq / "FILA.md").stat()
-        _envelhece(home, sig_fila=[s.st_mtime_ns, s.st_size, s.st_ino])  # igual à de quando o pedido saiu
+    if caso == "estado":
+        (orq / "estado.md").unlink()
     elif caso == "evento":
         with (orq / "eventos.jsonl").open("a") as f:
             f.write(json.dumps({"ts": time.time() + 1, "tipo": "envio", "tarefa": "t1"}) + "\n")
@@ -420,10 +455,11 @@ def test_trava_refaz_o_pedido_com_o_motivo(tmp_path, caso, motivo):
         (orq / "FILA.md").write_text("t10 t1-sub prefixo-t1 t1_sub\n")
     elif caso == "copia":
         (orq / "fila-copias").touch()
+    _confirma_transcricao(tmp_path, home, st)
     (tmp_path / "tela").write_text(f"{eco}\n● {st['codigo']}\n❯ \n")
     _roda(env)
     assert _limpou(tmp_path) == 0 and len(_pedidos(tmp_path)) == 2
-    assert motivo in _pedidos(tmp_path)[-1] and motivo in (orq / "eventos.jsonl").read_text()
+    assert motivo in _instrucao_pedido(proj) and motivo in (orq / "eventos.jsonl").read_text()
     assert _log(tmp_path).count("aviso") == 1
 
 
@@ -440,6 +476,7 @@ def test_fila_ignora_tarefa_antiga_concluida_e_evento_do_revezamento(tmp_path):
     (orq / "FILA.md").write_text("- `t1` em andamento\n")
     with (orq / "eventos.jsonl").open("a") as f:
         f.write(json.dumps({"ts": time.time() + 1, "tipo": "revezamento", "tarefa": "t1"}) + "\n")
+    _confirma_transcricao(tmp_path, home, st)
     (tmp_path / "tela").write_text(f"{eco}\n● {st['codigo']}\n❯ \n")
     _roda(env)
     assert _limpou(tmp_path) == 1
@@ -467,6 +504,7 @@ def test_resumo_automatico_no_meio_do_revezamento(tmp_path, confirmou):
 def test_retomada_presa_avisa_uma_vez_e_envia_quando_liberada(tmp_path):
     env, home, proj = _ambiente(tmp_path)
     st, eco = _prepara_etapa2(tmp_path, env, home, proj)
+    _confirma_transcricao(tmp_path, home, st)
     (tmp_path / "tela").write_text(f"{eco}\n● {st['codigo']}\n❯ \n")
     _roda({**env, "ORQ_REVEZAR_TENTATIVAS": "0"})
     pend = home / ".cache/orq-revezar/retomada.json"
@@ -493,6 +531,7 @@ def test_envio_interrompido_volta_a_pedir_com_aviso(tmp_path):
 def test_confirmada_com_painel_ocupado_avisa_uma_vez(tmp_path):
     env, home, proj = _ambiente(tmp_path)
     st, eco = _prepara_etapa2(tmp_path, env, home, proj)
+    _confirma_transcricao(tmp_path, home, st)
     (tmp_path / "tela").write_text(f"{eco}\n● {st['codigo']}\n❯ rascunho\n")
     _envelhece(home, hora=time.time() - 1801)
     _roda(env)
