@@ -18,8 +18,8 @@ if ! tmux has-session -t orq 2>/dev/null || ! tmux has-session -t "$EXEC" 2>/dev
   fi
   exit 0
 fi
-relanca() { # relanca <sessão> <papel> <comando> [nome da conversa do Claude a retomar]
-  local p cmd n f sid c
+relanca() { # relanca <sessão> <papel> <comando> [nome da conversa do Claude a retomar] [pasta da conta do Claude]
+  local p cmd n f sid c conta="${5:+CLAUDE_CONFIG_DIR=$5 }" # fora do <comando>: a 1ª palavra dele é o processo
   p="$(tmux list-panes -s -t "$1" -F '#{pane_id} #{@role}' | awk -v r="$2" '$2==r{print $1; exit}')"; [ -n "$p" ] || return 0
   cmd="$(tmux display-message -p -t "$p" '#{pane_current_command}')"; f="$EST/caido-$2"
   # painel aberto com `bash -c "claude …"`: o tmux informa bash, mas o agente está vivo como filho
@@ -27,8 +27,8 @@ relanca() { # relanca <sessão> <papel> <comando> [nome da conversa do Claude a 
   case "$cmd" in bash|zsh|sh)
     n=$(( $(cat "$f" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$f"
     if [ "$n" -ge 2 ]; then
-      c="$3"
-      if [ -n "${4:-}" ]; then sid="$("$HUB/bin/claude-ultima-sessao" "$4" "$DIR" 2>/dev/null || true)"; c="${sid:+${3/claude/claude --resume $sid} || }$3"; fi
+      c="$conta$3"
+      if [ -n "${4:-}" ]; then sid="$(env ${5:+"CLAUDE_CONFIG_DIR=$5"} "$HUB/bin/claude-ultima-sessao" "$4" "$DIR" 2>/dev/null || true)"; c="${sid:+$conta${3/claude/claude --resume $sid} || }$conta$3"; fi
       tmux send-keys -t "$p" "$c" Enter; rm -f "$f"
       "$HUB/bin/notificar" "Agente reiniciado" "$2 tinha caído; relancei" >/dev/null 2>&1 || true
       "$HUB/bin/erro-registra" vigia aviso "Agente reiniciado: $2 tinha caído; relancei"
@@ -40,6 +40,7 @@ relanca() { # relanca <sessão> <papel> <comando> [nome da conversa do Claude a 
 ab=""; [ -f "$DIR/.orq/ronda.md" ] && [ -f "$HUB/prompts/abertura-orquestrador.txt" ] && ab=" '$(tr -d "'\n" < "$HUB/prompts/abertura-orquestrador.txt")'"   # retomar + recriar a ronda
 relanca orq orquestrador "claude --model opus --append-system-prompt-file $HUB/prompts/orquestrador.md --autocompact 300000 -n orquestrador$ab" orquestrador
 relanca "$EXEC" claude "claude --append-system-prompt-file $HUB/prompts/executor.md --autocompact 300000 -n executor" executor
+relanca "$EXEC" claude2 "claude --append-system-prompt-file $HUB/prompts/executor.md --autocompact 300000 -n executor2" executor2 "$HOME/.claude-conta2"
 relanca "$EXEC" codex codex
 relanca "$EXEC" agy agy
 relanca "$EXEC" agy2 "agy --model ${AGY2_MODELO:-claude-opus-5-5-high}"

@@ -13,6 +13,13 @@ leve = "haiku"
 medio = "sonnet"
 pesado = "opus"
 
+[claude2]
+# Claude Code na conta 2: mesmos níveis do claude.
+comando = "/model {modelo}"
+leve = "haiku"
+medio = "sonnet"
+pesado = "opus"
+
 [codex]
 # Codex TUI: `/model <id> --reasoning=<low|medium|high|xhigh|max|ultra>` troca direto
 # (fonte: codex-rs/tui/src/chatwidget/model_command.rs; ids/descrições em ~/.codex/models_cache.json, codex-cli 0.175).

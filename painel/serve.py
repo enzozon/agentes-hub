@@ -21,7 +21,7 @@ from pathlib import Path
 SKIP = {".obsidian", ".git", ".tools", "raw", ".trash", "node_modules", ".superpowers"}
 ALLOWED = ("ts", "agent", "provider", "action", "path", "query", "text", "score", "task")
 ACTIONS = {"read", "write", "create", "search", "answer", "publish"}
-PROVIDERS = {"claude": "anthropic", "codex": "openai", "agy": "google"}
+PROVIDERS = {"claude": "anthropic", "claude2": "anthropic", "codex": "openai", "agy": "google"}
 # Padrões copiados de claude-config/templates/vaults/tools/lgpd_guard.py (repositório separado; manter iguais).
 # Sem o dígito verificador: qualquer número no formato de CPF é mascarado (mais conservador).
 DOMINIOS_PESSOAIS = "gmail|hotmail|outlook|live|yahoo|icloud|bol|uol|terra|ig"

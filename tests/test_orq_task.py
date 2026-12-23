@@ -19,14 +19,14 @@ def entrega(tmp_path):
         "sleep": "exit 0",
         "tmux": """echo "$*" >> chamadas-tmux
 case "$1" in
-list-panes) echo '%2 codex';;
-display-message) echo codex;;
+list-panes) echo "%2 $AGENTE";;
+display-message) echo "$PROCESSO";;
 capture-pane) if [ -e digitado ] && [ "$MODO" = ok ]; then echo 'Working (esc to interrupt)'
   elif [ "$MODO" = iniciando ]; then echo iniciando
   elif [ "$MODO" = rascunho ]; then echo '› texto do Enzo'
   elif [ "$MODO" = cursor ] && [ ! -e digitado ]; then printf '› \033[7mA\033[0;2mlguma sugestão\033[0m\n'
   elif [ "$MODO" = cursor ]; then echo 'Working (esc to interrupt)'
-  else printf '\033[1m›\033[0m\u00a0\033[2mAlguma sugestão\033[0m\n'; yes '' | head -30; fi;;
+  else printf '\033[1m%s\033[0m\u00a0\033[2mAlguma sugestão\033[0m\n' "$CAMPO"; yes '' | head -30; fi;;
 send-keys) echo "$*" >> teclas; case "$*" in *'[fim:r1]'*) touch digitado;; esac;;
 esac""",
     }.items():
@@ -34,11 +34,12 @@ esac""",
         p.write_text("#!/bin/bash\n" + script)
         p.chmod(0o755)
 
-    def envia(modo, *args):
-        env = {**os.environ, "PATH": f"{tmp_path}:/usr/bin:/bin", "MODO": modo,
+    def envia(modo, *args, agente="codex", processo=None):
+        env = {**os.environ, "PATH": f"{tmp_path}:/usr/bin:/bin", "MODO": modo, "AGENTE": agente,
+               "PROCESSO": processo or agente, "CAMPO": "›" if agente == "codex" else "❯",
                "ORQ_VAULTS": str(tmp_path), "ORQ_SESSION": "teste", "HOME": str(tmp_path),
                "CODEX_HOME": str(tmp_path / ".codex")}
-        return subprocess.run([RAIZ / "bin/orq-task", "codex", "r1", "--manter-contexto", *args],
+        return subprocess.run([RAIZ / "bin/orq-task", agente, "r1", "--manter-contexto", *args],
                               cwd=tmp_path, env=env, capture_output=True)
     return tarefas, envia
 
@@ -180,3 +181,95 @@ def test_erro_inesperado_na_leitura_da_cota_nao_trava(tmp_path, entrega):
     p.write_text('#!/bin/bash\ncase "$*" in *cota-codex*) exit 1;; esac\nexec /usr/bin/python3 "$@"\n')
     p.chmod(0o755)
     assert envia("ok", "--nivel", "pesado").returncode == 0
+
+
+def snapshot_claude(home, conta, uso, reset, nome="s", escrito=0):
+    pasta = home / ".cache/agents-dash/claude"
+    pasta.mkdir(parents=True, exist_ok=True)
+    (pasta / f"{conta}-{nome}.json").write_text(json.dumps({
+        "_account_dir": str(home / conta), "_written_at": escrito,
+        "rate_limits": {"five_hour": {"used_percentage": uso, "resets_at": int(reset.timestamp())}}}))
+
+
+@pytest.mark.parametrize(("processo", "codigo"), [("claude", 0), ("node", 0), ("bash", 1), ("codex", 1)])
+def test_claude2_recebe_tarefa_so_com_o_claude_no_painel(entrega, processo, codigo):
+    tarefas, envia = entrega
+    r = envia("ok", "--nivel", "pesado", agente="claude2", processo=processo)
+    assert r.returncode == codigo, r.stderr
+    if codigo == 0:
+        assert (tarefas / "r1.agente").read_text().strip() == "claude2"
+        assert "/model opus" in (tarefas.parent.parent / "teclas").read_text()
+        assert "cota de 5 h do claude2 indisponível" in r.stderr.decode()
+    else:
+        assert not (tarefas.parent.parent / "teclas").exists()
+
+
+@pytest.mark.parametrize(("conta1", "conta2", "nivel", "codigo"), [
+    (98, 10, "pesado", 0), (0, 51, "pesado", 3), (0, 51, "medio", 0), (0, 81, "medio", 3), (0, 81, "leve", 0),
+])
+def test_cota_do_claude2_usa_so_a_conta_2(tmp_path, entrega, conta1, conta2, nivel, codigo):
+    tarefas, envia = entrega
+    reset = datetime.now(UTC) + timedelta(hours=1)
+    snapshot_claude(tmp_path, ".claude", conta1, reset)
+    snapshot_claude(tmp_path, ".claude-conta2", conta2, reset)
+    # sessão parada: regravou agora um número antigo da mesma janela, e outra ficou na janela anterior
+    snapshot_claude(tmp_path, ".claude-conta2", 1, reset, "parada", escrito=9e9)
+    snapshot_claude(tmp_path, ".claude-conta2", 99, reset - timedelta(hours=5), "ontem", escrito=9e9)
+    r = envia("ok", "--nivel", nivel, agente="claude2", processo="claude")
+    assert r.returncode == codigo, r.stderr
+    if codigo == 3:
+        assert f"claude2 usou {conta2}%" in r.stderr.decode()
+        assert not (tmp_path / "chamadas-tmux").exists() and not (tarefas / "r1.agente").exists()
+
+
+def test_cota_vencida_do_claude2_nao_barra(tmp_path, entrega):
+    _, envia = entrega
+    snapshot_claude(tmp_path, ".claude-conta2", 99, datetime.now(UTC) - timedelta(minutes=1))
+    r = envia("ok", "--nivel", "pesado", agente="claude2", processo="claude")
+    assert r.returncode == 0 and r.stderr == b""
+
+
+@pytest.mark.parametrize(("bloqueado", "livre"), [("claude", "claude2"), ("claude2", "claude")])
+def test_bloqueio_de_uma_conta_nao_barra_a_outra(entrega, bloqueado, livre):
+    tarefas, envia = entrega
+    volta = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+    (tarefas.parent / "limites.json").write_text(json.dumps({bloqueado: {"volta": volta}}))
+    assert envia("ok", agente=bloqueado, processo="claude").returncode == 3
+    assert envia("ok", agente=livre, processo="claude").returncode == 0
+
+
+@pytest.mark.parametrize("com_conversa", [True, False])
+@pytest.mark.parametrize(("papel", "nome", "conta"), [
+    ("claude2", "executor2", ".claude-conta2"), ("claude", "executor", ".claude")])
+def test_vigia_relanca_na_conta_certa_com_resume(tmp_path, papel, nome, conta, com_conversa):
+    est, cache = tmp_path / ".config/agentes-hub", tmp_path / ".cache/agents-dash/claude"
+    est.mkdir(parents=True)
+    cache.mkdir(parents=True)
+    (est / "ultimo-dev").write_text(str(tmp_path))
+    certo = "11111111-0000-4000-8000-000000000000"
+    outra = ".claude" if conta == ".claude-conta2" else ".claude-conta2"
+    conversas = [("22222222-0000-4000-8000-000000000000", outra, 900)] + ([(certo, conta, 100)] if com_conversa else [])
+    for sid, dona, quando in conversas:  # a mais nova é da outra conta: não pode ser retomada
+        transcrito = tmp_path / f"{sid}.jsonl"
+        transcrito.write_text("{}")
+        (cache / f"{sid}.json").write_text(json.dumps({
+            "session_id": sid, "session_name": nome, "cwd": str(tmp_path), "_account_dir": str(tmp_path / dona),
+            "_written_at": quando, "transcript_path": str(transcrito)}))
+    fake = tmp_path / "tmux"
+    fake.write_text(f"""#!/bin/bash
+case "$*" in
+  list-panes*) echo '%9 {papel}';;
+  *pane_current_command*) echo bash;;
+  *pane_pid*) echo 999999999;;
+  send-keys*) echo "$4" >> {tmp_path}/teclas;;
+esac""")
+    fake.chmod(0o755)
+    env = {"HOME": str(tmp_path), "ORQ_REVEZAR": "0", "ORQ_SESSION": "teste", "PATH": f"{tmp_path}:/usr/bin:/bin"}
+    for _ in range(2):  # só na segunda verificação seguida
+        assert not (tmp_path / "teclas").exists()
+        subprocess.run([RAIZ / "bin/agentes-vigia"], cwd=tmp_path, env=env, check=True, capture_output=True)
+    prefixo = f"CLAUDE_CONFIG_DIR={tmp_path}/.claude-conta2 " if papel == "claude2" else ""
+    args = f"--append-system-prompt-file {RAIZ}/prompts/executor.md --autocompact 300000 -n {nome}"
+    nova = f"{prefixo}claude {args}"
+    esperado = f"{prefixo}claude --resume {certo} {args} || {nova}" if com_conversa else nova
+    assert (tmp_path / "teclas").read_text().splitlines() == [esperado]

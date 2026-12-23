@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # tmux-focus <papel> — foca o painel com @role=<papel>: na sessão atual ou, se não houver,
 # na sessão de execução (ORQ_SESSION da sessão atual, padrão crm-dev).
-#   papel: painel | dia | claude | codex | agy | agy2 | logs | orquestrador
+#   papel: painel | dia | claude | codex | agy | agy2 | claude2 | logs | orquestrador
 # painel e dia são janelas em tela cheia (só troca de janela); os outros alternam o zoom.
 set -euo pipefail
-R="${1:?uso: tmux-focus <painel|dia|claude|codex|agy|agy2|logs>}"
+R="${1:?uso: tmux-focus <painel|dia|claude|codex|agy|agy2|claude2|logs>}"
 S="$(tmux display-message -p '#S')"
 achar() { tmux list-panes -s -t "$1" -F '#{pane_id} #{@role}' 2>/dev/null | awk -v r="$R" '$2==r{print $1; exit}' || true; }
 P="$(achar "$S")"

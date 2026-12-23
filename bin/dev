@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # dev [diretório] — abre o ambiente de desenvolvimento em DUAS janelas do Windows Terminal, lado a lado:
 #   esquerda (~40%): ORQUESTRADOR — sessão tmux "orq", o Claude onde você digita
-#   direita  (~60%): crm-dev     — painel ao vivo + executores (claude, codex, agy); só para olhar
+#   direita  (~60%): crm-dev     — painel ao vivo + executores (claude, claude2, codex, agy, agy2); só para olhar
 # Já abertas? Não duplica. Diretório padrão: $CRM_DIR ou ~/code/crm-schmid.
 #   DEV_NOVA=1         inicia uma conversa nova ao criar a sessão orq
 #   DEV_SEM_JANELAS=1  só cria as sessões tmux (sem abrir janelas)

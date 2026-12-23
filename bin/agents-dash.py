@@ -3,13 +3,13 @@
 # requires-python = ">=3.12"
 # dependencies = ["rich>=13", "textual>=8.2,<9"]
 # ///
-"""agents-dash — painel ao vivo do orquestrador e dos executores (claude, codex, agy, agy2).
+"""agents-dash — painel ao vivo do orquestrador e dos executores (claude, claude2, codex, agy, agy2).
 
 Mostra: semáforo, tarefa atual, contexto e última ação de cada agente; cota das contas (com idade do dado
 e reset); fila de tarefas e linha do tempo de mensagens do .orq/; PRs/CI; cards do Project; subagentes.
 Lê só arquivos locais e o gh (cache). Nunca lê credenciais.
 
-Teclas: 1-6 abas · Tab/Shift+Tab · j/k PgUp/PgDn rolam · q sai (Alt+1..4 agentes · Alt+5 logs · Alt+6 dia)
+Teclas: 1-6 abas · Tab/Shift+Tab · j/k PgUp/PgDn rolam · q sai (Alt+1..4 agentes · Alt+7 claude2 · Alt+5 logs · Alt+6 dia)
       (modo --dia: r refaz o resumo)
 Uso: agents-dash [sessão] [--dia]   (padrão: sessão tmux atual, senão crm-dev)
 """
@@ -116,7 +116,8 @@ def bloco_agentes(pn: dict, por_nome: dict, orq: dict, cx: dict, raiz: Path) -> 
     """Cards um embaixo do outro; o texto quebra linha (sem truncar)."""
     cards = []
     limites = orq_limite._ler(raiz / ".orq")
-    for nome, papel, tecla, chave in (("ORQUESTRADOR", "orquestrador", "janela à esquerda", "orquestrador"), ("CLAUDE executor", "claude", "Alt+1", "executor")):
+    for nome, papel, tecla, chave in (("ORQUESTRADOR", "orquestrador", "janela à esquerda", "orquestrador"), ("CLAUDE executor", "claude", "Alt+1", "executor"),
+                                     ("CLAUDE2 executor (conta 2)", "claude2", "Alt+7", "executor2")):
         c = dados_claude(por_nome.get(chave))
         snap = c.get("snap") or {}
         ctx = ctx_pct((snap.get("context_window") or {}).get("total_input_tokens"))
@@ -124,7 +125,7 @@ def bloco_agentes(pn: dict, por_nome: dict, orq: dict, cx: dict, raiz: Path) -> 
         est = semaforo(pane, bool(c.get("rodando")), c.get("mtime"))
         n_and = len([t for t in orq["tarefas"] if t["status"] == "andamento"])
         n_fila = len([t for t in orq["tarefas"] if t["status"] == "fila"])
-        ls = [Text.assemble(("tarefa  ", "grey58"), linha_tarefa(tarefa_atual(orq, "claude")) if papel == "claude" else Text(f"{n_and} em andamento · {n_fila} na fila", style="bold")),
+        ls = [Text.assemble(("tarefa  ", "grey58"), linha_tarefa(tarefa_atual(orq, papel)) if papel != "orquestrador" else Text(f"{n_and} em andamento · {n_fila} na fila", style="bold")),
               Text.assemble(("contexto ", "grey58"), barra(ctx, 12, (70, 85)))]
         ls.append(Text("› " + c["rodando"], style="green3") if c.get("rodando") else Text("› " + (c.get("ultimas") or ["—"])[-1], style="grey62"))
         if not snap:
@@ -134,7 +135,7 @@ def bloco_agentes(pn: dict, por_nome: dict, orq: dict, cx: dict, raiz: Path) -> 
             ls.append(Text("subagentes", style="grey58"))
             for sa in subs:
                 ls.append(Text(f"  {'✓' if sa.get('fim') else '…'} {sa.get('tipo', '?')} · {sa.get('desc', '')}" + (" (terminou)" if sa.get("fim") else ""), style="grey74"))
-        elif papel == "claude":
+        elif papel != "orquestrador":
             ls.append(Text("subagentes: nenhum", style="grey50"))
         sc = sem_cota(papel, orq, limites)
         if sc:
@@ -417,7 +418,7 @@ class Cockpit(App):
                     with TabPane(titulo, id=aba), VerticalScroll():
                         yield Static(id=f"s-{aba}")
         yield Static(" j/k PgUp/PgDn rola · r refaz resumo · Alt+0 painel · q sai" if self.modo == "dia" else
-                     " 1-6 abas · Tab · j/k PgUp/PgDn rola · Alt+1..4 agentes · Alt+5 logs · Alt+6 dia · q sai", id="rod")
+                     " 1-6 abas · Tab · j/k PgUp/PgDn rola · Alt+1..4 agentes · Alt+7 claude2 · Alt+5 logs · Alt+6 dia · q sai", id="rod")
 
     def on_mount(self) -> None:
         self.atualiza()

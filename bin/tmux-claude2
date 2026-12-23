@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# tmux-claude2 [sessão] — acrescenta o painel claude2 (Claude Code na conta 2) a uma sessão de execução já aberta,
+# numa janela nova no fim ("agentes3"), sem tocar nas outras. Já existe? Não faz nada. O tmux-dev também usa este.
+#   TMUX_DEV_NOSTART=1   cria o painel sem iniciar o agente
+# Desfazer: tmux kill-pane -t <painel claude2> (o agentes-vigia não recria painel ausente).
+set -euo pipefail
+S="${1:-${ORQ_SESSION:-crm-dev}}"
+HUB="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+CONTA="$HOME/.claude-conta2"
+PAPEIS="$(tmux list-panes -s -t "=$S" -F '#{@role}' 2>/dev/null)" || { echo "tmux-claude2: a sessão '$S' não está aberta (rode dev)" >&2; exit 1; }
+if grep -qx claude2 <<<"$PAPEIS"; then echo "tmux-claude2: '$S' já tem o painel claude2"; exit 0; fi
+D="$(tmux show-option -qv -t "=$S:" @dev_dir)"
+[ -d "$D" ] || { echo "tmux-claude2: a sessão '$S' não informa a pasta do projeto (@dev_dir)" >&2; exit 1; }
+p=$(tmux new-window -d -t "=$S:" -n agentes3 -c "$D" -P -F '#{pane_id}' -e "ORQ_SESSION=$S")
+tmux set-option -p -t "$p" @role claude2
+if [ "${TMUX_DEV_NOSTART:-0}" != 1 ]; then
+  sid="$(CLAUDE_CONFIG_DIR="$CONTA" "$HUB/bin/claude-ultima-sessao" executor2 "$D" 2>/dev/null || true)"   # retoma a última conversa do claude2
+  # a conta vai no comando: o alias claude2 do .bashrc não vale em script
+  cmd="CLAUDE_CONFIG_DIR=$CONTA claude"; args="--append-system-prompt-file $HUB/prompts/executor.md --autocompact 300000 -n executor2"
+  tmux send-keys -t "$p" "${sid:+$cmd --resume $sid $args || }$cmd $args" Enter
+fi
+echo "tmux-claude2: painel claude2 criado em '$S' ($p)"
