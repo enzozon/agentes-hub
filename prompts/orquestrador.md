@@ -25,6 +25,31 @@ Você é o orquestrador do desenvolvimento. O usuário fala **só com você**, n
 ## Pedido de tarefa (`.orq/tarefas/<id>.md`)
 Curto e autocontido (até ~40 linhas): `# <título>` na primeira linha; contexto mínimo; **caminho absoluto do worktree** (`<repo>/.worktrees/<id>`, branch `feat/<issue>-<slug>-<id>`); arquivos permitidos; critério de pronto; comando de teste; "não altere nada fora destes arquivos"; "faça commit na branch do worktree; nunca push"; "nunca leia .env* nem ~/.config/secrets".
 
+## Fila de prontas (distribuição pelo vigia)
+Escreva os pedidos com antecedência e mantenha pelo menos um pronto por agente, além do que está em andamento. Com `ORQ_DISTRIBUIR=1`, o vigia os entrega sozinho a quem estiver livre e com cota. Cabeçalho logo abaixo do título, terminado por uma linha em branco:
+
+```markdown
+# <título>
+pronta: sim
+agentes: codex, claude2
+critica: nao
+commit: sim
+frente: justos
+depende: t083
+autor: codex
+nivel: medio
+
+Contexto, worktree, arquivos, critério de pronto...
+```
+
+- Obrigatórias: `pronta`, `agentes`, `critica`, `commit`, `frente`. `autor:` é obrigatório em revisão (quem implementou). Um nome só em `agentes:` usa as reservas padrão.
+- Tarefa que só um agente pode fazer, ou que precisa do seu olhar antes de sair: não marque `pronta`; envie com `orq-task`.
+- Registre a tarefa na FILA **antes** de marcar `pronta: sim`. Sem isso, a troca de sessão espera.
+- Depois da revisão e do merge: `touch .orq/tarefas/<id>.mesclada`. Nunca antes: é o que libera quem depende dela.
+- Em cada ronda: `orq-status`, `~/code/agentes-hub/bin/orq_fila.py mostra` e `orq-wait <id>` para as tarefas que o vigia enviou. Antes de enviar à mão, confira se ele já não enviou.
+- `orq-wait` com 125: a tarefa parou depois de 2 repasses. Veja o worktree, escolha o agente e reenvie.
+- Regras completas e como ligar e desligar: `docs/comandos-orquestrador.md`, seção Distribuição automática.
+
 ## Revisão de PR pelo codex (toda PR, antes do merge)
 Depois do `ci` verde, mande `orq-task codex <id>-rev` com o modelo `prompts/modelo-revisao-pr.md` (número do PR, worktree da branch, base `main`). O codex:
 - corrige sozinho o que for **pequeno e óbvio** (≤ ~20 linhas, sem regra de negócio, sem segurança/RLS/migração), com commit na branch do worktree;

@@ -63,16 +63,75 @@ Você digita **só na janela do Orquestrador** (esquerda). A janela `crm-dev` (d
 
 ## Limite de cota e fallback
 - Quem detecta: o `agentes-vigia` (a cada 1 min, mesmo sem ninguém num `orq-wait`) e o `orq-wait` (a cada ~30 s). Mensagem de cota esgotada (Claude Code, Codex, agy/Gemini) → grava `.orq/limites.json` com a hora de volta (de "Resets in 3h8m", "resets at 5pm", "try again at 2:06 PM"; sem hora na mensagem: +60 min), evento `limite` e linha no daily log do DevVault (seção *Limites dos provedores (orq)*).
-- Os dois chamam o mesmo código: `bin/orq_limite.py repassa <id> --de <agente> [--autor a]`. A tarefa passa ao próximo agente **livre** (sem cota bloqueada e sem outra tarefa em andamento; ordem codex → agy → agy2 → claude2 → claude; nunca para quem implementou, se houver `.orq/tarefas/<id>.autor`). O pedido ganha a seção *Continuação (repasse automático)* ("o agente X parou sem cota; confira `git status`/`git log` e termine"), o painel do antigo recebe Escape + `/clear`, evento `fallback` e `notificar`.
-- Lock por tarefa (`.orq/tarefas/<id>.repasse.lock`): vigia e `orq-wait` juntos repassam uma vez só; quem chega depois vê o `.agente` já trocado e não faz nada (código 3).
-- Ninguém livre: evento, aviso do Windows e a tarefa fica em `.orq/tarefas/<id>.aguardando` (epoch da menor volta). Vigia/`orq-wait` tentam de novo depois dessa hora; se a cota do próprio agente voltou, reenvia a ele com `--manter-contexto`.
+- Os dois chamam o mesmo código: `bin/orq_limite.py repassa <id> --de <agente> [--autor a]`. A tarefa passa ao próximo agente **livre** (sem cota bloqueada e sem outra tarefa em andamento; ordem codex → agy → agy2 → claude2 → claude; o claude não entra a partir de 80% das 5 h da conta 1; nunca para quem implementou, se houver `autor:` no pedido ou `.orq/tarefas/<id>.autor`). Pedido com `agentes:`, `critica:` ou `commit:` no cabeçalho segue essas regras também no repasse. O pedido ganha a seção *Continuação (repasse automático)* ("o agente X parou sem cota; confira `git status`/`git log` e termine"), o painel do antigo recebe Escape + `/clear`, evento `fallback` e `notificar`.
+- No máximo 2 repasses por tarefa. No terceiro ela para (`.orq/tarefas/<id>.repasse-limite`), sai evento, aviso do Windows e Telegram, e o `orq-wait` termina com 125. Para seguir, reenvie com `orq-task <agente> <id>`, que zera a conta.
+- Lock por tarefa (`.orq/tarefas/<id>.envio.lock`): vigia e `orq-wait` juntos repassam uma vez só; quem chega depois vê o `.agente` já trocado e não faz nada (código 3).
+- Ninguém livre: evento, aviso do Windows e a tarefa fica em `.orq/tarefas/<id>.aguardando` (epoch da menor volta). Vigia/`orq-wait` tentam de novo a cada verificação, sem repetir avisos: o primeiro agente permitido que ficar livre recebe, mesmo antes dessa hora. Se a cota do próprio agente voltou, ele tem preferência e recebe com `--manter-contexto`.
 - Painel (`agents-dash`): agente bloqueado aparece como "sem cota até HH:MM" (não "trabalhando"); a tarefa dele, como "aguardando cota" ou "repassada → Y".
 - **Contas do Claude:** `claude` divide a cota com o orquestrador (conta 1); `claude2` usa só a conta 2 (`~/.claude-conta2`). O bloqueio de um não bloqueia o outro.
 - Antes de enviar a codex ou claude2, o `orq-task` confere a janela de 5 h: acima de 50% recusa `pesado`; acima de 80%, só aceita `leve`.
 - `orq-task` recusa (código 3) agente sem cota. Consultas: `bin/orq_limite.py livre [--excluir a,b]` · `bin/orq_limite.py status <agente>`.
 
+## Distribuição automática
+O `agentes-vigia` entrega as tarefas prontas aos agentes livres, a cada minuto e sem gastar IA. **Nasce desligada.**
+
+| Para | Comando |
+|---|---|
+| Ligar | `systemctl --user set-environment ORQ_DISTRIBUIR=1` (vale na próxima rodada, até reiniciar o WSL) |
+| Ligar também depois de reiniciar | `mkdir -p ~/.config/environment.d && echo ORQ_DISTRIBUIR=1 > ~/.config/environment.d/orq.conf` |
+| Desligar | `systemctl --user unset-environment ORQ_DISTRIBUIR; rm -f ~/.config/environment.d/orq.conf` |
+| Ver a fila e o que segura cada tarefa | `~/code/agentes-hub/bin/orq_fila.py mostra` (não envia nada) |
+
+Desligar não interrompe o que já foi enviado.
+
+**Cabeçalho.** Fica logo abaixo do título, sem linha em branco no meio, e termina na primeira linha em branco:
+
+```markdown
+# <título>
+pronta: sim
+agentes: codex, claude2
+critica: nao
+commit: sim
+frente: justos
+depende: t083
+autor: codex
+nivel: medio
+
+Contexto, worktree, arquivos, critério de pronto...
+```
+
+| Chave | Valor |
+|---|---|
+| `pronta` | `sim` libera a distribuição. Sem ela, a tarefa nunca sai sozinha. Só marque quando o pedido estiver completo |
+| `agentes` | Preferido e reservas, em ordem. Um nome só usa as reservas padrão: codex → claude2 → claude; claude → claude2 → codex; claude2 → claude → codex. O agy e o agy2 não têm reserva padrão |
+| `critica` | `sim` = só claude, claude2 ou codex, sempre no nível pesado |
+| `commit` | O agy2 só recebe `nao` |
+| `frente` | Uma tarefa por frente ao mesmo tempo. Vale também em tarefa enviada à mão, se o pedido tiver `frente:` |
+| `depende` | Opcional. Ids separados por vírgula |
+| `autor` | Obrigatório em revisão. Quem implementou nunca recebe; se mais de um agente mexeu, liste todos. Trabalho seu: `orquestrador` |
+| `nivel` | Opcional, como nas outras tarefas |
+
+`pronta`, `agentes`, `critica`, `commit` e `frente` são obrigatórias. Chave desconhecida, repetida ou inválida segura a tarefa, com um aviso.
+
+**Depois do merge:** `touch .orq/tarefas/<id>.mesclada`. Só isso libera quem tem `depende: <id>`; a entrega não libera.
+
+**Ordem e escolha:**
+- Sai primeiro o pedido com data de alteração mais antiga. Para mandar um para o fim, `touch .orq/tarefas/<id>.md`.
+- Preferido sem cota: vai à primeira reserva livre, a não ser que a cota volte em até 15 minutos. A janela de 5 h conta como no `orq-task` (pesado só até 50%).
+- Preferido ocupado ou com o painel indisponível: a reserva pega, se não tiver tarefa própria pronta para sair.
+- O claude para de receber a partir de 80% das 5 h da conta 1. Com a conta 1 esgotada, codex e claude2 continuam.
+- No máximo 4 executores, e nada novo com menos de 1,5 GB disponível (`ORQ_MEM_MIN_GB`).
+- Envio sem confirmação conta como entregue e nunca vai a outro agente.
+- O vigia não aprova permissão, não mescla e não publica.
+
+**Onde aparece:** evento `distribuicao` ("tarefa: de quem → para quem · motivo") e linha no alto da aba Agentes. O Telegram avisa só no repasse de tarefa já começada, na parada depois de 2 repasses e quando todos estão parados há 3 minutos com tarefa na fila.
+
+**Reenvio à mão:** se o vigia já enviou a tarefa, o `orq-task` recusa mandá-la a outro agente. Para trocar, pare o agente atual, apague `.orq/tarefas/<id>.vigia` e envie de novo.
+
+**Troca de sessão:** o envio do vigia não anula a confirmação da troca. A tarefa entra no `estado.md` ("enviada pelo vigia: <id> | agente: ...") e precisa estar na FILA, como qualquer tarefa aberta.
+
 ## Avisos
 Quando precisar de você (spec/merge de tarefa crítica, permissão fora do worktree, teste falhando 3 vezes, cota acabando), o Orquestrador manda um **aviso do Windows** (`notificar`) e registra na linha do tempo.
 
 ## Arquivos (`<repo>/.orq/`, fora do git)
-`tarefas/<id>.md` (pedido) · `tarefas/<id>.resultado.md` (resposta ≤ 30 linhas) · `eventos.jsonl` (linha do tempo).
+`tarefas/<id>.md` (pedido) · `tarefas/<id>.resultado.md` (resposta ≤ 30 linhas) · `tarefas/<id>.mesclada` (merge feito) · `eventos.jsonl` (linha do tempo) · `distribuicao.json` (última rodada do vigia).

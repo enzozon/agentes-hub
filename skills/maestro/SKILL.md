@@ -65,6 +65,7 @@ Tarefa crítica: rode `/codex:adversarial-review` sobre a spec e o plano (uma ro
   - `agy-wait <Tn> [timeout]` → espera `.tasks/<Tn>.done` (exit 124 = timeout: avise o usuário e olhe o painel).
   - Nunca use modo headless do agy nem a skill `agy-delegate`.
 - **agy2** e **claude2:** `orq-task <agy2|claude2> <id>` / `orq-wait <id>` (protocolo `.orq/`, igual aos outros executores).
+- **Distribuição pelo vigia** (se ligada, `ORQ_DISTRIBUIR=1`): pedido em `.orq/tarefas/<id>.md` com `pronta: sim`, `agentes:`, `critica:`, `commit:` e `frente:` logo abaixo do título sai sozinho para um agente livre; `depende:` e `autor:` quando couber. Depois do merge, `touch .orq/tarefas/<id>.mesclada`.
 - Toda instrução delegada é autocontida: contexto, caminho absoluto do worktree, arquivos permitidos, critério de pronto, comando de teste e "não altere nada fora destes arquivos".
 - No máximo 4 executores ativos ao mesmo tempo, entre claude, claude2, codex, agy e agy2 (um por painel; o limite é a memória).
 - Enquanto eles trabalham, você faz a parte difícil.
