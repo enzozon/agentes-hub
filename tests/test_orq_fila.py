@@ -374,6 +374,7 @@ def test_mostra_explica_a_espera_sem_enviar(orq, ambiente):
 # ---------------------------------------------------------------- avisos e painel
 def test_todos_parados_avisa_uma_vez_por_telegram(orq):
     poe(orq, "a", depende="z")
+    (orq / "tarefas/z.md").write_text("# z\n")
     tg, ent = [], Entregador(orq)
     for minuto in range(6):
         roda(orq, ent, telegramas=tg, agora=em(minuto))
@@ -399,6 +400,30 @@ def test_cabecalho_errado_avisa_uma_vez(orq):
     for _ in range(3):
         assert roda(orq, Entregador(orq), avisos) == []
     assert len(avisos) == 1 and "critica" in avisos[0] and len(eventos(orq)) == 1
+
+
+def test_dependencia_errada_ou_cancelada_avisa_uma_vez_sem_cancelar(orq):
+    poe(orq, "a", depende="t99, velha, boa")
+    for ide in ("velha", "boa"):
+        (orq / "tarefas" / f"{ide}.md").write_text("# x\n")
+    (orq / "tarefas/velha.cancelada").touch()
+    avisos, ent = [], Entregador(orq)
+    for _ in range(3):
+        assert roda(orq, ent, avisos) == []
+    assert len(avisos) == 1 == len(eventos(orq)) and "t99 (não existe), velha (cancelada)" in avisos[0] and "boa" not in avisos[0]
+    assert not (orq / "tarefas/a.cancelada").exists()
+    for ide in ("t99", "velha", "boa"):
+        (orq / "tarefas" / f"{ide}.mesclada").touch()
+    assert roda(orq, ent, avisos) == [("a", "codex")] and len(avisos) == 1
+
+
+def test_notificar_escapa_aspas_curvas_para_o_powershell(tmp_path):
+    falso = tmp_path / "powershell.exe"
+    falso.write_text(f'#!/bin/bash\nprintf %s "$3" > {tmp_path}/ps\n')
+    falso.chmod(0o755)
+    subprocess.run([RAIZ / "bin/notificar", "x", "a ‘b’ ‚c‛ 'd' “e” é"], cwd=tmp_path, check=True,
+                   env={"PATH": f"{tmp_path}:/usr/bin:/bin", "LC_ALL": "C"})
+    assert "<text>a ‘‘b’’ ‚‚c‛‛ ''d'' “e” é</text>" in (tmp_path / "ps").read_text()
 
 
 def test_painel_mostra_a_distribuicao(orq):

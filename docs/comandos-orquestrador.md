@@ -108,7 +108,7 @@ Contexto, worktree, arquivos, critério de pronto...
 | `critica` | `sim` = só claude, claude2 ou codex, sempre no nível pesado |
 | `commit` | O agy2 só recebe `nao` |
 | `frente` | Uma tarefa por frente ao mesmo tempo. Vale também em tarefa enviada à mão, se o pedido tiver `frente:` |
-| `depende` | Opcional. Ids separados por vírgula |
+| `depende` | Opcional. Ids separados por vírgula. Id que não existe ou tarefa cancelada: sai um aviso só, e a tarefa continua esperando |
 | `autor` | Obrigatório em revisão. Quem implementou nunca recebe; se mais de um agente mexeu, liste todos. Trabalho seu: `orquestrador` |
 | `nivel` | Opcional: `leve`, `medio` ou `pesado`, sem mais nada na linha. Outro valor segura a tarefa, e o `orq-task` a recusa |
 
@@ -118,7 +118,7 @@ Contexto, worktree, arquivos, critério de pronto...
 
 **Ordem e escolha:**
 - Sai primeiro o pedido com data de alteração mais antiga. Para mandar um para o fim, `touch .orq/tarefas/<id>.md`.
-- Preferido sem cota: vai à primeira reserva livre, a não ser que a cota volte em até 15 minutos. A janela de 5 h conta como no `orq-task` (pesado só até 50%).
+- Preferido sem cota: vai à primeira reserva livre, a não ser que a cota volte em até 15 minutos. Para codex e claude2, a janela de 5 h conta como no `orq-task` (pesado só até 50%). O claude não tem esse corte: recebe qualquer nível até 80% das 5 h (item abaixo), e a semana dele pode ir até 100%.
 - Preferido ocupado ou com o painel indisponível: a reserva pega, se não tiver tarefa própria pronta para sair.
 - O claude para de receber a partir de 80% das 5 h da conta 1. Com a conta 1 esgotada, codex e claude2 continuam.
 - No máximo 4 executores, e nada novo com menos de 1,5 GB disponível (`ORQ_MEM_MIN_GB`).

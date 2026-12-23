@@ -2,7 +2,8 @@
 # notificar "<título>" "<mensagem>" — aviso do Windows (canto da tela, com som). Sem módulos extras.
 set -uo pipefail
 T="${1:-Orquestrador}"; M="${2:-precisa de você}"
-esc() { printf '%s' "$1" | sed "s/&/\&amp;/g; s/'/''/g; s/</\&lt;/g; s/>/\&gt;/g"; }
+# o PowerShell trata as aspas simples curvas (U+2018 a U+201B) como a reta: dobrar todas
+esc() { printf '%s' "$1" | sed -E "s/&/\&amp;/g; s/('|‘|’|‚|‛)/&&/g; s/</\&lt;/g; s/>/\&gt;/g"; }
 PS="[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime] > \$null;
 [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType=WindowsRuntime] > \$null;
 \$x = New-Object Windows.Data.Xml.Dom.XmlDocument;

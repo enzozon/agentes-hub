@@ -169,6 +169,13 @@ def com_tarefas(base: Estado, t: Path, fora: set[str], meu: Envio | None = None)
                    frentes={fr for ide in em_curso if (fr := pedido_da_tarefa(t, ide).frente)})
 
 
+def dependencia_presa(p: Pedido, est: Estado, t: Path) -> str:
+    """Dependência que ninguém vai mesclar: id que não existe ou tarefa cancelada."""
+    ruins = [f"{d} ({'cancelada' if _existe(t, d, '.cancelada') else 'não existe'})" for d in p.depende
+             if d not in est.mescladas and (_existe(t, d, ".cancelada") or not _existe(t, d, ".md"))]
+    return "depende de " + ", ".join(ruins) if ruins else ""
+
+
 def espera(p: Pedido, est: Estado) -> str:
     """Por que a tarefa continua na fila."""
     if motivo := impedimento(p, est):
@@ -212,15 +219,17 @@ def _registra(orq: Path, est: Estado, prontas: list[Pedido], feitos: list[Envio]
         antes = {}
     agora = est.agora.timestamp()
     agora_dict = {"ts": agora, "prontas": [{"id": p.id, "espera": espera(p, est)} for p in prontas], "ultimo": antes.get("ultimo"),
-                  "invalidas": {p.id: "; ".join(p.erros) for p in prontas if p.erros}}
+                  "invalidas": {p.id: "; ".join(p.erros) for p in prontas if p.erros},
+                  "presas": {p.id: m for p in prontas if not p.erros and (m := dependencia_presa(p, est, t))}}
     if feitos:
         e = feitos[-1]
         agora_dict["ultimo"] = {"ts": agora, "resumo": f"{e.id}: {e.dono} → {e.agente} · {e.motivo}"}
-    for ide, erro in agora_dict["invalidas"].items():
-        if antes.get("invalidas", {}).get(ide) != erro:
-            msg = f"{ide}: não distribuo, {erro}"
-            orq_limite._evento(orq, "orquestrador", ide, "aviso", msg, de="vigia")
-            avisar(msg)
+    for grupo in ("invalidas", "presas"):
+        for ide, erro in agora_dict[grupo].items():
+            if antes.get(grupo, {}).get(ide) != erro:
+                msg = f"{ide}: não distribuo, {erro}"
+                orq_limite._evento(orq, "orquestrador", ide, "aviso", msg, de="vigia")
+                avisar(msg)
     trabalhando = [ide for ide, ag in abertas(t).items() if not _existe(t, ide, ".aguardando", ".repasse-limite")
                    and not (ag in est.voltas and est.voltas[ag] > est.agora)]
     validas = [p for p in prontas if not p.erros]
