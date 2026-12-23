@@ -194,7 +194,7 @@ def main():
         print("O contexto acabou de ser resumido automaticamente. Antes de continuar: releia .orq/FILA.md e o ponto de "
               "controle no topo de .orq/estado.md, rode `orq-revezar confere` (compara com a última cópia em "
               f".orq/fila-copias/) e responda às mensagens do Enzo sem resposta ({ids}; texto em `orq-revezar mensagens`). "
-              "Não lance nada novo antes disso. A troca de sessão continua pendente e será pedida de novo na primeira pausa.")
+              "Não lance nada novo antes disso. O vigia confere o contexto e encerra o pedido se voltar abaixo do limite.")
 
 
 if __name__ == "__main__":

@@ -72,16 +72,17 @@ def test_defeito1_so_o_codigo_nao_responde_ao_enzo(tmp_path):
     assert _limpou(tmp_path) == 0
 
 
-def test_defeito2_mensagem_depois_do_codigo_refaz_sem_esperar_30_min(tmp_path):
+def test_mensagem_depois_do_codigo_troca_ao_terminar_a_resposta(tmp_path):
     env, home, proj = _ambiente(tmp_path, pct=60)
     poe = _com_transcricao(tmp_path, home)
     st, _ = _prepara_etapa2(tmp_path, env, home, proj)
+    hook.registra(proj / ".orq", "s1", ["nao esta tranquilo"])
     poe(_usuario(st["pedido"]), _fala(st["codigo"]), _usuario("nao esta tranquilo"))
     _roda(env)
     assert _limpou(tmp_path) == 0 and len(_pedidos(tmp_path)) == 1  # ainda respondendo
     poe(_fala("Certo, fica onde está na fila."))
     _roda(env)
-    assert len(_pedidos(tmp_path)) == 2 and _st(home)["codigo"] != st["codigo"]
+    assert len(_pedidos(tmp_path)) == 1 and _limpou(tmp_path) == 1
 
 
 def test_defeito2_aviso_de_comando_depois_do_codigo_nao_anula(tmp_path):
@@ -226,7 +227,7 @@ def test_mensagem_2_s_antes_do_pedido_e_respondida_e_a_troca_acontece(tmp_path):
     assert _limpou(tmp_path) == 1 and hook.abertas(proj / ".orq") == []
 
 
-def test_mensagem_18_s_depois_do_codigo_e_respondida_e_a_troca_e_refeita(tmp_path):
+def test_mensagem_depois_do_codigo_reutiliza_confirmacao(tmp_path):
     env, home, proj = _ambiente(tmp_path, pct=70)
     poe = _com_transcricao(tmp_path, home)
     _roda(env)
@@ -238,11 +239,9 @@ def test_mensagem_18_s_depois_do_codigo_e_respondida_e_a_troca_e_refeita(tmp_pat
     poe(_fala("Certo."))
     reg = proj / ".orq/mensagens.jsonl"
     reg.write_text(reg.read_text().replace('"ts": 1', '"ts": 1, "z": 1'))
-    _roda(env)  # a rodada seguinte já refaz: 5 s, não 30 min
-    assert len(_pedidos(tmp_path)) == 2 and "já foi respondido" in _instrucao_pedido(proj)
-    _confirma(poe, _st(home), proj)
     _roda(env)
-    assert _limpou(tmp_path) == 1
+    assert len(_pedidos(tmp_path)) == 1 and _limpou(tmp_path) == 1
+    assert hook.abertas(proj / ".orq") == []
 
 
 @pytest.mark.parametrize("origem", ["task-notification", "peer"])
@@ -272,7 +271,7 @@ def test_trabalho_novo_num_aviso_depois_do_codigo_refaz_em_1_min(tmp_path):
     assert len(_pedidos(tmp_path)) == 2
 
 
-def test_resumo_automatico_com_pedido_pendente_nao_perde_nada_e_refaz(tmp_path):
+def test_resumo_automatico_com_pedido_pendente_preserva_copia_e_mensagem(tmp_path):
     env, home, proj = _ambiente(tmp_path, pct=70)
     orq = proj / ".orq"
     poe = _com_transcricao(tmp_path, home)
@@ -290,11 +289,9 @@ def test_resumo_automatico_com_pedido_pendente_nao_perde_nada_e_refaz(tmp_path):
     reg = orq / "mensagens.jsonl"
     reg.write_text(reg.read_text().replace('"ts": 1', '"ts": 1, "z": 1'))
     _roda(env)
-    assert len(_pedidos(tmp_path)) == 2 and "resumo automático" in _instrucao_pedido(proj)
-    _confirma(poe, _st(home), proj)
-    (orq / "FILA.md").write_text("| 007 | a |\n| 009 | b |\n")
-    _roda(env)
-    assert _limpou(tmp_path) == 1
+    assert len(_pedidos(tmp_path)) == 1 and _limpou(tmp_path) == 0
+    assert [m["texto"] for m in hook.abertas(orq)] == ["pedido no meio"]
+    assert "mensagem do Enzo sem situação" in (orq / "revezamentos.jsonl").read_text()
 
 
 def _fila_em(orq, texto, quando):
@@ -357,18 +354,6 @@ def test_escada_por_contexto(tmp_path):
         assert _cru(tmp_path).count("aviso\n") == 1
         assert (orq / "fila-copias").exists() == (pct == 81)
     assert "PARE tudo" in _instrucao_pedido(proj) and _limpou(tmp_path) == 0
-
-
-def test_duas_falhas_avisam_por_telegram_e_a_terceira_espera(tmp_path):
-    env, home, proj = _ambiente(tmp_path, pct=60)
-    for n in range(1, 5):
-        _roda(env)
-        _envelhece(home, hora=time.time() - 301)
-        assert _cru(tmp_path).count("orq-telegram.service") == int(n > 2)
-    _roda(env)
-    assert len(_pedidos(tmp_path)) == 3
-    linhas = [json.loads(x) for x in (proj / ".orq/revezamentos.jsonl").read_text().splitlines()]
-    assert len(linhas) == 3 and all(x["contexto"] == 60 and x["motivo"] and x["hora"] for x in linhas)
 
 
 def test_troca_manual_pede_abaixo_do_limite_e_diz_o_que_falta(tmp_path):
@@ -635,7 +620,7 @@ def test_lista_de_agentes_nao_segura_a_troca(monkeypatch):
     monkeypatch.setattr(rv, "tmux", painel(meio="Do you want to proceed?"))
     assert not rv.ocioso("%0")[0]
     monkeypatch.setattr(rv, "tmux", lambda *a: f"● linha {next(n)}\n❯ \n")  # conversa ainda mudando
-    assert not rv.ocioso("%0")[0]
+    assert rv.ocioso("%0")[0]
 
 
 def test_duas_copias_no_mesmo_segundo(tmp_path):
@@ -876,3 +861,171 @@ def test_copias_mascaram_senha_em_texto_e_jsonl(completo):
         assert segredo not in f.read_text()
     assert "[SENHA]" in max((c.orq / "fila-copias").glob("estado-*.md")).read_text()
     assert "[SENHA]" in max((c.orq / "fila-copias").glob("mensagens-*.jsonl")).read_text()
+
+
+def test_r061_fila_e_estado_sem_regravacao(tmp_path):
+    env, home, proj = _ambiente(tmp_path, pct=60)
+    poe = _com_transcricao(tmp_path, home)
+    orq = proj / ".orq"
+    _evento(orq, time.time() - 10)
+    (orq / "FILA.md").write_text("| 007 | na fila |\n")
+    (orq / "estado.md").write_text("Sem agentes.\n")
+    _roda(env)
+    st = _st(home)
+    poe(_usuario(st["pedido"]), _fala(st["codigo"]))
+    assert "Tudo bate." in _executa_atual(env, proj, "confere").stdout
+    _roda(env)
+    assert _limpou(tmp_path) == 1 and len(_pedidos(tmp_path)) == 1
+
+
+def _executa_atual(env, proj, *args):
+    return subprocess.run([str(RAIZ / "bin/orq-revezar"), *args], env=env, cwd=proj, capture_output=True, text=True)
+
+
+def test_r061_tela_rolada_relogio_e_lista_nao_travam(monkeypatch):
+    rev = _carrega_revezar()
+    quadros = iter(["● texto antigo\n❯ \n───\n● main 12:00 60%\n",
+                    "Jump to bottom\n❯ \n───\n● main 12:01 61%\n"])
+    monkeypatch.setattr(rev, "tmux", lambda *a: next(quadros))
+    monkeypatch.setenv("ORQ_REVEZAR_INTERVALO", "0")
+    assert rev.ocioso("%0")[0]
+
+
+def test_r061_resumo_baixo_encerra_e_so_reabre_no_limite(tmp_path):
+    env, home, proj = _ambiente(tmp_path, pct=60)
+    orq = proj / ".orq"
+    poe = _com_transcricao(tmp_path, home)
+    (orq / "FILA.md").write_text("| 007 | a |\n")
+    (orq / "estado.md").write_text("Sem agentes.\n")
+    _roda(env)
+    assert _hook(env, proj, "PreCompact", trigger="auto").returncode == 0
+    poe(_fala(_st(home)["codigo"]), {"type": "system", "subtype": "compact_boundary", "timestamp": _agora()})
+    _sobe(home, 32)
+    _roda(env)
+    _roda(env)
+    assert _limpou(tmp_path) == 0 and len(_pedidos(tmp_path)) == 1
+    eventos = (orq / "eventos.jsonl").read_text()
+    assert eventos.count("resumo automático") == 1
+    _sobe(home, 50)
+    _roda(env)
+    assert len(_pedidos(tmp_path)) == 2
+
+
+def test_r061_instalador_habilita_as_duas_units():
+    instalador = (RAIZ / "install.sh").read_text()
+    assert 'systemctl --user daemon-reload' in instalador
+    assert 'systemctl --user enable --now orq-telegram.service orq-revezar.service' in instalador
+    assert "WantedBy=default.target" in (RAIZ / "systemd/orq-telegram.service").read_text()
+
+
+def test_r061_fluxo_real_sem_segundo_pedido(tmp_path):
+    env, home, proj = _ambiente(tmp_path, pct=60)
+    poe = _com_transcricao(tmp_path, home)
+    st, _ = _prepara_etapa2(tmp_path, env, home, proj)
+    poe(_usuario(st["pedido"]), _fala(st["codigo"]))
+    (tmp_path / "tela").write_text("Jump to bottom\n❯ rascunho\n───\n")
+    _roda(env)
+    assert _limpou(tmp_path) == 0
+    hook.registra(proj / ".orq", "s1", ["Terminou?"])
+    poe(_usuario("Terminou?"))
+    (tmp_path / "tela").write_text("Jump to bottom\n❯ \n───\n")
+    _roda(env)
+    assert _limpou(tmp_path) == 0
+    poe(_fala("Sim."))
+    (tmp_path / "tela.2").write_text("Jump to bottom\n❯ \n───\n  61% · 12:01\n● main\n")
+    _roda(env)
+    assert _limpou(tmp_path) == 1 and len(_pedidos(tmp_path)) == 1
+    assert hook.abertas(proj / ".orq") == []
+
+
+def test_r061_vigia_avulso_respeita_trava_do_servico(tmp_path):
+    import fcntl
+
+    env, home, _ = _ambiente(tmp_path, pct=60)
+    cache = home / ".cache/orq-revezar"
+    cache.mkdir()
+    with (cache / "vigia.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _executa(env, "vigia-rodada")
+        assert _pedidos(tmp_path) == []
+    _executa(env, "vigia-rodada")
+    assert len(_pedidos(tmp_path)) == 1
+
+
+def test_r061_segunda_falha_igual_para_e_avisa(tmp_path):
+    env, home, proj = _ambiente(tmp_path, pct=60)
+    orq = proj / ".orq"
+    poe = _com_transcricao(tmp_path, home)
+    (orq / "FILA.md").write_text("# Fila\n")
+    (orq / "estado.md").write_text("Sem agentes.\n")
+    (orq / "crons.md").unlink()
+    _roda(env)
+    for _ in range(2):
+        st = _st(home)
+        poe(_usuario(st["pedido"]), _fala(st["codigo"]))
+        _roda(env)
+    _roda(env)
+    assert len(_pedidos(tmp_path)) == 2
+    assert _cru(tmp_path).count("orq-telegram.service") == 1
+    aviso, = (home / ".cache/orq-revezar/telegram").glob("*.txt")
+    assert ".orq/crons.md não existe" in aviso.read_text()
+
+
+def test_r061_confere_agora_e_troca_barram_evento_posterior(tmp_path):
+    env, home, proj = _ambiente(tmp_path, pct=60)
+    poe = _com_transcricao(tmp_path, home)
+    st, _ = _prepara_etapa2(tmp_path, env, home, proj)
+    _evento(proj / ".orq", time.time())
+    texto = ".orq/FILA.md não foi atualizada depois do último evento de tarefa"
+    confere = _executa_atual(env, proj, "confere")
+    assert confere.returncode == 1 and texto in confere.stdout
+    assert texto in _executa_atual(env, proj, "agora").stdout
+    poe(_usuario(st["pedido"]), _fala(st["codigo"]))
+    _roda(env)
+    assert _limpou(tmp_path) == 0 and texto in _instrucao_pedido(proj)
+
+
+@pytest.mark.parametrize(("tela", "motivo"), [
+    ("❯ rascunho\n", "rascunho na caixa de entrada"),
+    ("❯ \n  rascunho multilinha\n───\n", "rascunho na caixa de entrada"),
+    ("Do you want to proceed?\n❯ 1. Yes\n", "diálogo aberto"),
+    ("(esc to interrupt)\n❯ \n", "trabalho em curso"),
+    ("Jump to bottom\n", "caixa de entrada não encontrada"),
+])
+def test_r061_registra_impedimento_exato(tmp_path, tela, motivo):
+    env, home, proj = _ambiente(tmp_path, pct=60)
+    st, _ = _prepara_etapa2(tmp_path, env, home, proj)
+    _com_transcricao(tmp_path, home, _usuario(st["pedido"]), _fala(st["codigo"]))
+    (tmp_path / "tela.2").write_text(tela)
+    _roda(env)
+    assert _limpou(tmp_path) == 0
+    assert motivo in (proj / ".orq/revezamentos.jsonl").read_text()
+
+
+def test_r061_telegram_preserva_aviso_quando_unit_falta(tmp_path, monkeypatch):
+    rev = _carrega_revezar()
+    cache = tmp_path / "cache"
+    eventos = []
+    monkeypatch.setattr(rev, "CACHE", cache)
+    monkeypatch.setattr(rev, "evento", lambda cwd, tipo, mensagem: eventos.append(mensagem))
+    monkeypatch.setattr(rev.subprocess, "run", lambda *a, **kw: SimpleNamespace(
+        returncode=5, stderr=b"Failed to start orq-telegram.service: Unit orq-telegram.service not found."))
+    rev.telegram(tmp_path, "falha fictícia")
+    fila, = (cache / "telegram").glob("*.txt")
+    assert fila.read_text().strip() == "Revezamento: falha fictícia"
+    assert eventos == ["Telegram pendente na fila local: orq-telegram.service indisponível"]
+
+
+def test_r061_trabalho_apos_codigo_exige_novo_pedido(tmp_path):
+    env, home, proj = _ambiente(tmp_path, pct=60)
+    poe = _com_transcricao(tmp_path, home)
+    st, _ = _prepara_etapa2(tmp_path, env, home, proj)
+    poe(_usuario(st["pedido"]), _fala(st["codigo"]))
+    hook.registra(proj / ".orq", "s1", ["Pode responder?"])
+    poe(_usuario("Pode responder?"))
+    _evento(proj / ".orq", time.time())
+    (proj / ".orq/FILA.md").write_text("| 007 | tarefa nova |\n")
+    poe(_fala("Sim."))
+    _roda(env)
+    assert _limpou(tmp_path) == 0 and len(_pedidos(tmp_path)) == 2
+    assert "mudaram depois do código" in _instrucao_pedido(proj)

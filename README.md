@@ -113,15 +113,15 @@ stateDiagram-v2
 
 | Trava | O que confere |
 |---|---|
-| Tarefas | Todo número da última cópia e das cópias das últimas 24 h está na `FILA.md` ou no `FILA-historico.md` |
+| Tarefas | A `FILA.md` cobre os eventos de tarefa mais recentes. Todo número da última cópia e das cópias das últimas 24 h está na `FILA.md` ou no `FILA-historico.md` |
 | Mensagens | Toda mensagem do Enzo está em `.orq/mensagens.jsonl` como respondida ou ligada a uma tarefa, e a última teve resposta na tela |
 | Agentes | Cada subagente e shell ativo tem no `estado.md` a linha `- agente <id> \| worktree: … \| próximo passo: … \| tarefa: .orq/agentes/<id>.md` |
 | Código | Worktree citado com alteração sem commit tem os arquivos listados no `estado.md` |
 | Cópia | `FILA.md`, `estado.md`, `crons.md` e `mensagens.jsonl` copiados juntos para `.orq/fila-copias/` |
 
-**O que não anula mais a troca:** aviso de comando ou de agente depois do código (o script anota no `estado.md`). Mensagem do Enzo depois do código: a sessão responde e o pedido é refeito na rodada seguinte.
+O script anota no `estado.md` os avisos de comando ou de agente que chegam depois do código. Se o Enzo fizer uma pergunta depois do código, a sessão responde e a próxima rodada aproveita a confirmação se o salvamento continuar válido. Um resumo automático abaixo do limite encerra o pedido pendente e dispara uma conferência da cópia. O comando `orq-trocar` continua disponível.
 
-**Escada:** 65% repete o pedido e avisa na tela · 75% manda parar tudo e avisa por Telegram · 80% copia os arquivos mesmo sem confirmação. Nunca força o `/clear`. Cada troca que não aconteceu fica em `.orq/revezamentos.jsonl`; a segunda falha seguida avisa por Telegram, e a partir da terceira os pedidos saem a cada 5 minutos.
+Aos 65% o vigia repete o pedido e avisa na tela. Aos 75% manda parar e avisa por Telegram. Aos 80% faz uma cópia de emergência. As falhas ficam em `.orq/revezamentos.jsonl`. Duas falhas consecutivas pelo mesmo motivo suspendem o pedido automático e geram um aviso pelo Telegram.
 
 | Comando | Para quê |
 |---|---|
@@ -131,9 +131,9 @@ stateDiagram-v2
 
 O pedido e a retomada ficam em `.orq/revezamento-pedido.md` e `.orq/revezamento-retomada.md`, com conteúdo mascarado e permissão 0600. O script grava o arquivo inteiro antes de digitar uma linha curta com o caminho. Se o Enter falhar, o script tenta apagar apenas o próprio texto.
 
-Para limpar a conversa, a transcrição precisa estar legível e a confirmação precisa continuar válida até o envio. Antes de dar Enter, o script confere o texto exibido na caixa do Claude. Falha do tmux, rascunho ou diálogo aberto impedem a conclusão da etapa. As esperas prolongadas ficam registradas em `.orq/revezamentos.jsonl` e geram avisos. `ORQ_REVEZAR=0` desliga só a rodada do `agentes-vigia`; a de 5 s para com `systemctl --user stop orq-revezar`.
+Para limpar a conversa, a transcrição precisa estar legível e a confirmação precisa continuar válida até o envio. Antes de dar Enter, o script confere o texto exibido na caixa do Claude. As duas capturas precisam indicar caixa de entrada vazia, ausência de diálogo e turno livre. O motivo da espera fica em `.orq/revezamentos.jsonl`. O serviço de 5 segundos mantém uma trava enquanto está ativo e o `agentes-vigia` só roda o revezamento quando ela está livre. `ORQ_REVEZAR=0` desliga a rodada de reserva. Para parar o serviço, use `systemctl --user stop orq-revezar`.
 
-**Instalação** (depois do `./install.sh`): copie `systemd/orq-revezar.service` e `systemd/orq-telegram.service` para `~/.config/systemd/user/`, rode `systemctl --user daemon-reload && systemctl --user enable --now orq-revezar.service` e acrescente em `hooks` no `~/.claude/settings.json`:
+**Instalação**: rode `./install.sh` para instalar e habilitar os serviços de usuário `orq-revezar.service` e `orq-telegram.service`. Acrescente em `hooks` no `~/.claude/settings.json`:
 
 ```json
 "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "~/.local/bin/orq-hook", "timeout": 10 }] }],

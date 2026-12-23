@@ -122,7 +122,7 @@ def test_abaixo_do_limiar_nao_faz_nada(tmp_path):
     assert _log(tmp_path) == []
 
 
-def test_sem_mtime_novo_nao_reabre(tmp_path):
+def test_fila_ausente_nao_reabre(tmp_path):
     env, home, proj = _ambiente(tmp_path)
     (proj / ".orq/estado.md").write_text("x")
     _roda(env)
@@ -130,8 +130,8 @@ def test_sem_mtime_novo_nao_reabre(tmp_path):
     _confirma_transcricao(tmp_path, home, st)
     (tmp_path / "tela").write_text(f"{st['codigo']}\n❯ \n")
     _roda(env)
-    assert _limpou(tmp_path) == 0 and ".orq/estado.md" in _instrucao_pedido(proj)
-    assert "estado.md não foi atualizado" in _instrucao_pedido(proj)
+    assert _limpou(tmp_path) == 0
+    assert "FILA.md não existe" in _instrucao_pedido(proj)
 
 
 def test_caixa_de_permissao_nao_envia(tmp_path):
@@ -149,11 +149,11 @@ def test_ocupado_ou_rascunho_nao_envia(tmp_path):
         assert _log(tp) == []
 
 
-def test_tela_mudando_entre_capturas_nao_envia(tmp_path):
+def test_conversa_mudando_entre_capturas_nao_impede_envio(tmp_path):
     env, _, _ = _ambiente(tmp_path)
     (tmp_path / "tela.2").write_text("outra coisa\n❯ \n")
     _roda(env)
-    assert _log(tmp_path) == []
+    assert len(_pedidos(tmp_path)) == 1
 
 
 def test_permissao_na_segunda_captura_nao_envia(tmp_path):
@@ -285,7 +285,7 @@ def test_estado_lido_do_projeto_mesmo_com_cwd_em_worktree(tmp_path):
     snap.write_text(json.dumps(d))
     (proj / ".orq/estado.md").write_text("x")
     st, eco = _prepara_etapa2(tmp_path, env, home, proj)
-    assert st["sig_estado"]
+    assert (proj / ".orq/revezamento-pedido.md").is_file()
     _confirma_transcricao(tmp_path, home, st)
     (tmp_path / "tela").write_text(f"{eco}\n● {st['codigo']}\n❯ \n")
     _roda(env)
@@ -305,7 +305,7 @@ def _pedidos(tmp_path):
     return [x for x in _log(tmp_path) if "[revezamento] Leia" in x]
 
 
-def test_pedido_sem_resposta_e_refeito_com_um_aviso(tmp_path):
+def test_pedido_sem_resposta_refaz_uma_vez_e_para(tmp_path):
     env, home, _ = _ambiente(tmp_path)
     _roda(env)
     antigo = _st(home)["codigo"]
@@ -317,7 +317,9 @@ def test_pedido_sem_resposta_e_refeito_com_um_aviso(tmp_path):
     assert len(_pedidos(tmp_path)) == 2
     _envelhece(home, hora=time.time() - 1801)
     _roda(env)
-    assert _log(tmp_path).count("aviso") == 1
+    assert len(_pedidos(tmp_path)) == 2
+    assert _log(tmp_path).count("aviso") == 2
+    assert "pedido sem confirmação" in _st(home)["parou"]
 
 
 def test_pedido_vencido_e_refeito_apos_contexto_baixar(tmp_path):
@@ -434,7 +436,7 @@ def test_dialogo_durante_clear_ou_retomada_nao_recebe_enter(tmp_path, etapa, ent
 
 
 @pytest.mark.parametrize(("caso", "motivo"), [
-    ("hora", "FILA.md não foi atualizada depois do pedido"),
+    ("estado", "estado.md não existe"),
     ("evento", "último evento de tarefa"),
     ("id", "não contém a tarefa aberta t1"),
     ("copia", "falha ao copiar"),
@@ -443,9 +445,8 @@ def test_trava_refaz_o_pedido_com_o_motivo(tmp_path, caso, motivo):
     env, home, proj = _ambiente(tmp_path)
     st, eco = _prepara_etapa2(tmp_path, env, home, proj)
     orq = proj / ".orq"
-    if caso == "hora":
-        s = (orq / "FILA.md").stat()
-        _envelhece(home, sig_fila=[s.st_mtime_ns, s.st_size, s.st_ino])  # igual à de quando o pedido saiu
+    if caso == "estado":
+        (orq / "estado.md").unlink()
     elif caso == "evento":
         with (orq / "eventos.jsonl").open("a") as f:
             f.write(json.dumps({"ts": time.time() + 1, "tipo": "envio", "tarefa": "t1"}) + "\n")
