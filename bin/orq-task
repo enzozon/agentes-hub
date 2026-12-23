@@ -27,7 +27,7 @@ if VOLTA="$(orq_limite status "$AG" --orq "$D")"; then
   echo "orq-task: $AG está sem cota até $VOLTA (.orq/limites.json). Use outro agente (bin/orq_limite.py livre)" >&2; exit 3
 fi
 if [ "$AG" = codex ]; then
-  orq_limite cota-codex "$NIVEL"
+  orq_limite cota-codex "$NIVEL" || { [ $? -ne 3 ] || exit 3; } # só a recusa (3) barra; erro na leitura não
   orq_dir >/dev/null
 fi
 IFS=$'\t' read -r MODELO TROCA < <(orq_modelo "$AG" "$NIVEL") || true

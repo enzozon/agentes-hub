@@ -172,3 +172,11 @@ def test_cota_indisponivel_avisa_e_envia(tmp_path, entrega, fonte):
     resultado = envia("ok", "--nivel", "pesado")
     assert resultado.returncode == 0
     assert "cota de 5 h do codex indisponível" in resultado.stderr.decode()
+
+
+def test_erro_inesperado_na_leitura_da_cota_nao_trava(tmp_path, entrega):
+    _, envia = entrega
+    p = tmp_path / "python3"
+    p.write_text('#!/bin/bash\ncase "$*" in *cota-codex*) exit 1;; esac\nexec /usr/bin/python3 "$@"\n')
+    p.chmod(0o755)
+    assert envia("ok", "--nivel", "pesado").returncode == 0
