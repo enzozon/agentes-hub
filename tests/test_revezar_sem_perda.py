@@ -1180,3 +1180,32 @@ def test_telegram_arquiva_aviso_vencido_e_invalido_sem_bloquear_fila(tmp_path, m
     assert not list(fila.glob("*.txt"))
     assert (fila / "vencidos" / velho.name).read_text() == "venceu"
     assert (fila / "invalidos" / ruim.name).read_bytes() == b"\xff"
+
+
+def test_tarefas_abertas_inclui_resultado_vazio_e_tarefa_antiga(tmp_path):
+    tarefas = tmp_path / "tarefas"
+    tarefas.mkdir()
+    (tarefas / "vazio.inicio").touch()
+    (tarefas / "vazio.resultado.md").touch()
+    antiga = tarefas / "antiga.inicio"
+    antiga.touch()
+    os.utime(antiga, (1, 1))
+    assert list(_carrega_revezar().tarefas_abertas(tmp_path)) == ["antiga", "vazio"]
+
+
+def test_registra_lembrete_sem_id(tmp_path):
+    estado = tmp_path / "estado.md"
+    estado.touch()
+    revezar = _carrega_revezar()
+    avisos = [("Confira a fila às 15h", {"origin": {"kind": "cron"}})]
+    for _ in range(2):
+        revezar.anota_avisos(tmp_path, avisos)
+    assert estado.read_text().count("Confira a fila às 15h") == 1
+
+
+def test_troca_manual_sem_claude_falha(tmp_path):
+    env, home, _ = _ambiente(tmp_path)
+    env.update(FAKE_COMANDO="bash", FAKE_PID="999999999")
+    r = subprocess.run([RAIZ / "bin/orq-trocar"], env=env, capture_output=True, text=True)
+    assert r.returncode == 1 and "o Claude não está rodando" in r.stderr
+    assert not (home / ".cache/orq-revezar/manual.json").exists()
