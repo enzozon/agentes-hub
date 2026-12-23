@@ -1066,6 +1066,18 @@ def test_executor_durante_conferencia(completo, monkeypatch, painel, dono, liber
         assert conferir()  # até o arquivo já descrito depende do dono da tarefa aberta
 
 
+@pytest.mark.parametrize("linha, declara", [
+    ("Worktree: /x/.worktrees/a", True), ("- Worktree da branch: `/x/.worktrees/a`", True),
+    ("Repositório: /x/.worktrees/a", True), ("**Pasta de trabalho:** /x/.worktrees/a", True),
+    ("Tarefa crítica. Worktree: /x/.worktrees/a", True), ("Use o clone: /x/.worktrees/a", True),
+    ("Não mexa no worktree /x/.worktrees/a", False), ("Leia /x/.worktrees/a/spec.md", False),
+])
+def test_rotulos_que_declaram_o_worktree(linha, declara):
+    rv = _carrega_revezar()
+    achados = [p for ln in rv.LINHA_WORKTREE.findall(linha) for p in rv.WORKTREE.findall(ln)]
+    assert achados == (["/x/.worktrees/a"] if declara else [])
+
+
 def test_worktree_so_citado_no_pedido_nao_tem_dono(completo, monkeypatch):
     c, rv = completo, _carrega_revezar()
     t = c.orq / "tarefas"

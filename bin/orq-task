@@ -60,8 +60,8 @@ done
 orq_limite limpa "$AG" --orq "$D" || true
 pronto_re() { case "$AG" in codex) echo '^›[[:space:]]*(Ask Codex.*)?$' ;; claude) echo '^❯[[:space:]]*(Try ".*)?$' ;; agy|agy2) echo '^>[[:space:]]*$' ;; esac; }
 espera_pronto() { # até 20 s pelo prompt vazio do agente
-  # sugestão esmaecida (\e[2m) conta como campo vazio; o Claude põe um espaço inseparável depois do ❯
-  local _ cru tela vazio cor=$'\x1b\\[[0-9;]*m' fraco=$'\x1b\\[([01];)?2m[^\x1b]*' nbsp=$'\xc2\xa0'
+  # sugestão esmaecida (\e[2m), com ou sem o cursor em vídeo reverso (\e[7m) na 1ª letra, conta como campo vazio; o Claude põe um espaço inseparável depois do ❯
+  local _ cru tela vazio cor=$'\x1b\\[[0-9;]*m' fraco=$'(\x1b\\[(0;)?7m[^\x1b]{1,4}(\x1b\\[(0|27)?m)?)?\x1b\\[([01];|27;)?2m[^\x1b]*' nbsp=$'\xc2\xa0'
   for _ in $(seq 1 40); do
     cru="$(tmux capture-pane -e -p -t "$P")" || return 1
     tela="$(LC_ALL=C sed -E "s/$cor//g; s/$nbsp/ /g; /^[[:space:]]*\$/d" <<<"$cru" | tail -15)"

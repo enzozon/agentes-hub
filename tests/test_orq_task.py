@@ -21,6 +21,8 @@ display-message) echo codex;;
 capture-pane) if [ -e digitado ] && [ "$MODO" = ok ]; then echo 'Working (esc to interrupt)'
   elif [ "$MODO" = iniciando ]; then echo iniciando
   elif [ "$MODO" = rascunho ]; then echo '› texto do Enzo'
+  elif [ "$MODO" = cursor ] && [ ! -e digitado ]; then printf '› \033[7mA\033[0;2mlguma sugestão\033[0m\n'
+  elif [ "$MODO" = cursor ]; then echo 'Working (esc to interrupt)'
   else printf '\033[1m›\033[0m\u00a0\033[2mAlguma sugestão\033[0m\n'; yes '' | head -30; fi;;
 send-keys) echo "$*" >> teclas; case "$*" in *'[fim:r1]'*) touch digitado;; esac;;
 esac""",
@@ -37,11 +39,11 @@ esac""",
     return tarefas, envia
 
 
-@pytest.mark.parametrize("modo", ["iniciando", "rascunho", "sem_aceite", "ok"])
+@pytest.mark.parametrize("modo", ["iniciando", "rascunho", "sem_aceite", "ok", "cursor"])
 def test_entrega_confirmada(entrega, modo):
     t, envia = entrega
     r = envia(modo)
-    if modo == "ok":
+    if modo in ("ok", "cursor"):
         assert r.returncode == 0
         assert not (t / "r1.resultado.md").exists()
         assert any(p.read_text() == "anterior" for p in t.glob("r1.resultado.md.anterior.*"))

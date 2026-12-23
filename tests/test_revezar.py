@@ -560,4 +560,5 @@ def test_retomada_rejeita_destino_errado(tmp_path, troca):
     pend.write_text(json.dumps({**vencida, "hora": time.time() - 700}))
     _roda(env)
     assert not pend.exists() and len(list(pend.parent.glob("retomada-vencida-*.json"))) == 1
+    assert (proj / ".orq/revezamento-retomada.md").read_text().strip()  # o aviso manda abrir este arquivo
     assert not _retomadas(tmp_path)
