@@ -518,3 +518,9 @@ def test_repasse_que_quebra_vira_erro_registrado_uma_vez(orq, ambiente, tmp_path
         chama("agentes-vigia", ORQ_DISTRIBUIR="0")
     erros = (tmp_path / ".local/state/agentes-hub/erros.jsonl").read_text().splitlines()
     assert len(erros) == 1 and "repasse de a" in erros[0] and envios() == []
+
+
+def test_fila_prioriza_marca_de_entrega_incerta_sobre_dono_anterior(tmp_path):
+    (tmp_path / "r1.agente").write_text("codex")
+    (tmp_path / "r1.entrega-incerta").write_text("agy")
+    assert abertas(tmp_path) == {"r1": "agy"}

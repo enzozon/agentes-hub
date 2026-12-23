@@ -71,8 +71,8 @@ if [ -e "$PENDENTE" ]; then
     exit 1
   fi
 fi
-for a in "$D"/tarefas/*.agente; do
-    [ -e "$a" ] || continue; o="$(basename "$a" .agente)"
+for a in "$D"/tarefas/*.{agente,entrega-incerta}; do
+    [ -e "$a" ] || continue; o="${a##*/}"; o="${o%.*}"
     if [ "$o" != "$ID" ] && [ "$(cat "$a")" = "$AG" ] && [ ! -s "$D/tarefas/$o.resultado.md" ] && [ ! -e "$D/tarefas/$o.cancelada" ]; then
       echo "orq-task: $AG ainda está com a tarefa $o (sem resultado). Espere (orq-wait $o) ou cancele" >&2; exit 1
     fi
@@ -101,6 +101,7 @@ envia() { # envia o texto e confirma que o agente começou; senão, Enter de nov
   local marca="$2" _ tela
   tmux send-keys -t "$P" -l "$1"
   if [ -n "$marca" ]; then
+    rm -f "$D/tarefas/$ID.entrega-avisada"
     printf '%s\n' "$AG" > "$PENDENTE.tmp"
     mv -- "$PENDENTE.tmp" "$PENDENTE"
   fi

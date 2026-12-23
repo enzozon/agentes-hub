@@ -31,7 +31,9 @@ capture-pane) if [ -e digitado ] && [ "$MODO" = ok ]; then echo 'Working (esc to
   elif [ "$MODO" = cursor ] && [ ! -e digitado ]; then printf '› \033[7mA\033[0;2mlguma sugestão\033[0m\n'
   elif [ "$MODO" = cursor ]; then echo 'Working (esc to interrupt)'
   else printf '\033[1m%s\033[0m\u00a0\033[2mAlguma sugestão\033[0m\n' "$CAMPO"; yes '' | head -30; fi;;
-send-keys) echo "$*" >> teclas; case "$*" in *'[fim:r1]'*) touch digitado;; esac;;
+send-keys) echo "$*" >> teclas; case "$*" in *'[fim:r1]'*) touch digitado;;
+  *' Enter') if [ "$MODO" = morto ] && [ -e digitado ]; then kill -KILL "$PPID"; fi;;
+  esac;;
 esac""",
     }.items():
         p = tmp_path / nome
@@ -294,3 +296,34 @@ def test_limites_ilegivel_impede_envio(entrega):
     r = envia("ok")
     assert r.returncode == 2 and b"limites.json" in r.stderr
     assert not (tarefas.parent.parent / "chamadas-tmux").exists()
+
+
+def test_vigia_e_wait_veem_dono_depois_de_sigkill_no_enter(tmp_path, entrega):
+    tarefas, envia = entrega
+    assert envia("morto").returncode == -9
+    assert not (tarefas / "r1.agente").exists()
+    assert (tarefas / "r1.entrega-incerta").read_text().strip() == "codex"
+
+    est = tmp_path / ".config/agentes-hub"
+    est.mkdir(parents=True)
+    (est / "ultimo-dev").write_text(str(tmp_path))
+    (tmp_path / "tmux").write_text('#!/bin/sh\nexit 0\n')
+    env = {**os.environ, "HOME": str(tmp_path), "ORQ_SESSION": "teste",
+           "ORQ_REVEZAR": "0", "ORQ_DISTRIBUIR": "0", "PATH": f"{tmp_path}:/usr/bin:/bin"}
+    for _ in range(2):
+        subprocess.run([RAIZ / "bin/agentes-vigia"], cwd=tmp_path, env=env, check=True, timeout=15)
+    aviso = tmp_path / ".local/state/agentes-hub/erros.jsonl"
+    (tarefas / "r1.resultado.md").write_text("novo")
+    r = subprocess.run([RAIZ / "bin/orq-wait", "r1", "10"], cwd=tmp_path, env=env,
+                       capture_output=True, check=True, timeout=15)
+    assert b"r1 (codex)" in r.stdout
+    assert len(aviso.read_text().splitlines()) == 1 and "entrega incerta" in aviso.read_text()
+
+
+def test_status_mostra_entrega_incerta_com_dono_anterior(tmp_path, entrega):
+    tarefas, _ = entrega
+    (tarefas / "r1.resultado.md").unlink()
+    (tarefas / "r1.agente").write_text("codex")
+    (tarefas / "r1.entrega-incerta").write_text("agy")
+    r = subprocess.run([RAIZ / "bin/orq-status"], cwd=tmp_path, capture_output=True, check=True, text=True)
+    assert "r1 agy entrega incerta exemplo" in [" ".join(linha.split()) for linha in r.stdout.splitlines()]

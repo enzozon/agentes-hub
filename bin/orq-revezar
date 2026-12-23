@@ -735,10 +735,12 @@ def git(wt, *a):
 
 
 def tarefas_abertas(orq):
-    for inicio in sorted((orq / "tarefas").glob("*.inicio")):
-        resultado = assinatura(inicio.with_suffix(".resultado.md"))
-        if not (resultado and resultado[1]) and not inicio.with_suffix(".cancelada").exists():
-            yield inicio.stem
+    tarefas = orq / "tarefas"
+    ids = {p.stem for ext in (".inicio", ".agente", ".entrega-incerta") for p in tarefas.glob(f"*{ext}")}
+    for id_ in sorted(ids):
+        resultado = assinatura(tarefas / f"{id_}.resultado.md")
+        if not (resultado and resultado[1]) and not (tarefas / f"{id_}.cancelada").exists():
+            yield id_
 
 
 def anota_vigia(orq):

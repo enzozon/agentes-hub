@@ -61,10 +61,26 @@ repassa() { # repassa <id> <agente sem cota> — 0 repassada · 1 ninguém livre
 reanima() {
   local T="$DIR/.orq/tarefas" a id ag p cru tela h f n sit menu aberto fim
   [ -d "$T" ] || return 0
-  for a in "$T"/*.agente; do
+  for a in "$T"/*.{entrega-incerta,agente}; do
     [ -e "$a" ] || continue
-    id="$(basename "$a" .agente)"; ag="$(cat "$a")"
+    id="${a##*/}"; id="${id%.*}"
     [ -s "$T/$id.resultado.md" ] || [ -e "$T/$id.cancelada" ] && { rm -f "$EST/parado-$id" "$T/$id.painel-ausente"; continue; }
+    if [ -e "$T/$id.entrega-incerta" ]; then
+      if [[ "$a" == *.entrega-incerta ]]; then
+        (
+          flock -n 9 || exit 0
+          [ -e "$a" ] && [ ! -e "$T/$id.entrega-avisada" ] || exit 0
+          [ ! -s "$T/$id.resultado.md" ] && [ ! -e "$T/$id.cancelada" ] || exit 0
+          ag="$(cat "$a")"
+          "$HUB/bin/erro-registra" vigia aviso "Tarefa $id: entrega incerta ao $ag; confira o painel"
+          "$HUB/bin/notificar" "Entrega incerta" "$id pode estar com $ag; confira o painel" >/dev/null 2>&1 || true
+          : > "$T/$id.entrega-avisada"
+        ) 9>>"$T/$id.envio.lock"
+      fi
+      continue
+    fi
+    [[ "$a" == *.agente ]] || continue
+    ag="$(cat "$a")"
     p="$(tmux list-panes -s -t "$EXEC" -F '#{pane_id} #{@role}' | awk -v r="$ag" '$2==r{print $1; exit}')"
     if [ -z "$p" ]; then
       if [ "$(cat "$T/$id.painel-ausente" 2>/dev/null)" != "$ag" ]; then

@@ -1209,3 +1209,10 @@ def test_troca_manual_sem_claude_falha(tmp_path):
     r = subprocess.run([RAIZ / "bin/orq-trocar"], env=env, capture_output=True, text=True)
     assert r.returncode == 1 and "o Claude não está rodando" in r.stderr
     assert not (home / ".cache/orq-revezar/manual.json").exists()
+
+
+def test_tarefa_de_entrega_incerta_entra_nas_travas(tmp_path):
+    tarefas = tmp_path / "tarefas"
+    tarefas.mkdir()
+    (tarefas / "incerta.entrega-incerta").write_text("codex\n")
+    assert list(_carrega_revezar().tarefas_abertas(tmp_path)) == ["incerta"]
