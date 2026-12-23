@@ -487,6 +487,16 @@ AVISO_REPASSE = (
 )
 
 
+def resultado_publicado(tarefas: Path, ide: str) -> bool:
+    try:
+        tamanho = (tarefas / f"{ide}.resultado.md").stat().st_size
+    except FileNotFoundError:
+        return False
+    return bool(tamanho) and (
+        not (tarefas / f"{ide}.resultado-exige-marca").exists() or (tarefas / f"{ide}.resultado-pronto").exists()
+    )
+
+
 def _ocupados(tarefas: Path, menos: str) -> set[str]:
     """Agentes com outra tarefa em andamento (sem resultado e não cancelada)."""
     occ = set()
@@ -494,8 +504,7 @@ def _ocupados(tarefas: Path, menos: str) -> set[str]:
         ide = a.name[: -len(".agente")]
         if ide == menos or (tarefas / f"{ide}.cancelada").exists():
             continue
-        r = tarefas / f"{ide}.resultado.md"
-        if not (r.exists() and r.stat().st_size):
+        if not resultado_publicado(tarefas, ide):
             occ.add(a.read_text(encoding="utf-8").strip())
     return occ
 
@@ -519,8 +528,7 @@ def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, 
         fcntl.flock(lk, fcntl.LOCK_EX)
         ag_arq, esp = t / f"{ide}.agente", t / f"{ide}.aguardando"
         atual = ag_arq.read_text(encoding="utf-8").strip() if ag_arq.exists() else ""
-        res = t / f"{ide}.resultado.md"
-        if atual != de or (res.exists() and res.stat().st_size) or (t / f"{ide}.cancelada").exists():
+        if atual != de or resultado_publicado(t, ide) or (t / f"{ide}.cancelada").exists():
             return 3, atual  # já repassada por outro, pronta ou cancelada
         duvida = t / f"{ide}.painel-incerto"
 

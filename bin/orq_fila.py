@@ -122,8 +122,7 @@ def abertas(t: Path) -> dict[str, str]:
     for ext in (".agente", ".entrega-incerta"):
         for f in t.glob(f"*{ext}"):
             ide = f.name.removesuffix(ext)
-            r = t / f"{ide}.resultado.md"
-            if not _existe(t, ide, ".cancelada") and not (r.exists() and r.stat().st_size):
+            if not _existe(t, ide, ".cancelada") and not orq_limite.resultado_publicado(t, ide):
                 try:
                     em_curso[ide] = f.read_text(encoding="utf-8").strip()
                 except FileNotFoundError:

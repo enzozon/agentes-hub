@@ -58,13 +58,13 @@ trava_entrega "$D/tarefas/$ID.envio.lock" "${ORQ_FD_TAREFA:-}"
 trava_entrega "$D/tarefas/.$AG.painel.lock" "${ORQ_FD_PAINEL:-}"
 # o vigia pode ter enviado a tarefa sem o orquestrador ver: dois agentes no mesmo worktree, nunca
 DONO="$(cat "$D/tarefas/$ID.agente" 2>/dev/null || true)"
-if [ -z "${ORQ_ORIGEM:-}" ] && [ -e "$D/tarefas/$ID.vigia" ] && [ "$DONO" != "$AG" ] && [ ! -s "$R" ] && [ ! -e "$D/tarefas/$ID.cancelada" ] &&
+if [ -z "${ORQ_ORIGEM:-}" ] && [ -e "$D/tarefas/$ID.vigia" ] && [ "$DONO" != "$AG" ] && ! orq_resultado_publicado "$D/tarefas/$ID" && [ ! -e "$D/tarefas/$ID.cancelada" ] &&
    [ ! -e "$D/tarefas/$ID.repasse-limite" ]; then # parada no limite: a troca é decisão do orquestrador
   echo "orq-task: o vigia já enviou $ID ao $DONO. Use orq-wait $ID; para trocar de agente, pare o $DONO, apague $D/tarefas/$ID.vigia e envie de novo" >&2; exit 1
 fi
 PENDENTE="$D/tarefas/$ID.entrega-incerta"
 if [ -e "$PENDENTE" ]; then
-  if [ -s "$R" ] || [ -e "$D/tarefas/$ID.cancelada" ]; then
+  if orq_resultado_publicado "$D/tarefas/$ID" || [ -e "$D/tarefas/$ID.cancelada" ]; then
     rm -f "$PENDENTE"
   else
     echo "orq-task: o último envio de $ID ao $(cat "$PENDENTE") não foi confirmado. Olhe o painel: se ele está trabalhando, use orq-wait $ID; se não recebeu, apague $PENDENTE e envie de novo" >&2
@@ -73,7 +73,7 @@ if [ -e "$PENDENTE" ]; then
 fi
 for a in "$D"/tarefas/*.{agente,entrega-incerta}; do
     [ -e "$a" ] || continue; o="${a##*/}"; o="${o%.*}"
-    if [ "$o" != "$ID" ] && [ "$(cat "$a")" = "$AG" ] && [ ! -s "$D/tarefas/$o.resultado.md" ] && [ ! -e "$D/tarefas/$o.cancelada" ]; then
+    if [ "$o" != "$ID" ] && [ "$(cat "$a")" = "$AG" ] && ! orq_resultado_publicado "$D/tarefas/$o" && [ ! -e "$D/tarefas/$o.cancelada" ]; then
       echo "orq-task: $AG ainda está com a tarefa $o (sem resultado). Espere (orq-wait $o) ou cancele" >&2; exit 1
     fi
 done
@@ -104,6 +104,8 @@ envia() { # envia o texto e confirma que o agente começou; senão, Enter de nov
     rm -f "$D/tarefas/$ID.entrega-avisada"
     printf '%s\n' "$AG" > "$PENDENTE.tmp"
     mv -- "$PENDENTE.tmp" "$PENDENTE"
+    rm -f "$D/tarefas/$ID.resultado-pronto"
+    : > "$D/tarefas/$ID.resultado-exige-marca"
   fi
   sleep 0.8
   tmux send-keys -t "$P" Enter
@@ -113,7 +115,7 @@ envia() { # envia o texto e confirma que o agente começou; senão, Enter de nov
   for _ in $(seq 1 15); do # o codex leva mais de 12 s para mostrar que começou
     sleep 2
     tela="$(tmux capture-pane -p -t "$P" | { grep -v '^[[:space:]]*$' || true; } | limpa_dica_agy | tail -15)"
-    [ -s "$R" ] && return 0
+    orq_resultado_publicado "$D/tarefas/$ID" && return 0
     grep -qiE 'do you want|allow once|approve|yes, and' <<<"$tela" && break
     grep -qE "$(ocupado_re)" <<<"$tela" && return 0
     # Enter de novo só se o texto ainda está no campo de entrada (nas últimas linhas, junto do rodapé).
@@ -165,7 +167,7 @@ if [ -e "$R" ]; then
   anterior="$(mktemp "$R.anterior.XXXXXXXX")"
   mv -- "$R" "$anterior"
 fi
-envia "Tarefa $ID do orquestrador. Leia e execute $T . Ao terminar (ou se travar), escreva $R com no máximo 30 linhas: o que mudou, arquivos, testes e resultado, problemas. Não fale com outros agentes: responda só nesse arquivo. [fim:$ID]" "[fim:$ID]"
+envia "Tarefa $ID do orquestrador. Leia e execute $T . Ao terminar (ou se travar), escreva $R com no máximo 30 linhas: o que mudou, arquivos, testes e resultado, problemas. Escreva em um temporário na mesma pasta e só então renomeie para $R. Depois crie o marcador vazio $D/tarefas/$ID.resultado-pronto. Não fale com outros agentes: responda só nesse arquivo. [fim:$ID]" "[fim:$ID]"
 trap - EXIT
 registra_dono
 TITULO="$(grep -m1 -E '^# ' "$T" | sed 's/^# //' || true)"

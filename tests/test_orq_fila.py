@@ -524,3 +524,12 @@ def test_fila_prioriza_marca_de_entrega_incerta_sobre_dono_anterior(tmp_path):
     (tmp_path / "r1.agente").write_text("codex")
     (tmp_path / "r1.entrega-incerta").write_text("agy")
     assert abertas(tmp_path) == {"r1": "agy"}
+
+
+def test_fila_conserva_dono_ate_publicacao_do_resultado(tmp_path):
+    (tmp_path / "r1.agente").write_text("codex")
+    (tmp_path / "r1.resultado-exige-marca").touch()
+    (tmp_path / "r1.resultado.md").write_text("parcial")
+    assert abertas(tmp_path) == {"r1": "codex"}
+    (tmp_path / "r1.resultado-pronto").touch()
+    assert abertas(tmp_path) == {}

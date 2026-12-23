@@ -69,6 +69,7 @@ def test_entrega_confirmada(entrega, modo):
             assert (t / "r1.entrega-incerta").read_text().strip() == "codex"
             assert envia("ok").returncode == 1
             (t / "r1.resultado.md").write_text("novo")
+            (t / "r1.resultado-pronto").touch()
             (t.parent.parent / "digitado").unlink()
             assert envia("ok").returncode == 0 and not (t / "r1.entrega-incerta").exists()
         else:
@@ -314,6 +315,8 @@ def test_vigia_e_wait_veem_dono_depois_de_sigkill_no_enter(tmp_path, entrega):
         subprocess.run([RAIZ / "bin/agentes-vigia"], cwd=tmp_path, env=env, check=True, timeout=15)
     aviso = tmp_path / ".local/state/agentes-hub/erros.jsonl"
     (tarefas / "r1.resultado.md").write_text("novo")
+    assert (tarefas / "r1.resultado-exige-marca").exists()
+    (tarefas / "r1.resultado-pronto").touch()
     r = subprocess.run([RAIZ / "bin/orq-wait", "r1", "10"], cwd=tmp_path, env=env,
                        capture_output=True, check=True, timeout=15)
     assert b"r1 (codex)" in r.stdout

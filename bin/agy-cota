@@ -9,9 +9,9 @@ P="$(orq_painel agy)"; [ -n "$P" ] || exit 0
 [ "$(tmux display-message -p -t "$P" '#{pane_current_command}')" = agy ] || exit 0
 DIR="$(tmux show-option -qv -t "$ORQ_SESSION" @dev_dir)"; [ -n "$DIR" ] || exit 0
 D="$DIR/.orq"
-for a in "$D"/tarefas/*.agente; do   # agy com tarefa aberta? não mexe
-  [ -e "$a" ] || continue; id="$(basename "$a" .agente)"
-  if [ "$(cat "$a")" = agy ] && [ ! -s "$D/tarefas/$id.resultado.md" ] && [ ! -e "$D/tarefas/$id.cancelada" ]; then exit 0; fi
+for a in "$D"/tarefas/*.{agente,entrega-incerta}; do   # agy com tarefa aberta? não mexe
+  [ -e "$a" ] || continue; id="${a##*/}"; id="${id%.*}"
+  if [ "$(cat "$a")" = agy ] && ! orq_resultado_publicado "$D/tarefas/$id" && [ ! -e "$D/tarefas/$id.cancelada" ]; then exit 0; fi
 done
 TELA="$(tmux capture-pane -p -t "$P" | tail -6)"
 grep -qE '^>' <<<"$TELA" || exit 0                 # prompt vazio à vista

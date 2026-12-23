@@ -4,6 +4,7 @@
 #  - agente caiu para o shell por 2 verificações seguidas → relança e avisa
 set -uo pipefail
 HUB="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+. "$HUB/bin/orq-lib.sh"
 EST="$HOME/.config/agentes-hub"; mkdir -p "$EST"
 EXEC="${ORQ_SESSION:-crm-dev}"
 DIR="$(cat "$EST/ultimo-dev" 2>/dev/null || true)"
@@ -64,13 +65,13 @@ reanima() {
   for a in "$T"/*.{entrega-incerta,agente}; do
     [ -e "$a" ] || continue
     id="${a##*/}"; id="${id%.*}"
-    [ -s "$T/$id.resultado.md" ] || [ -e "$T/$id.cancelada" ] && { rm -f "$EST/parado-$id" "$T/$id.painel-ausente"; continue; }
+    orq_resultado_publicado "$T/$id" || [ -e "$T/$id.cancelada" ] && { rm -f "$EST/parado-$id" "$T/$id.painel-ausente"; continue; }
     if [ -e "$T/$id.entrega-incerta" ]; then
       if [[ "$a" == *.entrega-incerta ]]; then
         (
           flock -n 9 || exit 0
           [ -e "$a" ] && [ ! -e "$T/$id.entrega-avisada" ] || exit 0
-          [ ! -s "$T/$id.resultado.md" ] && [ ! -e "$T/$id.cancelada" ] || exit 0
+          ! orq_resultado_publicado "$T/$id" && [ ! -e "$T/$id.cancelada" ] || exit 0
           ag="$(cat "$a")"
           "$HUB/bin/erro-registra" vigia aviso "Tarefa $id: entrega incerta ao $ag; confira o painel"
           "$HUB/bin/notificar" "Entrega incerta" "$id pode estar com $ag; confira o painel" >/dev/null 2>&1 || true
@@ -140,7 +141,7 @@ reanima() {
       [ "$k" -eq 4 ] && "$HUB/bin/notificar" "Agente parado" "$ag ($id) parou 3 vezes; veja o painel" >/dev/null 2>&1 || true
       printf '0\n%s\n%s\n' "$h" "$k" > "$f"; continue
     fi
-    tmux send-keys -t "$p" -l "Continue a tarefa $id de onde parou (pedido em .orq/tarefas/$id.md). Se algo te bloqueou, contorne dentro das regras ou explique no resultado. Ao terminar, grave .orq/tarefas/$id.resultado.md."
+    tmux send-keys -t "$p" -l "Continue a tarefa $id de onde parou (pedido em .orq/tarefas/$id.md). Se algo te bloqueou, contorne dentro das regras ou explique no resultado. Ao terminar, escreva em um temporário na mesma pasta e só então renomeie para .orq/tarefas/$id.resultado.md. Depois crie o marcador vazio .orq/tarefas/$id.resultado-pronto."
     sleep 1; tmux send-keys -t "$p" Enter
     printf '0\n\n%s\n' "$k" > "$f"
     "$HUB/bin/orq-evento" reanima "$ag parado em $id; mandei continuar ($k/3)" "$id" >/dev/null 2>&1 || true

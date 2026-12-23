@@ -1,42 +1,67 @@
 #!/usr/bin/env bash
-# orq-wait <id> [timeout_s=2700] — espera .orq/tarefas/<id>.resultado.md e imprime. 0 = pronto · 124 = timeout · 125 = parada depois de 2 repasses.
-# Agente sem cota: a tarefa passa ao próximo livre (orq_limite.py repassa — o mesmo código do agentes-vigia,
-# com lock por tarefa). Quem repassar primeiro vale; aqui só se acompanha o .agente.
+# orq-wait <id> [timeout_s=2700] — 0 pronto · 124 timeout · 125 limite de repasses · 130 cancelada.
+# Vigia e orq-wait compartilham a trava de repasse por tarefa.
 set -euo pipefail
 . "$(dirname "$(readlink -f "$0")")/orq-lib.sh"
 ID="${1:?uso: orq-wait <id> [timeout]}"; orq_valida_id "$ID"; TO="${2:-2700}"
-D="$(orq_dir)"; R="$D/tarefas/$ID.resultado.md"
-PENDENTE="$D/tarefas/$ID.entrega-incerta"
-dono() { cat "$PENDENTE" 2>/dev/null || cat "$D/tarefas/$ID.agente" 2>/dev/null || echo '?'; }
-AG="$(dono)"
+[[ "$TO" =~ ^[0-9]{1,9}$ ]] || { echo "orq-wait: timeout em segundos inválido: $TO" >&2; exit 2; }
+D="$(orq_dir)"; T="$D/tarefas/$ID"; R="$T.resultado.md"; PENDENTE="$T.entrega-incerta"
 BIN="$(dirname "$(readlink -f "$0")")"
-AUTOR="$(cat "$D/tarefas/$ID.autor" 2>/dev/null || true)" # quem implementou (tarefa de revisão): nunca revisa a si mesmo
-fim=$(( $(date +%s) + TO )); n=0
-while [ ! -s "$R" ]; do
-  agora=$(date +%s)
-  novo="$(dono)"
-  if [ "$novo" != "$AG" ]; then AG="$novo"; fim=$(( agora + TO )); fi # repassada (aqui ou pelo vigia): prazo recomeça
-  if [ -e "$D/tarefas/$ID.repasse-limite" ]; then
-    echo "orq-wait: $ID parou no limite de 2 repasses (último: $AG). Pare o $AG antes (Escape e /clear no painel): ele pode retomar sozinho quando a cota voltar. Depois reenvie com orq-task" >&2; exit 125
+AUTOR="$(cat "$T.autor" 2>/dev/null || true)"
+dono() { cat "$PENDENTE" 2>/dev/null || cat "$T.agente" 2>/dev/null || echo '?'; }
+# CLOCK_MONOTONIC no Linux exclui suspensão e ajustes do relógio de parede.
+acordado_ms() { python3 -I -c 'import time; print(time.monotonic_ns() // 1_000_000)'; }
+assinatura() { stat -Lc '%d:%i:%s:%y:%z' -- "$R"; }
+confere_cancelamento() {
+  if [ -e "$T.cancelada" ]; then
+    echo "orq-wait: tarefa cancelada ($ID, $AG)" >&2
+    exit 130
   fi
-  if [ "$agora" -ge "$fim" ]; then
-    orq_evento "$D" "$AG" orquestrador "$ID" timeout "sem resultado em ${TO}s"; echo "orq-wait: timeout ($ID, $AG)" >&2
-    "$BIN/erro-registra" orq-wait erro "timeout $ID ($AG) em ${TO}s"; exit 124
+}
+
+AG="$(dono)"
+prazo=$(( 10#$TO * 1000 ))
+fim=$(( $(acordado_ms) + prazo )); n=0
+while true; do
+  novo="$(dono)"
+  confere_cancelamento
+  if orq_resultado_publicado "$T" && sig="$(assinatura 2>/dev/null)"; then
+    # Escritores legados não publicam o marcador. Confira a estabilidade do arquivo.
+    if [ ! -e "$T.resultado-exige-marca" ]; then sleep 2; fi
+    confere_cancelamento
+    if resultado="$(cat -- "$R" 2>/dev/null && printf '.')" &&
+       orq_resultado_publicado "$T" && [ "$sig" = "$(assinatura 2>/dev/null)" ] && [[ "${resultado%.}" =~ [^[:space:]] ]]; then
+      AG="$(dono)"
+      break
+    fi
+  fi
+  agora="$(acordado_ms)"
+  if [ "$novo" != "$AG" ]; then AG="$novo"; fim=$(( agora + prazo )); fi
+  if [ -e "$T.repasse-limite" ]; then
+    echo "orq-wait: $ID parou no limite de 2 repasses (último: $AG). Pare o $AG antes (Escape e /clear no painel): ele pode retomar sozinho quando a cota voltar. Depois reenvie com orq-task" >&2
+    exit 125
   fi
   n=$(( n + 1 ))
-  if [ $(( n % 6 )) -eq 0 ] && [ "$AG" != '?' ] && [ ! -e "$PENDENTE" ] && { [ -e "$D/tarefas/$ID.aguardando" ] || orq_checa_limite "$D" "$AG" "$ID"; }; then
-    rc=0; out="$(orq_limite repassa "$ID" --de "$AG" --autor "$AUTOR" --orq "$D")" || rc=$?
-    case "$rc" in
-      0) AG="$out"; fim=$(( agora + TO )) ;;
-      1) [[ "$out" =~ ^[0-9]+$ ]] && fim=$(( out + TO )) ;; # esperar a cota não conta como timeout
-    esac
+  if [ "$AG" != '?' ] && [ ! -e "$PENDENTE" ]; then
+    if [ -e "$T.aguardando" ]; then fim=$(( agora + prazo )); fi # enquanto espera cota, o prazo fica pausado
+    if [ $(( n % 6 )) -eq 0 ] && { [ -e "$T.aguardando" ] || orq_checa_limite "$D" "$AG" "$ID"; }; then
+      rc=0; out="$(orq_limite repassa "$ID" --de "$AG" --autor "$AUTOR" --orq "$D")" || rc=$?
+      case "$rc" in
+        0) AG="$out"; fim=$(( $(acordado_ms) + prazo )) ;;
+        1) if [[ "$out" =~ ^[0-9]+$ ]]; then fim=$(( $(acordado_ms) + prazo )); fi ;;
+      esac
+    fi
+  fi
+  if [ "$agora" -ge "$fim" ] && ! { [ -e "$T.aguardando" ] && [ "$AG" != '?' ] && [ ! -e "$PENDENTE" ]; }; then
+    orq_evento "$D" "$AG" orquestrador "$ID" timeout "sem resultado em ${TO}s"
+    echo "orq-wait: timeout ($ID, $AG)" >&2
+    "$BIN/erro-registra" orq-wait erro "timeout $ID ($AG) em ${TO}s"; exit 124
   fi
   sleep 5
 done
-sleep 2
-# registra o resultado na linha do tempo uma única vez (orq-wait pode ser chamado de novo para reler)
-if [ ! -e "$D/tarefas/$ID.registrado" ]; then
-  orq_evento "$D" "$AG" orquestrador "$ID" resultado "$(grep -v '^\s*$' "$R" | head -3 | tr '\n' ' ')"
-  : > "$D/tarefas/$ID.registrado"
+
+if [ ! -e "$T.registrado" ]; then
+  orq_evento "$D" "$AG" orquestrador "$ID" resultado "$(awk 'NF {printf "%s ", $0; if (++n == 3) exit}' <<<"${resultado%.}")"
+  : > "$T.registrado"
 fi
-echo "== $ID ($AG) =="; cat "$R"
+printf '== %s (%s) ==\n%s' "$ID" "$AG" "${resultado%.}"

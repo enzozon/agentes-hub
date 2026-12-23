@@ -3,6 +3,7 @@
 #   .orq/tarefas/<id>.md            pedido (escrito pelo orquestrador)
 #   .orq/tarefas/<id>.agente        para quem foi
 #   .orq/tarefas/<id>.resultado.md  resposta do agente (máx. ~30 linhas)
+#   .orq/tarefas/<id>.resultado-pronto  marcador de publicação nos envios novos
 #   .orq/eventos.jsonl              linha do tempo: {ts, de, para, tarefa, tipo, resumo}
 ORQ_SESSION="${ORQ_SESSION:-crm-dev}"
 orq_raiz() { git -C "${1:-$PWD}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null | sed 's#/\.git$##' || pwd; }
@@ -33,6 +34,9 @@ orq_vault_emit() { # orq_vault_emit <de> <para> <tarefa> <tipo> <resumo> — Cod
 }
 orq_painel() { # orq_painel <papel> — pane_id do painel com @role=<papel> na sessão
   tmux list-panes -s -t "$ORQ_SESSION" -F '#{pane_id} #{@role}' 2>/dev/null | awk -v r="$1" '$2==r{print $1; exit}' || true # sessão ausente: vazio (o chamador avisa)
+}
+orq_resultado_publicado() { # $1 = caminho do pedido sem extensão
+  [ -s "$1.resultado.md" ] && { [ ! -e "$1.resultado-exige-marca" ] || [ -e "$1.resultado-pronto" ]; }
 }
 orq_valida_id() { [[ "$1" =~ ^[A-Za-z0-9_-]{1,40}$ ]] || { echo "id inválido '$1'" >&2; exit 2; }; }
 orq_limite() { python3 -I "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/orq_limite.py" "$@"; }
