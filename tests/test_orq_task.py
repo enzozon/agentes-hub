@@ -198,7 +198,7 @@ def test_claude2_recebe_tarefa_so_com_o_claude_no_painel(entrega, processo, codi
     assert r.returncode == codigo, r.stderr
     if codigo == 0:
         assert (tarefas / "r1.agente").read_text().strip() == "claude2"
-        assert "/model opus" in (tarefas.parent.parent / "teclas").read_text()
+        assert "/model claude-opus-5-6" in (tarefas.parent.parent / "teclas").read_text()
         assert "cota de 5 h do claude2 indisponível" in r.stderr.decode()
     else:
         assert not (tarefas.parent.parent / "teclas").exists()
