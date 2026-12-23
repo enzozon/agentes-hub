@@ -3,8 +3,8 @@
 #   janela "painel": painel ao vivo em tela cheia (agents-dash)
 #   janela "dia":    tela Dia em tela cheia (agents-dash --dia)
 #   janela "agentes1": claude (executor) | codex   ·   janela "agentes2": agy | agy2 (Claude via agy)
-#   janela "logs":   API, worker, testes
-# Se a sessão já existe, só reconecta. Papéis em @role (painel, claude, codex, agy, agy2, logs).
+#   janela "logs":   API, worker, testes   ·   janela "agentes3": claude2 (Claude Code na conta 2; criada pelo tmux-claude2)
+# Se a sessão já existe, só reconecta. Papéis em @role (painel, claude, codex, agy, agy2, claude2, logs).
 #   TMUX_DEV_NOSTART=1   cria os painéis sem iniciar os agentes
 #   TMUX_DEV_NOATTACH=1  não conecta (usado pelo dev)
 set -euo pipefail
@@ -45,6 +45,7 @@ else
     tmux send-keys -t "$pg" "agy --model ${AGY2_MODELO:-claude-opus-5-5-high}" Enter
   fi
   tmux set-option -t "$S" @dev_dir "$D"
+  "$HUB/bin/tmux-claude2" "$S" >/dev/null
   tmux select-window -t "$S:agentes1"; tmux select-pane -t "$pc"
 fi
 [ "${TMUX_DEV_NOATTACH:-0}" = 1 ] && exit 0

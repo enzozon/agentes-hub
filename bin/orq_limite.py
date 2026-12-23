@@ -8,6 +8,7 @@ CLI (estado em <.orq>/limites.json; diretório por --orq, $ORQ_DIR ou ./.orq):
   orq_limite.py livre [--excluir a,b] [--orq D]   imprime o próximo agente livre ou sai 1.
   orq_limite.py status <agente> [--orq D]         imprime HH:MM da volta e sai 0 se bloqueado; senão sai 1.
   orq_limite.py cota-codex <nivel>              consulta a janela de 5 h; sai 3 se o nível for recusado.
+  orq_limite.py cota-claude2 <nivel>            o mesmo, com a janela de 5 h da conta 2 do Claude.
   orq_limite.py volta-min [--excluir a,b] [--orq D]  imprime o epoch da menor volta futura; sai 1 se nenhuma.
   orq_limite.py log <tipo> <resumo>               linha no daily log do DevVault ($ORQ_DEVVAULT); ignora se não existir.
   orq_limite.py repassa <id> --de <agente> [--autor a] [--orq D]
@@ -31,7 +32,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-ORDEM = ("codex", "agy", "agy2", "claude")  # agy2 = Claude via agy (cota Claude da conta Google)
+# agy2 = Claude via agy (cota Claude da conta Google) · claude2 = conta 2 do Claude; o claude divide a cota com o orquestrador
+ORDEM = ("codex", "agy", "agy2", "claude2", "claude")
 SEM_HORA_MIN = 60
 SECAO_LOG = "## Limites dos provedores (orq)"
 DEVVAULT_PADRAO = "/mnt/c/Users/user/Documents/DevVault"
@@ -184,16 +186,38 @@ def uso_codex_5h(sessoes: Path, agora: datetime) -> tuple[float, datetime] | Non
     return (0 if volta <= _dt(agora) else uso), volta
 
 
-def _checa_cota_codex(nivel: str, agora: datetime) -> int:
-    codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-    cota = uso_codex_5h(codex_home / "sessions", agora)
+def uso_claude_5h(snaps: Path, conta: Path, agora: datetime) -> tuple[float, datetime] | None:
+    """Uso e volta da janela de 5 h da conta, pelos snapshots do claude-statusline.
+    Sessão parada regrava número antigo com hora nova: vale o maior uso da janela que termina por último."""
+    janelas = []
+    for arquivo in snaps.glob("*.json"):
+        try:
+            d = json.loads(arquivo.read_text(encoding="utf-8"))
+            if os.path.realpath(d.get("_account_dir") or "") != os.path.realpath(conta):
+                continue
+            j = d["rate_limits"]["five_hour"]
+            janelas.append((datetime.fromtimestamp(j["resets_at"], UTC).astimezone(), float(j["used_percentage"])))
+        except (OSError, OverflowError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    if not janelas:
+        return None
+    volta, uso = max(janelas)
+    return (0 if volta <= _dt(agora) else uso), volta
+
+
+def _checa_cota(agente: str, nivel: str, agora: datetime) -> int:
+    if agente == "claude2":
+        cota = uso_claude_5h(Path.home() / ".cache/agents-dash/claude", Path.home() / ".claude-conta2", agora)
+    else:
+        codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+        cota = uso_codex_5h(codex_home / "sessions", agora)
     if cota is None:
-        print("orq-task: aviso — cota de 5 h do codex indisponível; seguindo com o envio", file=sys.stderr)
+        print(f"orq-task: aviso — cota de 5 h do {agente} indisponível; seguindo com o envio", file=sys.stderr)
         return 0
     uso, volta = cota
     if (uso > 80 and nivel != "leve") or (uso > 50 and nivel == "pesado"):
         opcao = "leve" if uso > 80 else "leve ou medio"
-        print(f"orq-task: codex usou {uso:g}% da cota de 5 h (volta às {volta:%H:%M}). "
+        print(f"orq-task: {agente} usou {uso:g}% da cota de 5 h (volta às {volta:%H:%M}). "
               f"Aguarde, use outro agente ou reenvie com nível {opcao} se couber à tarefa.", file=sys.stderr)
         return 3
     return 0
@@ -419,8 +443,8 @@ def _repassar_cli(orq: Path, argv: list[str], agora: datetime) -> int:
 def main(argv: list[str]) -> int:
     agora = datetime.now().astimezone()
     cmd = argv[0] if argv else ""
-    if cmd == "cota-codex" and len(argv) >= 2:
-        return _checa_cota_codex(argv[1], agora)
+    if cmd in ("cota-codex", "cota-claude2") and len(argv) >= 2:
+        return _checa_cota(cmd.removeprefix("cota-"), argv[1], agora)
     if cmd == "log" and len(argv) >= 3:
         vault = os.environ.get("ORQ_DEVVAULT", DEVVAULT_PADRAO).strip()
         if vault:

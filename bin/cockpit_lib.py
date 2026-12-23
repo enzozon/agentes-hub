@@ -19,7 +19,7 @@ sys.path.append(str(Path(__file__).resolve().parent.parent / "painel"))
 from serve import mask  # noqa: E402  (guarda LGPD: CPF/e-mail)
 
 HOME = Path.home()
-COR = {"orquestrador": "dark_orange", "claude": "orange1", "codex": "green3", "agy": "steel_blue1", "agy2": "medium_purple1", "logs": "grey70"}
+COR = {"orquestrador": "dark_orange", "claude": "orange1", "claude2": "dark_turquoise", "codex": "green3", "agy": "steel_blue1", "agy2": "medium_purple1", "logs": "grey70"}
 SNAPS = HOME / ".cache/agents-dash/claude"
 AGY2_MODELO = os.environ.get("AGY2_MODELO", "claude-opus-5-5-high")  # tmux-dev sobe o agy2 com este modelo
 JANELA = int(os.environ.get("AGENTS_CTX_JANELA", 300_000))  # limite em que os agentes compactam
@@ -548,11 +548,13 @@ def entrada_prompt(dia: dict) -> dict:
 
 
 def cota_bloqueia(snaps: list[dict], agora: float) -> str | None:
+    """Só a conta em uso (a mesma do `claude -p` do dia-resumo): a outra conta sem cota não pausa o resumo."""
+    conta = os.environ.get("CLAUDE_CONFIG_DIR") or str(HOME / ".claude")
     frescos = [s for s in snaps if agora - (s.get("_written_at") or s["_mtime"]) <= 3600]
-    for c in cotas_claude(frescos).values():
-        for jan, rot, lim in (("seven_day", "7d", 85), ("five_hour", "5h", 90)):
-            if jan in c and c[jan]["pct"] > lim:
-                return f"cota alta ({rot} {c[jan]['pct']:.0f}%)"
+    c = cotas_claude(frescos).get(conta, {})
+    for jan, rot, lim in (("seven_day", "7d", 85), ("five_hour", "5h", 90)):
+        if jan in c and c[jan]["pct"] > lim:
+            return f"cota alta ({rot} {c[jan]['pct']:.0f}%)"
     return None
 
 

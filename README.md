@@ -1,4 +1,4 @@
-<a href="#arquitetura"><img src="docs/assets/banner.svg" alt="agentes-hub: o orquestrador envia tarefas a claude, codex, agy e agy2 e recebe os resultados" width="100%"></a>
+<a href="#arquitetura"><img src="docs/assets/banner.svg" alt="agentes-hub: o orquestrador envia tarefas a claude, claude2, codex, agy e agy2 e recebe os resultados" width="100%"></a>
 
 <p><code>&gt;&gt;</code> <a href="#o-que-é">O que é</a> &nbsp;/&nbsp; <a href="#arquitetura">Arquitetura</a> &nbsp;/&nbsp; <a href="#instalação">Instalação</a> &nbsp;/&nbsp; <a href="#comandos">Comandos</a> &nbsp;/&nbsp; <a href="#painéis">Painéis</a> &nbsp;/&nbsp; <a href="#testes-e-validação">Testes</a></p>
 
@@ -12,14 +12,14 @@
 
 ## O que é
 
-Kit de orquestração multiagente para desenvolvimento de software. Um **orquestrador** (Claude Code) planeja, delega e revisa. Os **executores** (Claude Code, OpenAI Codex, Antigravity `agy` e um segundo `agy` rodando Claude) trabalham lado a lado em painéis tmux, cada um no seu `git worktree`.
+Kit de orquestração multiagente para desenvolvimento de software. Um **orquestrador** (Claude Code) planeja, delega e revisa. Os **executores** (Claude Code, um segundo Claude Code em outra conta, OpenAI Codex, Antigravity `agy` e um segundo `agy` rodando Claude) trabalham lado a lado em painéis tmux, cada um no seu `git worktree`.
 
 Não há servidor intermediário nem API própria: os agentes são as CLIs oficiais rodando no terminal, e a comunicação é feita por arquivos em `<repo>/.orq/`, fora do git.
 
 <table>
 <tr>
 <td align="center" width="20%"><img src="docs/assets/agentes/orquestrador.svg" alt="Símbolo do orquestrador" width="96"><br><b>orquestrador</b><br><sub>planeja, delega, revisa</sub></td>
-<td align="center" width="20%"><img src="docs/assets/agentes/claude.svg" alt="Símbolo do claude" width="96"><br><b>claude</b><br><sub>regra de negócio, segurança</sub></td>
+<td align="center" width="20%"><img src="docs/assets/agentes/claude.svg" alt="Símbolo do claude" width="96"><br><b>claude</b> e <b>claude2</b><br><sub>regra de negócio, segurança; claude2 usa a conta 2</sub></td>
 <td align="center" width="20%"><img src="docs/assets/agentes/codex.svg" alt="Símbolo do codex" width="96"><br><b>codex</b><br><sub>backend, testes, revisão de PR</sub></td>
 <td align="center" width="20%"><img src="docs/assets/agentes/agy.svg" alt="Símbolo do agy" width="96"><br><b>agy</b><br><sub>frontend, documentação longa</sub></td>
 <td align="center" width="20%"><img src="docs/assets/agentes/agy2.svg" alt="Símbolo do agy2" width="96"><br><b>agy2</b><br><sub>segundo agy, com Claude</sub></td>
@@ -45,6 +45,7 @@ Toda comunicação passa pelo orquestrador. Executores não falam entre si.
 flowchart LR
     U([Você]) --> O[Orquestrador<br/>Claude Code]
     O -->|orq-task| C[claude]
+    O -->|orq-task| D["claude2 (conta 2)"]
     O -->|orq-task| X[codex]
     O -->|orq-task| A[agy]
     O -->|orq-task| B["agy2 (Claude via agy)"]
@@ -56,7 +57,7 @@ flowchart LR
     end
 
     O -.escreve.-> T
-    C & X & A & B -.respondem.-> R
+    C & D & X & A & B -.respondem.-> R
     R -.orq-wait.-> O
     O -.-> E
     E --> P[agents-dash<br/>painel ao vivo]
@@ -161,7 +162,7 @@ flowchart TD
     N & F & C --> V[orq-revezar]
 ```
 
-**Cotas:** a mensagem de limite esgotado é lida no painel e a hora de volta fica em `.orq/limites.json`. A tarefa passa a um executor livre (ordem: codex, agy, agy2, claude), nunca para quem implementou o que está sendo revisado. Se ninguém estiver livre, ela aguarda e é reenviada depois.
+**Cotas:** a mensagem de limite esgotado é lida no painel e a hora de volta fica em `.orq/limites.json`. A tarefa passa a um executor livre (ordem: codex, agy, agy2, claude2, claude), nunca para quem implementou o que está sendo revisado. Se ninguém estiver livre, ela aguarda e é reenviada depois.
 
 ## Instalação
 
@@ -204,8 +205,8 @@ orq-wait T1                        # espera e imprime o resultado
 orq-status                         # fila e últimos eventos
 ```
 
-Antes de enviar ao Codex, o `orq-task` consulta a janela de cota de 5 h nas
-sessões locais. Acima de 50% de uso, recusa tarefas pesadas. Acima de 80%,
+Antes de enviar ao Codex ou ao claude2, o `orq-task` consulta a janela de cota
+de 5 h nos dados locais (no claude2, só os da conta 2). Acima de 50% de uso, recusa tarefas pesadas. Acima de 80%,
 só aceita tarefas leves. A recusa informa o horário de renovação e sai com
 código 3. Se a leitura da cota estiver indisponível, avisa no stderr e envia.
 
@@ -214,7 +215,8 @@ código 3. Se a leitura da cota estiver indisponível, avisa no stderr e envia.
 | Comando | Função |
 |---|---|
 | `dev [dir]` | Monta o ambiente: orquestrador de um lado, painel e executores do outro |
-| `tmux-dev <sessão> <dir>` | Cria a sessão de execução (janelas `painel`, `dia`, `agentes1`, `agentes2`, `logs`) |
+| `tmux-dev <sessão> <dir>` | Cria a sessão de execução (janelas `painel`, `dia`, `agentes1`, `agentes2`, `logs`, `agentes3`) |
+| `tmux-claude2 [sessão]` | Acrescenta só o painel claude2 a uma sessão já aberta; pode repetir sem duplicar |
 | `tmux-focus <papel>` | Foca ou amplia o painel de um agente |
 | `orq-task <agente> <id>` | Zera o contexto, escolhe o modelo e envia a tarefa |
 | `orq-wait <id> [timeout]` | Espera o resultado (sai com 124 no timeout) |
@@ -257,6 +259,7 @@ Seis abas (Agentes, Fila, Mensagens, PRs, Project, Cotas) com estado de cada age
 | `Alt+0` | Painel |
 | `Alt+1` a `Alt+4` | claude, codex, agy, agy2 (amplia; repetir volta) |
 | `Alt+5` / `Alt+6` | Logs / Dia |
+| `Alt+7` | claude2 (amplia; repetir volta) |
 | `1` a `6`, `Tab`, `j`/`k`, `q` | Dentro do painel: abas, rolagem, sair |
 
 ### Web (`painel`)

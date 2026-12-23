@@ -64,10 +64,12 @@ def test_proximo_livre():
     assert proximo_livre({}, agora, set()) == "codex"
     assert proximo_livre({"codex": {"volta": fut}}, agora, set()) == "agy"
     assert proximo_livre({"codex": {"volta": fut}}, agora, {"agy"}) == "agy2"
-    assert proximo_livre({"codex": {"volta": fut}}, agora, {"agy", "agy2"}) == "claude"
+    assert proximo_livre({"codex": {"volta": fut}}, agora, {"agy", "agy2"}) == "claude2"
+    assert proximo_livre({"codex": {"volta": fut}, "claude2": {"volta": fut}}, agora, {"agy", "agy2"}) == "claude"
     assert proximo_livre({"codex": {"volta": pas}}, agora, set()) == "codex"  # volta vencida
     assert proximo_livre({"codex": {"volta": fut}, "agy": {"volta": fut}}, agora, {"claude"}) == "agy2"
-    assert proximo_livre({"codex": {"volta": fut}, "agy": {"volta": fut}, "agy2": {"volta": fut}}, agora, {"claude"}) is None
+    assert proximo_livre({"codex": {"volta": fut}, "agy": {"volta": fut}, "agy2": {"volta": fut}}, agora, {"claude"}) == "claude2"
+    assert proximo_livre({ag: {"volta": fut} for ag in ("codex", "agy", "agy2", "claude2")}, agora, {"claude"}) is None
 
 
 def test_cli_detecta_registra_uma_vez(tmp_path, monkeypatch, capsys):

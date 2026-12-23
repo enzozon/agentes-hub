@@ -62,9 +62,23 @@ def test_vigia_repassa_tarefa_ao_proximo_livre(tmp_path):
 def test_nunca_para_o_autor_e_pula_quem_recusa(tmp_path):
     orq = _orq(tmp_path, {"codex": _bloq(AGORA + timedelta(hours=1))}, {"r1": "codex"})
     f = Fakes(orq, recusa={"agy"})
-    assert repassar(orq, "r1", "codex", "agy2", AGORA, *f.args()) == (0, "claude")
-    assert [e[0] for e in f.envios] == ["claude"]
+    assert repassar(orq, "r1", "codex", "agy2", AGORA, *f.args()) == (0, "claude2")
+    assert [e[0] for e in f.envios] == ["claude2"]
     assert (orq / "tarefas" / "r1.md").read_text(encoding="utf-8").count("Continuação") == 1
+
+
+def test_repasse_entra_e_sai_do_claude2(tmp_path):
+    so_claudes = {ag: _bloq(AGORA + timedelta(hours=3)) for ag in ("codex", "agy", "agy2")}
+    orq = _orq(tmp_path, so_claudes | {"claude": _bloq(AGORA + timedelta(hours=1))}, {"r1": "claude"})
+    f = Fakes(orq)
+    assert repassar(orq, "r1", "claude", "", AGORA, *f.args()) == (0, "claude2") and f.interrompidos == ["claude"]
+    (orq / "limites.json").write_text(json.dumps(so_claudes | {"claude2": _bloq(AGORA + timedelta(hours=1))}))
+    assert repassar(orq, "r1", "claude2", "", AGORA, *f.args()) == (0, "claude") and f.interrompidos == ["claude", "claude2"]
+
+
+def test_claude2_nao_revisa_o_que_implementou(tmp_path):
+    orq = _orq(tmp_path, {ag: _bloq(AGORA + timedelta(hours=3)) for ag in ("codex", "agy", "agy2")}, {"r1": "codex"})
+    assert repassar(orq, "r1", "codex", "claude2", AGORA, *Fakes(orq).args()) == (0, "claude")
 
 
 def test_cota_do_proprio_agente_voltou_reenvia_sem_clear(tmp_path):
@@ -91,7 +105,7 @@ def test_lock_orq_wait_e_vigia_juntos_repassam_uma_vez(tmp_path):
 
 
 def test_ninguem_livre_fica_na_fila_ate_a_menor_volta(tmp_path):
-    voltas = {ag: AGORA + timedelta(hours=h) for ag, h in (("codex", 3), ("agy", 2), ("agy2", 4), ("claude", 5))}
+    voltas = {ag: AGORA + timedelta(hours=h) for ag, h in (("codex", 3), ("agy", 2), ("agy2", 4), ("claude2", 6), ("claude", 5))}
     orq = _orq(tmp_path, {ag: _bloq(v) for ag, v in voltas.items()}, {"t3": "agy"})
     f = Fakes(orq)
     cod, ate = repassar(orq, "t3", "agy", "", AGORA, *f.args())

@@ -19,12 +19,15 @@ def test_entrada_prompt_so_campos_permitidos():
     assert "[CPF]" in e["repos"][0]["prs_quebrados"][0]["titulo"]
 
 
-def test_cota_bloqueia():
+def test_cota_bloqueia(monkeypatch):
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     s = [{"_written_at": 1000, "_mtime": 1000, "rate_limits": {"seven_day": {"used_percentage": 89}}}]
     assert cota_bloqueia(s, 1500) == "cota alta (7d 89%)"
     assert cota_bloqueia(s, 1000 + 3601) is None          # snapshot velho: não bloqueia
     s5 = [{"_written_at": 1, "_mtime": 1, "rate_limits": {"five_hour": {"used_percentage": 91}}}]
     assert cota_bloqueia(s5, 2) == "cota alta (5h 91%)"
+    s5[0]["_account_dir"] = "/x/.claude-conta2"  # cota da outra conta: não pausa
+    assert cota_bloqueia(s5, 2) is None
 
 
 def test_trava(tmp_path):

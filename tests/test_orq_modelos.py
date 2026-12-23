@@ -36,9 +36,10 @@ def test_nivel_invalido(tmp_path):
 
 def test_mapa_tem_todos_agentes_e_niveis():
     m = tomllib.loads(MAPA.read_text())
-    for ag in ("claude", "codex", "agy", "agy2"):
+    for ag in ("claude", "claude2", "codex", "agy", "agy2"):
         assert "{modelo}" in m[ag]["comando"]
         assert all(m[ag][n] for n in ("leve", "medio", "pesado"))
+    assert m["claude2"] == m["claude"]
 
 
 def test_comando_por_agente():

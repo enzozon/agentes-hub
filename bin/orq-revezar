@@ -730,7 +730,8 @@ def executor_do_worktree(wt, orq, donos):
     if not arquivo.is_file():
         return None
     agente = arquivo.read_text().strip()
-    comandos = {"codex": {"codex", "node"}, "claude": {"claude", "node"}, "agy": {"agy"}, "agy2": {"agy"}}
+    comandos = {"codex": {"codex", "node"}, "claude": {"claude", "node"}, "claude2": {"claude", "node"},
+                "agy": {"agy"}, "agy2": {"agy"}}
     if agente not in comandos:
         return None
     paineis = tmux("list-panes", "-s", "-t", os.environ.get("ORQ_SESSION", "crm-dev"),
