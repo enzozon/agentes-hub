@@ -128,7 +128,11 @@ def cabecalho(sessao: str, raiz: Path, si: dict) -> Text:
 def bloco_agentes(pn: dict, por_nome: dict, orq: dict, cx: dict, raiz: Path) -> Group:
     """Cards um embaixo do outro; o texto quebra linha (sem truncar)."""
     cards = [linha_distribuicao(raiz / ".orq", time.time())]
-    limites = orq_limite._ler(raiz / ".orq")
+    try:
+        limites = orq_limite._ler(raiz / ".orq")
+    except orq_limite.LimitesInvalidos:
+        limites = {}
+        cards.append(Text("cota ilegível (.orq/limites.json)", style="bold red3"))
     for nome, papel, tecla, chave in (("ORQUESTRADOR", "orquestrador", "janela à esquerda", "orquestrador"), ("CLAUDE executor", "claude", "Alt+1", "executor"),
                                      ("CLAUDE2 executor (conta 2)", "claude2", "Alt+7", "executor2")):
         c = dados_claude(por_nome.get(chave))

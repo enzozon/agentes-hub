@@ -525,3 +525,10 @@ def test_vigia_pedido_de_permissao_do_agy_continua_barrando(tmp_path):
     tela = LIMITE_AGY + "Approve this command?\n" + f"> {DICA_AGY}\n" + "barra\n" * 5
     orq, teclas = _vigia(tmp_path, tela, {}, rodadas=1, agente="agy")
     assert json.loads((orq / "limites.json").read_text()) == {} and teclas == []
+
+
+def test_painel_segue_com_limites_ilegivel(tmp_path):
+    (tmp_path / ".orq").mkdir()
+    (tmp_path / ".orq/limites.json").write_text("{")
+    txt = render_texto(agents_dash.bloco_agentes({}, {}, _orq_painel([], []), {}, tmp_path))
+    assert "cota ilegível" in txt and "CODEX" in txt
