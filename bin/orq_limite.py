@@ -9,6 +9,7 @@ CLI (estado em <.orq>/limites.json; diretório por --orq, $ORQ_DIR ou ./.orq):
   orq_limite.py status <agente> [--orq D]         imprime HH:MM da volta e sai 0 se bloqueado; senão sai 1.
   orq_limite.py cota-codex <nivel>              consulta a janela de 5 h; sai 3 se o nível for recusado.
   orq_limite.py cota-claude2 <nivel>            o mesmo, com a janela de 5 h da conta 2 do Claude.
+  orq_limite.py publicado <pedido sem extensão>   sai 0 se o resultado da tarefa já vale como pronto.
   orq_limite.py situacao                          lê a tela inteira no stdin; imprime trabalhando|parado|incerto.
   orq_limite.py nivel <pedido.md>                 imprime o nível escrito no pedido (medio se não houver), sem conferir.
   orq_limite.py volta-min [--excluir a,b] [--orq D]  imprime o epoch da menor volta futura; sai 1 se nenhuma.
@@ -487,14 +488,39 @@ AVISO_REPASSE = (
 )
 
 
+# resultado sem a marca: vale depois de parado por este tempo acordado
+ESTAVEL_MS = 60_000
+PASSO_MS = 30_000  # máximo somado entre duas olhadas: uma suspensão não completa os 60 s sozinha
+
+
 def resultado_publicado(tarefas: Path, ide: str) -> bool:
+    """Única regra de "tarefa pronta": resultado não vazio e, em envio que exige marca, a marca ou o arquivo parado."""
     try:
-        tamanho = (tarefas / f"{ide}.resultado.md").stat().st_size
+        st = (tarefas / f"{ide}.resultado.md").stat()
     except FileNotFoundError:
         return False
-    return bool(tamanho) and (
-        not (tarefas / f"{ide}.resultado-exige-marca").exists() or (tarefas / f"{ide}.resultado-pronto").exists()
-    )
+    if not st.st_size:
+        return False
+    if not (tarefas / f"{ide}.resultado-exige-marca").exists() or (tarefas / f"{ide}.resultado-pronto").exists():
+        return True
+    return _parado(tarefas / f"{ide}.resultado-visto", f"{st.st_ino}:{st.st_size}:{st.st_mtime_ns}")
+
+
+def _parado(visto: Path, assinatura: str) -> bool:
+    """Acumula em <id>.resultado-visto o tempo acordado que o arquivo passou igual, entre quem quer que olhe."""
+    agora = time.monotonic_ns() // 1_000_000
+    try:
+        antes, total, ultimo = visto.read_text().split()
+        total = int(total) + min(max(agora - int(ultimo), 0), PASSO_MS) if antes == assinatura else 0
+    except (OSError, ValueError):
+        total = 0
+    try:
+        tmp = visto.with_name(f"{visto.name}.{os.getpid()}.tmp")
+        tmp.write_text(f"{assinatura} {total} {agora}")
+        tmp.replace(visto)
+    except OSError:
+        pass
+    return total >= ESTAVEL_MS
 
 
 def _ocupados(tarefas: Path, menos: str) -> set[str]:
@@ -747,6 +773,9 @@ def _main(argv: list[str]) -> int:
     if cmd == "nivel" and len(argv) >= 2:
         print(nivel_do_pedido(Path(argv[1]).read_text(encoding="utf-8", errors="replace")))
         return 0
+    if cmd == "publicado" and len(argv) >= 2:
+        pedido = Path(argv[1])  # caminho do pedido sem extensão
+        return 0 if resultado_publicado(pedido.parent, pedido.name) else 1
     if cmd == "log" and len(argv) >= 3:
         vault = os.environ.get("ORQ_DEVVAULT", DEVVAULT_PADRAO).strip()
         if vault:

@@ -4,6 +4,7 @@ import subprocess
 
 import pytest
 
+import orq_limite
 from conftest import RAIZ
 
 
@@ -69,3 +70,42 @@ def test_resultado_de_envio_novo_aguarda_marca_de_publicacao(espera):
     (tarefas / "t1.resultado.md").write_text("parcial estável")
     r = roda("marcado")
     assert r.returncode == 0 and r.stdout.endswith("completo\n")
+
+
+def _envio_novo(tarefas):
+    (tarefas / "t1.resultado-exige-marca").touch()
+    (tarefas / "t1.resultado.md").write_text("pronto, sem marca\n")
+
+
+def test_resultado_estavel_sem_marca_e_aceito_apos_60s_acordado(tmp_path, monkeypatch):
+    agora = [0]
+    monkeypatch.setattr(orq_limite.time, "monotonic_ns", lambda: agora[0] * 1_000_000_000)
+    _envio_novo(tmp_path)
+
+    def publicado(segundo):
+        agora[0] = segundo
+        return orq_limite.resultado_publicado(tmp_path, "t1")
+
+    assert not publicado(0) and not publicado(30) and not publicado(59)
+    assert publicado(61) and publicado(61)
+    (tmp_path / "t1.resultado.md").write_text("mudou de novo\n")
+    assert not publicado(62)
+    assert not publicado(7200)  # um salto (suspensão) vale no máximo 30 s
+    (tmp_path / "t1.resultado-pronto").touch()
+    assert publicado(7200)
+
+
+def test_timeout_avisa_que_ha_resultado_sem_marca(espera):
+    tarefas, roda = espera
+    _envio_novo(tarefas)
+    r = roda("nada", timeout=0)
+    assert r.returncode == 124 and "resultado sem a marca" in r.stderr
+
+
+def test_orq_wait_aceita_resultado_estavel_sem_marca(espera):
+    tarefas, roda = espera
+    _envio_novo(tarefas)
+    st = (tarefas / "t1.resultado.md").stat()
+    (tarefas / "t1.resultado-visto").write_text(f"{st.st_ino}:{st.st_size}:{st.st_mtime_ns} 60000 0")
+    r = roda("nada")
+    assert r.returncode == 0 and r.stdout.endswith("pronto, sem marca\n")

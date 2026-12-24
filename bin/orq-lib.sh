@@ -36,7 +36,8 @@ orq_painel() { # orq_painel <papel> — pane_id do painel com @role=<papel> na s
   tmux list-panes -s -t "$ORQ_SESSION" -F '#{pane_id} #{@role}' 2>/dev/null | awk -v r="$1" '$2==r{print $1; exit}' || true # sessão ausente: vazio (o chamador avisa)
 }
 orq_resultado_publicado() { # $1 = caminho do pedido sem extensão
-  [ -s "$1.resultado.md" ] && { [ ! -e "$1.resultado-exige-marca" ] || [ -e "$1.resultado-pronto" ]; }
+  # regra em orq_limite.resultado_publicado; os dois primeiros testes só evitam abrir o Python nos casos óbvios
+  [ -s "$1.resultado.md" ] && { [ ! -e "$1.resultado-exige-marca" ] || [ -e "$1.resultado-pronto" ] || orq_limite publicado "$1"; }
 }
 orq_valida_id() { [[ "$1" =~ ^[A-Za-z0-9_-]{1,40}$ ]] || { echo "id inválido '$1'" >&2; exit 2; }; }
 orq_limite() { python3 -I "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/orq_limite.py" "$@"; }

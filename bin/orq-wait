@@ -53,8 +53,12 @@ while true; do
     fi
   fi
   if [ "$agora" -ge "$fim" ] && ! { [ -e "$T.aguardando" ] && [ "$AG" != '?' ] && [ ! -e "$PENDENTE" ]; }; then
-    orq_evento "$D" "$AG" orquestrador "$ID" timeout "sem resultado em ${TO}s"
-    echo "orq-wait: timeout ($ID, $AG)" >&2
+    sem_marca=""
+    if [ -s "$R" ] && [ -e "$T.resultado-exige-marca" ] && [ ! -e "$T.resultado-pronto" ]; then
+      sem_marca="; há resultado sem a marca .resultado-pronto em $R"
+    fi
+    orq_evento "$D" "$AG" orquestrador "$ID" timeout "sem resultado em ${TO}s$sem_marca"
+    echo "orq-wait: timeout ($ID, $AG)$sem_marca" >&2
     "$BIN/erro-registra" orq-wait erro "timeout $ID ($AG) em ${TO}s"; exit 124
   fi
   sleep 5
