@@ -737,12 +737,27 @@ def git(wt, *a):
     return r.stdout
 
 
-def tarefas_abertas(orq):
+ABANDONADA_S = 7 * 86400  # sem resultado há mais que isso: não trava a troca, só fica registrada
+
+
+def _sem_resultado(orq):
+    """(id, abandonada) das tarefas enviadas, sem resultado e não canceladas."""
     tarefas = orq / "tarefas"
-    ids = {p.stem for ext in (".inicio", ".agente", ".entrega-incerta") for p in tarefas.glob(f"*{ext}")}
-    for id_ in sorted(ids):
+    mexidas = {}
+    for ext in (".inicio", ".agente", ".entrega-incerta"):
+        for p in tarefas.glob(f"*{ext}"):
+            mexidas[p.stem] = max(mexidas.get(p.stem, 0), p.stat().st_mtime)
+    for id_ in sorted(mexidas):
         if not resultado_publicado(tarefas, id_) and not (tarefas / f"{id_}.cancelada").exists():
-            yield id_
+            yield id_, time.time() - mexidas[id_] > ABANDONADA_S
+
+
+def tarefas_abertas(orq):
+    return (id_ for id_, velha in _sem_resultado(orq) if not velha)
+
+
+def tarefas_abandonadas(orq):
+    return [id_ for id_, velha in _sem_resultado(orq) if velha]
 
 
 def anota_vigia(orq):
@@ -1101,7 +1116,7 @@ def troca(pane, d, st, pct, cwd):
             erro = envia(pane, "/clear", exigir_parado=True, confirma=continua_valido)
             if erro is None:
                 registro(orq, "troca", pct, "travas conferidas", tarefas=len(set(ID_FILA.findall(conteudo["FILA.md"].decode()))),
-                         agentes=len(vivos))
+                         agentes=len(vivos), abandonadas=tarefas_abandonadas(orq))
                 return None
             pendente.unlink()
         else:
@@ -1380,8 +1395,11 @@ def cmd_confere():
         print(f"vinha ativo da sessão anterior: {a['tipo']} {id_}; confira se continua vivo (.orq/agentes/{id_}.md)")
     for m in hook.abertas(orq):
         print(f"SEM RESPOSTA {m['id']} ({m['hora']}): {m['texto']}")
+    velhas = tarefas_abandonadas(orq)
+    if velhas:
+        print(f"sem resultado há mais de 7 dias (não travam a troca): {', '.join(velhas)}")
     print(f"NÃO BATE: {falta}" if falta else "Tudo bate.")
-    registro(orq, "conferencia", None, falta or "tudo bate", antes=len(antes), agora=len(agora))
+    registro(orq, "conferencia", None, falta or "tudo bate", antes=len(antes), agora=len(agora), abandonadas=velhas)
     return "recupere o que falta antes de lançar qualquer coisa" if falta else None
 
 

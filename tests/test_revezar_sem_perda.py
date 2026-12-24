@@ -1182,15 +1182,30 @@ def test_telegram_arquiva_aviso_vencido_e_invalido_sem_bloquear_fila(tmp_path, m
     assert (fila / "invalidos" / ruim.name).read_bytes() == b"\xff"
 
 
-def test_tarefas_abertas_inclui_resultado_vazio_e_tarefa_antiga(tmp_path):
+def test_tarefas_abertas_inclui_resultado_vazio_e_ignora_abandonada(tmp_path):
     tarefas = tmp_path / "tarefas"
     tarefas.mkdir()
     (tarefas / "vazio.inicio").touch()
     (tarefas / "vazio.resultado.md").touch()
-    antiga = tarefas / "antiga.inicio"
-    antiga.touch()
-    os.utime(antiga, (1, 1))
-    assert list(_carrega_revezar().tarefas_abertas(tmp_path)) == ["antiga", "vazio"]
+    for nome, dias in (("recente", 6), ("abandonada", 8)):
+        marca = tarefas / f"{nome}.inicio"
+        marca.touch()
+        os.utime(marca, (time.time() - dias * 86400,) * 2)
+    revezar = _carrega_revezar()
+    assert list(revezar.tarefas_abertas(tmp_path)) == ["recente", "vazio"]
+    assert revezar.tarefas_abandonadas(tmp_path) == ["abandonada"]
+
+
+def test_troca_registra_tarefa_abandonada_sem_travar(completo):
+    c = completo
+    t = c.orq / "tarefas"
+    t.mkdir(exist_ok=True)
+    (t / "V1.agente").write_text("codex")
+    os.utime(t / "V1.agente", (1, 1))
+    _roda(c.env)
+    assert _limpou(c.tmp) == 1
+    registros = [json.loads(ln) for ln in (c.orq / "revezamentos.jsonl").read_text().splitlines()]
+    assert [r["abandonadas"] for r in registros if r["tipo"] == "troca"] == [["V1"]]
 
 
 def test_registra_lembrete_sem_id(tmp_path):
