@@ -73,6 +73,11 @@ Você digita **só na janela do Orquestrador** (esquerda). A janela `crm-dev` (d
 - Antes de enviar a codex ou claude2, o `orq-task` confere a janela de 5 h: aceita qualquer nível até 100%; em 100%, recusa e diz a hora da volta.
 - `orq-task` recusa (código 3) agente sem cota. Consultas: `bin/orq_limite.py livre [--excluir a,b]` · `bin/orq_limite.py status <agente>`.
 
+## Listas do Enzo na troca e na publicação
+Se o projeto tem `.orq/testar-crm.md` ou `.orq/pendencias-enzo.md` (`bin/orq_listas.py`), o texto de retomada já traz o bloco da primeira mensagem, a troca copia as listas para `.orq/fila-copias/` e o `orq-revezar confere` acusa item sumido sem registro no `FILA-historico.md` ou total de cabeçalho errado. Nada disso impede a troca.
+
+Depois de publicar: `orq-revezar publicacao <versão anterior> <versão nova>`. Aponta cada `feat`, `fix` ou `perf` sem item na `testar-crm.md`, casando pela PR ou tarefa citada na lista ou na linha do item na FILA. Só lê.
+
 ## Distribuição automática
 O `agentes-vigia` entrega as tarefas prontas aos agentes livres, a cada minuto e sem gastar IA. **Nasce desligada.**
 
