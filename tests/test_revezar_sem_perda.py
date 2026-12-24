@@ -1,5 +1,6 @@
 """Revezamento sem perda: mensagem do Enzo, avisos e travas (tmux falso, HOME em tmp)."""
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -1144,3 +1145,89 @@ def test_vigia_envia_tarefa_fora_da_fila_e_a_troca_espera(completo):
         (t / f"T99.{ext}").touch()
     _roda(c.env)
     assert _limpou(c.tmp) == 0 and "não contém a tarefa aberta T99" in _instrucao_pedido(c.proj)
+
+
+def test_hook_pula_linha_com_utf8_invalido(tmp_path):
+    hook.registra(tmp_path, "s", ["primeira"])
+    hook.registra(tmp_path, "s", ["segunda"])
+    arquivo = tmp_path / "mensagens.jsonl"
+    primeira, segunda = arquivo.read_bytes().splitlines(keepends=True)
+    arquivo.write_bytes(primeira + b'{"texto":"\xff","id":"ruim"}\n' + segunda)
+    assert [m["texto"] for m in hook.abertas(tmp_path)] == ["primeira", "segunda"]
+
+
+def test_telegram_arquiva_aviso_vencido_e_invalido_sem_bloquear_fila(tmp_path, monkeypatch):
+    revezar = _carrega_revezar()
+    monkeypatch.setattr(revezar, "CACHE", tmp_path)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "ficticio")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "123")
+    fila = tmp_path / "telegram"
+    fila.mkdir()
+    velho, ruim, novo = [fila / f"{n}.txt" for n in range(3)]
+    velho.write_text("venceu")
+    os.utime(velho, (1, 1))
+    ruim.write_bytes(b"\xff")
+    novo.write_text("enviar")
+    enviados = []
+
+    def envia(req, timeout):
+        enviados.append(json.loads(req.data)["text"])
+        return io.BytesIO()
+
+    monkeypatch.setattr(revezar.urllib.request, "urlopen", envia)
+    assert revezar.envia_telegram() is None
+    assert enviados == ["enviar"]
+    assert not list(fila.glob("*.txt"))
+    assert (fila / "vencidos" / velho.name).read_text() == "venceu"
+    assert (fila / "invalidos" / ruim.name).read_bytes() == b"\xff"
+
+
+def test_tarefas_abertas_inclui_resultado_vazio_e_ignora_abandonada(tmp_path):
+    tarefas = tmp_path / "tarefas"
+    tarefas.mkdir()
+    (tarefas / "vazio.inicio").touch()
+    (tarefas / "vazio.resultado.md").touch()
+    for nome, dias in (("recente", 6), ("abandonada", 8)):
+        marca = tarefas / f"{nome}.inicio"
+        marca.touch()
+        os.utime(marca, (time.time() - dias * 86400,) * 2)
+    revezar = _carrega_revezar()
+    assert list(revezar.tarefas_abertas(tmp_path)) == ["recente", "vazio"]
+    assert revezar.tarefas_abandonadas(tmp_path) == ["abandonada"]
+
+
+def test_troca_registra_tarefa_abandonada_sem_travar(completo):
+    c = completo
+    t = c.orq / "tarefas"
+    t.mkdir(exist_ok=True)
+    (t / "V1.agente").write_text("codex")
+    os.utime(t / "V1.agente", (1, 1))
+    _roda(c.env)
+    assert _limpou(c.tmp) == 1
+    registros = [json.loads(ln) for ln in (c.orq / "revezamentos.jsonl").read_text().splitlines()]
+    assert [r["abandonadas"] for r in registros if r["tipo"] == "troca"] == [["V1"]]
+
+
+def test_registra_lembrete_sem_id(tmp_path):
+    estado = tmp_path / "estado.md"
+    estado.touch()
+    revezar = _carrega_revezar()
+    avisos = [("Confira a fila às 15h", {"origin": {"kind": "cron"}})]
+    for _ in range(2):
+        revezar.anota_avisos(tmp_path, avisos)
+    assert estado.read_text().count("Confira a fila às 15h") == 1
+
+
+def test_troca_manual_sem_claude_falha(tmp_path):
+    env, home, _ = _ambiente(tmp_path)
+    env.update(FAKE_COMANDO="bash", FAKE_PID="999999999")
+    r = subprocess.run([RAIZ / "bin/orq-trocar"], env=env, capture_output=True, text=True)
+    assert r.returncode == 1 and "o Claude não está rodando" in r.stderr
+    assert not (home / ".cache/orq-revezar/manual.json").exists()
+
+
+def test_tarefa_de_entrega_incerta_entra_nas_travas(tmp_path):
+    tarefas = tmp_path / "tarefas"
+    tarefas.mkdir()
+    (tarefas / "incerta.entrega-incerta").write_text("codex\n")
+    assert list(_carrega_revezar().tarefas_abertas(tmp_path)) == ["incerta"]

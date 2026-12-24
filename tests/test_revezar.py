@@ -463,14 +463,15 @@ def test_trava_refaz_o_pedido_com_o_motivo(tmp_path, caso, motivo):
     assert _log(tmp_path).count("aviso") == 1
 
 
-def test_fila_ignora_tarefa_antiga_concluida_e_evento_do_revezamento(tmp_path):
+def test_fila_ignora_tarefas_encerradas_e_evento_do_revezamento(tmp_path):
     env, home, proj = _ambiente(tmp_path)
     st, eco = _prepara_etapa2(tmp_path, env, home, proj)
     orq = proj / ".orq"
     tarefas = orq / "tarefas"
     for id_ in ("t1", "t2", "t3"):
         (tarefas / f"{id_}.inicio").touch()
-    (tarefas / "t2.resultado.md").touch()
+    (tarefas / "t2.resultado.md").write_text("concluída\n")
+    (tarefas / "t3.cancelada").touch()
     antiga = time.time() - 8 * 86400
     os.utime(tarefas / "t3.inicio", (antiga, antiga))
     (orq / "FILA.md").write_text("- `t1` em andamento\n")
@@ -562,3 +563,17 @@ def test_retomada_rejeita_destino_errado(tmp_path, troca):
     assert not pend.exists() and len(list(pend.parent.glob("retomada-vencida-*.json"))) == 1
     assert (proj / ".orq/revezamento-retomada.md").read_text().strip()  # o aviso manda abrir este arquivo
     assert not _retomadas(tmp_path)
+
+
+def test_retomada_aceita_painel_recriado_do_mesmo_projeto(tmp_path):
+    env, home, proj = _ambiente(tmp_path)
+    st, eco = _prepara_etapa2(tmp_path, env, home, proj)
+    _confirma_transcricao(tmp_path, home, st)
+    (tmp_path / "tela").write_text(f"{eco}\n● {st['codigo']}\n❯ \n")
+    _roda({**env, "ORQ_REVEZAR_TENTATIVAS": "0"})
+    pend = home / ".cache/orq-revezar/retomada.json"
+    snap = home / ".cache/agents-dash/claude/s2.json"
+    snap.write_text(json.dumps({**json.loads(snap.read_text()), "tmux_pane": "%2"}))
+    (tmp_path / "bin/tmux").write_text(FAKE.replace("%%1", "%%2"))
+    _roda(env)
+    assert not pend.exists() and len(_retomadas(tmp_path)) == 1

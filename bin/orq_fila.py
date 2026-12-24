@@ -119,12 +119,14 @@ def travados(t: Path, sufixo: str) -> set[str]:
 def abertas(t: Path) -> dict[str, str]:
     """Tarefa em andamento -> agente ("" = envio em curso). Envio sem confirmação conta como em andamento."""
     em_curso = dict.fromkeys(travados(t, ".envio.lock"), "")
-    for ext in (".entrega-incerta", ".agente"):
+    for ext in (".agente", ".entrega-incerta"):
         for f in t.glob(f"*{ext}"):
             ide = f.name.removesuffix(ext)
-            r = t / f"{ide}.resultado.md"
-            if not _existe(t, ide, ".cancelada") and not (r.exists() and r.stat().st_size):
-                em_curso[ide] = f.read_text(encoding="utf-8").strip()
+            if not _existe(t, ide, ".cancelada") and not orq_limite.resultado_publicado(t, ide):
+                try:
+                    em_curso[ide] = f.read_text(encoding="utf-8").strip()
+                except FileNotFoundError:
+                    continue
     return em_curso
 
 
@@ -307,4 +309,7 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except orq_limite.LimitesInvalidos as erro:
+        sys.exit(str(erro))

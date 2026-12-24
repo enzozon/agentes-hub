@@ -6,8 +6,8 @@ D="$(orq_dir)"; N="${1:-15}"
 echo "== tarefas"
 for t in "$D"/tarefas/*.md; do
   [ -e "$t" ] || continue; case "$t" in *.resultado.md) continue ;; esac
-  id="$(basename "$t" .md)"; ag="$(cat "$D/tarefas/$id.agente" 2>/dev/null || echo '-')"
-  if [ -s "$D/tarefas/$id.resultado.md" ]; then st="pronta"; elif [ -e "$D/tarefas/$id.cancelada" ]; then st="cancelada"; elif [ -e "$D/tarefas/$id.repasse-limite" ]; then st="parada"; elif [ -f "$D/tarefas/$id.agente" ]; then st="em andamento"; else st="na fila"; fi
+  id="$(basename "$t" .md)"; ag="$(cat "$D/tarefas/$id.entrega-incerta" 2>/dev/null || cat "$D/tarefas/$id.agente" 2>/dev/null || echo '-')"
+  if orq_resultado_publicado "$D/tarefas/$id"; then st="pronta"; elif [ -e "$D/tarefas/$id.cancelada" ]; then st="cancelada"; elif [ -e "$D/tarefas/$id.repasse-limite" ]; then st="parada"; elif [ -f "$D/tarefas/$id.entrega-incerta" ]; then st="entrega incerta"; elif [ -f "$D/tarefas/$id.agente" ]; then st="em andamento"; else st="na fila"; fi
   printf '%-10s %-7s %-13s %s\n' "$id" "$ag" "$st" "$(grep -m1 -E '^# ' "$t" | sed 's/^# //')"
 done
 echo "== últimos eventos"

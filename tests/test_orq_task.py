@@ -22,12 +22,19 @@ case "$1" in
 list-panes) echo "%2 $AGENTE";;
 display-message) echo "$PROCESSO";;
 capture-pane) if [ -e digitado ] && [ "$MODO" = ok ]; then echo 'Working (esc to interrupt)'
+  elif [[ "$MODO" = agy-* ]]; then
+    if [ "$MODO" = agy-quebrada ]; then printf '> Auto mode: edits & safe commands auto-appr\noved (shift+tab to cycle)\n'
+    else echo '> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)'; fi
+    if [ "$MODO" = agy-permissao ]; then echo 'Approve this command?'; fi
+    if [ -e digitado ]; then echo 'esc to cancel'; fi
   elif [ "$MODO" = iniciando ]; then echo iniciando
   elif [ "$MODO" = rascunho ]; then echo '› texto do Enzo'
   elif [ "$MODO" = cursor ] && [ ! -e digitado ]; then printf '› \033[7mA\033[0;2mlguma sugestão\033[0m\n'
   elif [ "$MODO" = cursor ]; then echo 'Working (esc to interrupt)'
   else printf '\033[1m%s\033[0m\u00a0\033[2mAlguma sugestão\033[0m\n' "$CAMPO"; yes '' | head -30; fi;;
-send-keys) echo "$*" >> teclas; case "$*" in *'[fim:r1]'*) touch digitado;; esac;;
+send-keys) echo "$*" >> teclas; case "$*" in *'[fim:r1]'*) touch digitado;;
+  *' Enter') if [ "$MODO" = morto ] && [ -e digitado ]; then kill -KILL "$PPID"; fi;;
+  esac;;
 esac""",
     }.items():
         p = tmp_path / nome
@@ -63,6 +70,7 @@ def test_entrega_confirmada(entrega, modo):
             assert (t / "r1.entrega-incerta").read_text().strip() == "codex"
             assert envia("ok").returncode == 1
             (t / "r1.resultado.md").write_text("novo")
+            (t / "r1.resultado-pronto").touch()
             (t.parent.parent / "digitado").unlink()
             assert envia("ok").returncode == 0 and not (t / "r1.entrega-incerta").exists()
         else:
@@ -273,3 +281,53 @@ esac""")
     nova = f"{prefixo}claude {args}"
     esperado = f"{prefixo}claude --resume {certo} {args} || {nova}" if com_conversa else nova
     assert (tmp_path / "teclas").read_text().splitlines() == [esperado]
+
+
+@pytest.mark.parametrize("agente", ["agy", "agy2"])
+@pytest.mark.parametrize(("modo", "codigo"), [("agy-dica", 0), ("agy-quebrada", 0), ("agy-permissao", 1)])
+def test_dica_do_agy_nao_e_permissao(entrega, agente, modo, codigo):
+    tarefas, envia = entrega
+    resultado = envia(modo, agente=agente, processo="agy")
+    assert resultado.returncode == codigo, resultado.stderr
+    assert (tarefas.parent.parent / "teclas").exists() == (codigo == 0)
+
+
+def test_limites_ilegivel_impede_envio(entrega):
+    tarefas, envia = entrega
+    (tarefas.parent / "limites.json").write_text("{")
+    r = envia("ok")
+    assert r.returncode == 2 and b"limites.json" in r.stderr
+    assert not (tarefas.parent.parent / "chamadas-tmux").exists()
+
+
+def test_vigia_e_wait_veem_dono_depois_de_sigkill_no_enter(tmp_path, entrega):
+    tarefas, envia = entrega
+    assert envia("morto").returncode == -9
+    assert not (tarefas / "r1.agente").exists()
+    assert (tarefas / "r1.entrega-incerta").read_text().strip() == "codex"
+
+    est = tmp_path / ".config/agentes-hub"
+    est.mkdir(parents=True)
+    (est / "ultimo-dev").write_text(str(tmp_path))
+    (tmp_path / "tmux").write_text('#!/bin/sh\nexit 0\n')
+    env = {**os.environ, "HOME": str(tmp_path), "ORQ_SESSION": "teste",
+           "ORQ_REVEZAR": "0", "ORQ_DISTRIBUIR": "0", "PATH": f"{tmp_path}:/usr/bin:/bin"}
+    for _ in range(2):
+        subprocess.run([RAIZ / "bin/agentes-vigia"], cwd=tmp_path, env=env, check=True, timeout=15)
+    aviso = tmp_path / ".local/state/agentes-hub/erros.jsonl"
+    (tarefas / "r1.resultado.md").write_text("novo")
+    assert (tarefas / "r1.resultado-exige-marca").exists()
+    (tarefas / "r1.resultado-pronto").touch()
+    r = subprocess.run([RAIZ / "bin/orq-wait", "r1", "10"], cwd=tmp_path, env=env,
+                       capture_output=True, check=True, timeout=15)
+    assert b"r1 (codex)" in r.stdout
+    assert len(aviso.read_text().splitlines()) == 1 and "entrega incerta" in aviso.read_text()
+
+
+def test_status_mostra_entrega_incerta_com_dono_anterior(tmp_path, entrega):
+    tarefas, _ = entrega
+    (tarefas / "r1.resultado.md").unlink()
+    (tarefas / "r1.agente").write_text("codex")
+    (tarefas / "r1.entrega-incerta").write_text("agy")
+    r = subprocess.run([RAIZ / "bin/orq-status"], cwd=tmp_path, capture_output=True, check=True, text=True)
+    assert "r1 agy entrega incerta exemplo" in [" ".join(linha.split()) for linha in r.stdout.splitlines()]

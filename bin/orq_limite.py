@@ -9,6 +9,8 @@ CLI (estado em <.orq>/limites.json; diretório por --orq, $ORQ_DIR ou ./.orq):
   orq_limite.py status <agente> [--orq D]         imprime HH:MM da volta e sai 0 se bloqueado; senão sai 1.
   orq_limite.py cota-codex <nivel>              consulta a janela de 5 h; sai 3 se o nível for recusado.
   orq_limite.py cota-claude2 <nivel>            o mesmo, com a janela de 5 h da conta 2 do Claude.
+  orq_limite.py publicado <pedido sem extensão>   sai 0 se o resultado da tarefa já vale como pronto.
+  orq_limite.py sem-dica                          repete o stdin sem a dica do campo vazio do agy.
   orq_limite.py situacao                          lê a tela inteira no stdin; imprime trabalhando|parado|incerto.
   orq_limite.py nivel <pedido.md>                 imprime o nível escrito no pedido (medio se não houver), sem conferir.
   orq_limite.py volta-min [--excluir a,b] [--orq D]  imprime o epoch da menor volta futura; sai 1 se nenhuma.
@@ -37,6 +39,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 # agy2 = Claude via agy (cota Claude da conta Google) · claude2 = conta 2 do Claude; o claude divide a cota com o orquestrador
@@ -71,9 +74,20 @@ MENU_LIMITE = re.compile(r"what do you want to do", re.I)  # menu do Claude ao b
 DIALOGO = re.compile(r"do you want|would you like to|allow (?:once|this|command)|approve|\(y/n\)|yes, and", re.I)
 
 
+# dica do campo vazio do agy ("auto-approved" casaria com pedido de permissão); o terminal pode quebrá-la no meio
+_DICA_AGY = "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
+DICA_AGY = re.compile(
+    r"^[ \t]*(>[ \t]*)?" + r"\s*".join(map(re.escape, _DICA_AGY.replace(" ", ""))) + r"[ \t]*$", re.M)
+
+
+def sem_dica_agy(tela: str) -> str:
+    """Tira só a dica exata, preservando o `>` do campo."""
+    return DICA_AGY.sub(r"\1", tela)
+
+
 def situacao_painel(tela: str) -> str:
     """trabalhando | parado (mensagem de limite à vista) | incerto. Só `parado` permite passar a tarefa a outro."""
-    fim = "\n".join([ln for ln in tela.splitlines() if ln.strip()][-20:])
+    fim = "\n".join([ln for ln in sem_dica_agy(tela).splitlines() if ln.strip()][-20:])
     if TRABALHANDO.search(fim):
         return "trabalhando"
     if menu_limite_aberto(fim):  # o "Esc to cancel" dele não é agente trabalhando
@@ -405,11 +419,25 @@ def _lock(orq: Path):
             fcntl.flock(f, fcntl.LOCK_UN)
 
 
+class LimitesInvalidos(ValueError):
+    pass
+
+
 def _ler(orq: Path) -> dict:
+    arquivo = orq / "limites.json"
     try:
-        return json.loads((orq / "limites.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+        estado = json.loads(arquivo.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        if not arquivo.is_symlink():
+            return {}
+        raise LimitesInvalidos(f"{arquivo}: destino ausente") from None
+    except (OSError, ValueError) as erro:
+        raise LimitesInvalidos(f"{arquivo}: leitura inválida ({type(erro).__name__})") from None
+    if not isinstance(estado, dict) or any(
+        not isinstance(e, dict) or not _dt(e.get("volta")) for e in estado.values()
+    ):
+        raise LimitesInvalidos(f"{arquivo}: formato de cotas inválido")
+    return estado
 
 
 def _escrever(orq: Path, estado: dict) -> None:
@@ -472,15 +500,49 @@ AVISO_REPASSE = (
 )
 
 
+# resultado sem a marca: vale depois de parado por este tempo acordado
+ESTAVEL_MS = 60_000
+PASSO_MS = 30_000  # máximo somado entre duas olhadas: uma suspensão não completa os 60 s sozinha
+
+
+def resultado_publicado(tarefas: Path, ide: str) -> bool:
+    """Única regra de "tarefa pronta": resultado não vazio e, em envio que exige marca, a marca ou o arquivo parado."""
+    try:
+        st = (tarefas / f"{ide}.resultado.md").stat()
+    except FileNotFoundError:
+        return False
+    if not st.st_size:
+        return False
+    if not (tarefas / f"{ide}.resultado-exige-marca").exists() or (tarefas / f"{ide}.resultado-pronto").exists():
+        return True
+    return _parado(tarefas / f"{ide}.resultado-visto", f"{st.st_ino}:{st.st_size}:{st.st_mtime_ns}")
+
+
+def _parado(visto: Path, assinatura: str) -> bool:
+    """Acumula em <id>.resultado-visto o tempo acordado que o arquivo passou igual, entre quem quer que olhe."""
+    agora = time.monotonic_ns() // 1_000_000
+    try:
+        antes, total, ultimo = visto.read_text().split()
+        total = int(total) + min(max(agora - int(ultimo), 0), PASSO_MS) if antes == assinatura else 0
+    except (OSError, ValueError):
+        total = 0
+    try:
+        tmp = visto.with_name(f"{visto.name}.{os.getpid()}.tmp")
+        tmp.write_text(f"{assinatura} {total} {agora}")
+        tmp.replace(visto)
+    except OSError:
+        pass
+    return total >= ESTAVEL_MS
+
+
 def _ocupados(tarefas: Path, menos: str) -> set[str]:
-    """Agentes com outra tarefa em andamento (sem resultado e não cancelada)."""
+    """Agentes com outra tarefa em andamento ou com envio não confirmado (sem resultado e não cancelada)."""
     occ = set()
-    for a in tarefas.glob("*.agente"):
-        ide = a.name[: -len(".agente")]
+    for a in (*tarefas.glob("*.agente"), *tarefas.glob("*.entrega-incerta")):
+        ide = a.stem
         if ide == menos or (tarefas / f"{ide}.cancelada").exists():
             continue
-        r = tarefas / f"{ide}.resultado.md"
-        if not (r.exists() and r.stat().st_size):
+        if not resultado_publicado(tarefas, ide):
             occ.add(a.read_text(encoding="utf-8").strip())
     return occ
 
@@ -495,7 +557,7 @@ def _evento(orq: Path, para: str, tarefa: str, tipo: str, resumo: str, de: str =
 def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, situacao, interromper, notificar, *, herda_travas=False,
              guardar_claude=False) -> tuple[int, str]:
     """Passa <ide> de `de` (sem cota) ao próximo agente livre. Lock por tarefa: orq-wait e vigia juntos
-    repassam uma vez só. enviar(ag, ide, manter) -> bool; situacao(ag) -> situacao_painel; interromper(ag); notificar(msg).
+    repassam uma vez só. enviar(ag, ide, manter) -> bool | "sem-cota"; situacao(ag) -> situacao_painel; interromper(ag); notificar(msg).
     O dono pode ter voltado a trabalhar (429 passageiro): aí a tarefa continua com ele. Sem certeza, espera.
     guardar_claude: a conta 1 está perto do fim, o claude não recebe tarefa de outro."""
     t = orq / "tarefas"
@@ -504,8 +566,7 @@ def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, 
         fcntl.flock(lk, fcntl.LOCK_EX)
         ag_arq, esp = t / f"{ide}.agente", t / f"{ide}.aguardando"
         atual = ag_arq.read_text(encoding="utf-8").strip() if ag_arq.exists() else ""
-        res = t / f"{ide}.resultado.md"
-        if atual != de or (res.exists() and res.stat().st_size) or (t / f"{ide}.cancelada").exists():
+        if atual != de or resultado_publicado(t, ide) or (t / f"{ide}.cancelada").exists():
             return 3, atual  # já repassada por outro, pronta ou cancelada
         duvida = t / f"{ide}.painel-incerto"
 
@@ -584,7 +645,8 @@ def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, 
                             f.write(f"\n\n## Continuação (repasse automático)\n{aviso}\n")
                 pendente.unlink(missing_ok=True)  # `de` está sem cota: a dúvida do envio anterior acabou
                 fds = (lk.fileno(), painel.fileno()) if herda_travas else ()
-                if enviar(novo, ide, mesmo, *fds):
+                envio = enviar(novo, ide, mesmo, *fds)
+                if envio is True:
                     esp.unlink(missing_ok=True)
                     if not mesmo:
                         saiu_do_antigo()
@@ -602,6 +664,12 @@ def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, 
                     tmp = ag_arq.with_suffix(".agente.tmp")
                     tmp.write_text(atual + "\n", encoding="utf-8")
                     tmp.replace(ag_arq)
+                if mesmo and envio == "sem-cota":
+                    # A janela de 5 h ainda impede o envio. O dono pode acordar sozinho:
+                    # mantenha a tarefa com ele e deixe o vigia tentar na próxima rodada.
+                    ate = max(ate, int(agora.timestamp()) + 60)
+                    esp.write_text(str(ate), encoding="utf-8")
+                    return 1, str(ate)
                 if mesmo:  # tem cota e não aceitou: pode ter retomado sozinho. Outro agente aqui seriam dois no worktree
                     esp.unlink(missing_ok=True)
                     return 3, atual
@@ -650,9 +718,10 @@ def _repassar_cli(orq: Path, argv: list[str], agora: datetime) -> int:
     def opt(nome: str) -> str:
         return argv[argv.index(nome) + 1] if nome in argv and argv.index(nome) + 1 < len(argv) else ""
 
-    def enviar(ag: str, ide: str, manter: bool, tarefa_fd: int, painel_fd: int) -> bool:
+    def enviar(ag: str, ide: str, manter: bool, tarefa_fd: int, painel_fd: int) -> bool | Literal["sem-cota"]:
         extra = ["--manter-contexto"] if manter else ["--nivel", "pesado"] if pedido_da_tarefa(orq / "tarefas", ide).critica else []
-        return roda_orq_task(orq, ag, ide, extra, (tarefa_fd, painel_fd), "repasse") == 0
+        codigo = roda_orq_task(orq, ag, ide, extra, (tarefa_fd, painel_fd), "repasse")
+        return "sem-cota" if codigo == 3 else codigo == 0
 
     def painel(ag: str) -> str:
         sessao = os.environ.get("ORQ_SESSION", "crm-dev")
@@ -698,16 +767,30 @@ def _repassar_cli(orq: Path, argv: list[str], agora: datetime) -> int:
 
 
 def main(argv: list[str]) -> int:
+    try:
+        return _main(argv)
+    except LimitesInvalidos as erro:
+        print(erro, file=sys.stderr)
+        return 2
+
+
+def _main(argv: list[str]) -> int:
     agora = datetime.now().astimezone()
     cmd = argv[0] if argv else ""
     if cmd in ("cota-codex", "cota-claude2") and len(argv) >= 2:
         return _checa_cota(cmd.removeprefix("cota-"), argv[1], agora)
+    if cmd == "sem-dica":
+        sys.stdout.write(sem_dica_agy(sys.stdin.read()))
+        return 0
     if cmd == "situacao":
         print(situacao_painel(sys.stdin.read()))
         return 0
     if cmd == "nivel" and len(argv) >= 2:
         print(nivel_do_pedido(Path(argv[1]).read_text(encoding="utf-8", errors="replace")))
         return 0
+    if cmd == "publicado" and len(argv) >= 2:
+        pedido = Path(argv[1])  # caminho do pedido sem extensão
+        return 0 if resultado_publicado(pedido.parent, pedido.name) else 1
     if cmd == "log" and len(argv) >= 3:
         vault = os.environ.get("ORQ_DEVVAULT", DEVVAULT_PADRAO).strip()
         if vault:

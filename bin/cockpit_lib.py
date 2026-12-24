@@ -15,6 +15,8 @@ from pathlib import Path
 
 from rich.text import Text
 
+from orq_limite import resultado_publicado
+
 sys.path.append(str(Path(__file__).resolve().parent.parent / "painel"))
 from serve import mask  # noqa: E402  (guarda LGPD: CPF/e-mail)
 
@@ -289,7 +291,7 @@ def _tarefa(d: Path, t: Path) -> dict:
         res = (d / "tarefas" / f"{ide}.resultado.md")
         ini = (d / "tarefas" / f"{ide}.inicio")
         titulo = next((ln[2:].strip() for ln in t.read_text(errors="replace").splitlines() if ln.startswith("# ")), ide)
-        st = "pronta" if res.exists() and res.stat().st_size else "cancelada" if (d / "tarefas" / f"{ide}.cancelada").exists() else "andamento" if ag.exists() else "fila"
+        st = "pronta" if resultado_publicado(d / "tarefas", ide) else "cancelada" if (d / "tarefas" / f"{ide}.cancelada").exists() else "andamento" if ag.exists() else "fila"
         txt_ini = ini.read_text().strip() if ini.exists() else ""
         return {"id": ide, "agente": ag.read_text().strip() if ag.exists() else "-", "status": st, "titulo": titulo,
                 "inicio": float(txt_ini) if txt_ini else None, "criada": t.stat().st_mtime,

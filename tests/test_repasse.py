@@ -480,3 +480,65 @@ def test_nivel_invalido_avisa_o_erro_real_uma_vez(tmp_path):
     for minuto in (0, 2, 4):
         assert repassar(orq, "r1", "codex", "", AGORA + timedelta(minutes=minuto), *f.args())[0] == 1
     assert f.envios == [] and len(f.avisos) == 1 and "nível inválido 'enorme'" in f.avisos[0]
+
+
+@pytest.mark.parametrize(("codigo_envio", "codigo_repasse"), [(3, 1), (1, 3)])
+def test_retorno_por_cota_do_proprio_dono_preserva_espera(tmp_path, monkeypatch, capsys, codigo_envio, codigo_repasse):
+    orq = _orq(tmp_path, {"codex": _bloq(AGORA - timedelta(minutes=1))}, {"r1": "codex"})
+    espera = orq / "tarefas/r1.aguardando"
+    espera.write_text(str(int(AGORA.timestamp()) - 60))
+
+    def enviar(orq, ag, ide, extra, fds, origem):
+        assert (ag, ide, extra, origem) == ("codex", "r1", ["--manter-contexto"], "repasse")
+        return codigo_envio
+
+    monkeypatch.setattr(orq_limite, "roda_orq_task", enviar)
+    monkeypatch.setattr(orq_limite, "uso_conta1", lambda agora: None)
+    monkeypatch.setattr(orq_limite.subprocess, "run",
+                        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "%2 codex\n", ""))
+    assert orq_limite._repassar_cli(orq, ["repassa", "r1", "--de", "codex"], AGORA) == codigo_repasse
+    assert espera.exists() == (codigo_envio == 3)
+    if codigo_envio == 3:
+        assert int(espera.read_text()) > AGORA.timestamp()
+        assert capsys.readouterr().out.strip() == espera.read_text()
+
+
+DICA_AGY = "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
+DICA_QUEBRADA = "> Auto mode: edits & safe commands auto-appr\noved (shift+tab to cycle)"
+LIMITE_AGY = "Error: RESOURCE_EXHAUSTED quota exceeded. Try again in 2h\n"
+
+
+@pytest.mark.parametrize("dica", [f"> {DICA_AGY}", DICA_AGY, DICA_QUEBRADA])
+def test_dica_do_agy_nao_vira_dialogo(dica):
+    assert orq_limite.situacao_painel(LIMITE_AGY + dica + "\n") == "parado"
+    assert orq_limite.situacao_painel(LIMITE_AGY + "Approve this command?\n" + dica + "\n") == "incerto"
+
+
+@pytest.mark.parametrize("dica", [f"> {DICA_AGY}", DICA_QUEBRADA])
+def test_vigia_nao_le_a_dica_do_agy_como_permissao(tmp_path, dica):
+    tela = LIMITE_AGY + dica + "\n" + "barra\n" * 5
+    orq, _ = _vigia(tmp_path, tela, {}, rodadas=1, agente="agy")
+    assert "agy" in json.loads((orq / "limites.json").read_text())
+
+
+def test_vigia_pedido_de_permissao_do_agy_continua_barrando(tmp_path):
+    tela = LIMITE_AGY + "Approve this command?\n" + f"> {DICA_AGY}\n" + "barra\n" * 5
+    orq, teclas = _vigia(tmp_path, tela, {}, rodadas=1, agente="agy")
+    assert json.loads((orq / "limites.json").read_text()) == {} and teclas == []
+
+
+def test_painel_segue_com_limites_ilegivel(tmp_path):
+    (tmp_path / ".orq").mkdir()
+    (tmp_path / ".orq/limites.json").write_text("{")
+    txt = render_texto(agents_dash.bloco_agentes({}, {}, _orq_painel([], []), {}, tmp_path))
+    assert "cota ilegível" in txt and "CODEX" in txt
+
+
+def test_entrega_incerta_de_outra_tarefa_ocupa_o_agente_e_mantem_a_espera(tmp_path):
+    orq = _orq(tmp_path, {"codex": _bloq(AGORA - timedelta(minutes=1))}
+               | {a: _bloq(AGORA + timedelta(hours=1)) for a in ("agy", "agy2", "claude2", "claude")}, {"t1": "codex"})
+    (orq / "tarefas/t2.entrega-incerta").write_text("codex\n")
+    (orq / "tarefas/t1.aguardando").write_text("0")
+    f = Fakes(orq, recusa={"codex"})  # o orq-task recusa: codex tem envio sem confirmação
+    assert repassar(orq, "t1", "codex", "", AGORA, *f.args())[0] == 1
+    assert (orq / "tarefas/t1.aguardando").exists() and f.envios == []

@@ -266,3 +266,17 @@ def test_limpa_forcar_apaga_marca_ativa(tmp_path):
     assert "codex" in json.loads(arq.read_text())
     assert orq_limite.main(["limpa", "codex", "--forcar", "--orq", str(tmp_path)]) == 0
     assert "codex" not in json.loads(arq.read_text())
+
+
+def test_limites_invalidos_bloqueiam_selecao_sem_traceback(tmp_path, capsys):
+    for conteudo in (b"{", b"null", b'{"codex": 42}', b'{"codex": {"volta": []}}', b"\xff", None):
+        arquivo = tmp_path / "limites.json"
+        if conteudo is None:
+            arquivo.unlink()
+            arquivo.mkdir()
+        else:
+            arquivo.write_bytes(conteudo)
+        for args in (["livre"], ["status", "codex"]):
+            assert orq_limite.main([*args, "--orq", str(tmp_path)]) == 2
+            saida = capsys.readouterr()
+            assert not saida.out and "limites.json" in saida.err

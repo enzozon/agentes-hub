@@ -115,12 +115,12 @@ def mensagens(orq):
     """Mensagens na ordem de chegada, com a última situação de cada uma."""
     todas = {}
     try:
-        linhas = (orq / "mensagens.jsonl").read_text(encoding="utf-8").splitlines()
+        linhas = (orq / "mensagens.jsonl").read_bytes().splitlines()
     except FileNotFoundError:
         return []
     for ln in linhas:
         try:
-            d = json.loads(ln)
+            d = json.loads(ln.decode("utf-8"))
             if "texto" in d:
                 todas[d["id"]] = d
             elif d["id"] in todas:

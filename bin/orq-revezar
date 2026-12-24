@@ -33,6 +33,9 @@ from pathlib import Path
 
 HUB_BIN = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
+sys.path.insert(0, str(HUB_BIN))
+from orq_limite import resultado_publicado  # noqa: E402
+
 _carga = SourceFileLoader("orq_hook", str(HUB_BIN / "orq-hook"))
 hook = importlib.util.module_from_spec(importlib.util.spec_from_loader("orq_hook", _carga))
 _carga.exec_module(hook)
@@ -73,7 +76,6 @@ SGR = re.compile(r"\x1b\[([\d;:]*)m")
 IDADE_MAX = 120
 OCUPADO_MAX = 600  # ocupado sem trégua: envia assim mesmo, o Claude lê ao fim do passo
 RETOMADA_MAX = 600
-TAREFA_MAX = 7 * 86400
 REPETE = 300  # painel parado e sem confirmação: refaz o pedido
 LIVRE_MAX = 180  # confirmada e o painel ainda ocupado: avisa
 REPETE_OCUPADO = 1800  # trabalhando sem confirmar
@@ -286,14 +288,32 @@ def envia_telegram():
     if not token or not chat:
         return "TELEGRAM_BOT_TOKEN ou TELEGRAM_CHAT_ID ausente"
     for f in pendentes:
-        if time.time() - f.stat().st_mtime < 86400:
-            corpo = json.dumps({"chat_id": chat, "text": f.read_text()}).encode()
-            req = urllib.request.Request(f"https://api.telegram.org/bot{token}/sendMessage", corpo, {"Content-Type": "application/json"})
+        try:
+            if time.time() - f.stat().st_mtime >= 86400:
+                destino = "vencidos"
+            else:
+                texto = f.read_text(encoding="utf-8")
+                destino = None
+        except FileNotFoundError:
+            continue
+        except (UnicodeError, OSError):
+            destino = "invalidos"
+        if destino:
+            arquivo = f.parent / destino / f.name
+            arquivo.parent.mkdir(exist_ok=True)
             try:
-                urllib.request.urlopen(req, timeout=15).close()
-            except Exception as erro:  # a mensagem do erro pode levar a URL com o token: só o tipo
-                return f"falha no envio ({type(erro).__name__})"
-        f.unlink()
+                f.rename(arquivo)
+            except FileNotFoundError:
+                continue
+            print(f"Telegram: aviso arquivado em {destino}/{f.name}", file=sys.stderr)
+            continue
+        corpo = json.dumps({"chat_id": chat, "text": texto}).encode()
+        req = urllib.request.Request(f"https://api.telegram.org/bot{token}/sendMessage", corpo, {"Content-Type": "application/json"})
+        try:
+            urllib.request.urlopen(req, timeout=15).close()
+        except Exception as erro:  # a mensagem do erro pode levar a URL com o token: só o tipo
+            return f"falha no envio ({type(erro).__name__})"
+        f.unlink(missing_ok=True)
     return None
 
 
@@ -717,11 +737,27 @@ def git(wt, *a):
     return r.stdout
 
 
+ABANDONADA_S = 7 * 86400  # sem resultado há mais que isso: não trava a troca, só fica registrada
+
+
+def _sem_resultado(orq):
+    """(id, abandonada) das tarefas enviadas, sem resultado e não canceladas."""
+    tarefas = orq / "tarefas"
+    mexidas = {}
+    for ext in (".inicio", ".agente", ".entrega-incerta"):
+        for p in tarefas.glob(f"*{ext}"):
+            mexidas[p.stem] = max(mexidas.get(p.stem, 0), p.stat().st_mtime)
+    for id_ in sorted(mexidas):
+        if not resultado_publicado(tarefas, id_) and not (tarefas / f"{id_}.cancelada").exists():
+            yield id_, time.time() - mexidas[id_] > ABANDONADA_S
+
+
 def tarefas_abertas(orq):
-    for inicio in sorted((orq / "tarefas").glob("*.inicio")):
-        if inicio.stat().st_mtime >= time.time() - TAREFA_MAX and not any(
-                inicio.with_name(inicio.stem + x).exists() for x in (".resultado.md", ".cancelada")):
-            yield inicio.stem
+    return (id_ for id_, velha in _sem_resultado(orq) if not velha)
+
+
+def tarefas_abandonadas(orq):
+    return [id_ for id_, velha in _sem_resultado(orq) if velha]
 
 
 def anota_vigia(orq):
@@ -838,10 +874,12 @@ def anota_avisos(orq, avisos):
     for texto, d in avisos:
         origem = d.get("origin") or {}
         id_ = "".join(re.findall(r"<task-id>([^<]+)", texto)[:1]) or str(origem.get("from") or "")
-        if not id_:
-            continue  # lembrete: volta sozinho pelo crons.md
-        resumo = "".join(re.findall(r"<summary>([^<]+)", texto)[:1]) or "relatório na transcrição anterior"
-        ln = f"- {id_} terminou depois do código, ainda não tratado: {hook.mascara(resumo)}"
+        resumo = "".join(re.findall(r"<summary>([^<]+)", texto)[:1])
+        if id_:
+            ln = f"- {id_} terminou depois do código, ainda não tratado: {hook.mascara(resumo or 'relatório na transcrição anterior')}"
+        else:
+            lembrete = " ".join((resumo or re.sub(r"<[^>]+>", "", texto)).split())
+            ln = f"- Aviso sem ID, ainda não tratado: {hook.mascara(lembrete or 'consulte a transcrição anterior')}"
         if ln not in estado and ln not in linhas:
             linhas.append(ln)
     if linhas:
@@ -951,8 +989,16 @@ def retoma(pane, arq):
 
     def destino_certo(snap):
         raiz = raiz_snapshot(snap) if snap else None
-        return (esperado == pane and raiz and Path(raiz).resolve() == Path(cwd).resolve()
-                and acha_painel() == pane)
+        if not raiz or Path(raiz).resolve() != Path(cwd).resolve() or acha_painel() != pane:
+            return False
+        if esperado == pane:
+            return True
+        paineis = tmux("list-panes", "-a", "-F", "#{pane_id}\t#{@role}")
+        if not esperado or paineis is None:
+            return False
+        linhas = paineis.splitlines()
+        return (all(ln.split("\t", 1)[0] != esperado for ln in linhas)
+                and [ln for ln in linhas if ln.endswith("\torquestrador")] == [f"{pane}\torquestrador"])
 
     def escreve_retomada():
         pct = p.get("contexto")
@@ -1070,7 +1116,7 @@ def troca(pane, d, st, pct, cwd):
             erro = envia(pane, "/clear", exigir_parado=True, confirma=continua_valido)
             if erro is None:
                 registro(orq, "troca", pct, "travas conferidas", tarefas=len(set(ID_FILA.findall(conteudo["FILA.md"].decode()))),
-                         agentes=len(vivos))
+                         agentes=len(vivos), abandonadas=tarefas_abandonadas(orq))
                 return None
             pendente.unlink()
         else:
@@ -1084,11 +1130,21 @@ def troca(pane, d, st, pct, cwd):
     return motivo
 
 
+class TrocaNaoAgendada(Exception):
+    pass
+
+
+def sem_agendamento(manual, motivo):
+    if manual:
+        raise TrocaNaoAgendada(motivo)
+    return motivo
+
+
 def main(manual=False):
     """Uma rodada. Devolve em uma frase o que aconteceu (mostrada pelo orq-trocar)."""
     pane = acha_painel()
     if not pane:
-        return "painel do orquestrador não encontrado"
+        return sem_agendamento(manual, "painel do orquestrador não encontrado")
     CACHE.mkdir(parents=True, exist_ok=True)
     lock = open(CACHE / "lock", "w")
     try:
@@ -1101,7 +1157,7 @@ def main(manual=False):
                 if manual:
                     time.sleep(1)
         else:
-            return "outra rodada do revezamento está em andamento"
+            return sem_agendamento(manual, "outra rodada do revezamento está em andamento")
         return rodada(pane, manual)
     finally:
         lock.close()
@@ -1110,20 +1166,20 @@ def main(manual=False):
 def rodada(pane, manual):
     pendente = CACHE / "retomada.json"
     if retoma(pane, pendente):
-        return "a troca já foi feita; esperando a sessão nova para enviar a retomada"
+        return sem_agendamento(manual, "a troca já foi feita; esperando a sessão nova para enviar a retomada")
     d = snapshot(pane)
     if not d:
-        return "sem leitura recente do contexto (statusline)"
+        return sem_agendamento(manual, "sem leitura recente do contexto (statusline)")
     if not claude_vivo(pane):
-        return "o Claude não está rodando no painel"
+        return sem_agendamento(manual, "o Claude não está rodando no painel")
     pct = (d.get("context_window") or {}).get("used_percentage")
     # project_dir: o cd para um worktree muda current_dir, e lá não existe .orq/estado.md
     cwd = raiz_snapshot(d)
     sid = d["session_id"]
     if pct is None or not cwd:
-        return "statusline sem porcentagem de contexto ou sem pasta"
+        return sem_agendamento(manual, "statusline sem porcentagem de contexto ou sem pasta")
     if pendente.exists():
-        return aguarda(cwd, pct, "estado da retomada ilegível")
+        return sem_agendamento(manual, aguarda(cwd, pct, "estado da retomada ilegível"))
     limiar = float(os.environ.get("ORQ_REVEZAR_PCT", 50))
     arq, pedido_manual = CACHE / f"{sid}.json", CACHE / "manual.json"
     try:
@@ -1135,7 +1191,7 @@ def rodada(pane, manual):
                 and all(isinstance(st.get(k), str) for k in ("codigo", "pedido"))):
             raise ValueError
     except (OSError, ValueError):
-        return aguarda(cwd, pct, "estado do revezamento ilegível")
+        return sem_agendamento(manual, aguarda(cwd, pct, "estado do revezamento ilegível"))
     if manual:
         grava(pedido_manual, {"sid": sid})
     manual = le_json(pedido_manual).get("sid") == sid
@@ -1339,8 +1395,11 @@ def cmd_confere():
         print(f"vinha ativo da sessão anterior: {a['tipo']} {id_}; confira se continua vivo (.orq/agentes/{id_}.md)")
     for m in hook.abertas(orq):
         print(f"SEM RESPOSTA {m['id']} ({m['hora']}): {m['texto']}")
+    velhas = tarefas_abandonadas(orq)
+    if velhas:
+        print(f"sem resultado há mais de 7 dias (não travam a troca): {', '.join(velhas)}")
     print(f"NÃO BATE: {falta}" if falta else "Tudo bate.")
-    registro(orq, "conferencia", None, falta or "tudo bate", antes=len(antes), agora=len(agora))
+    registro(orq, "conferencia", None, falta or "tudo bate", antes=len(antes), agora=len(agora), abandonadas=velhas)
     return "recupere o que falta antes de lançar qualquer coisa" if falta else None
 
 
@@ -1350,7 +1409,10 @@ def raiz_snapshot(d):
 
 
 def cmd_agora():
-    print(main(manual=True))
+    try:
+        print(main(manual=True))
+    except TrocaNaoAgendada as erro:
+        return str(erro)
     d = snapshot(acha_painel() or "")
     if not d or not raiz_snapshot(d):
         return "não deu para conferir o que falta"
