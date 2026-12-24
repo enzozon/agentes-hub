@@ -3,6 +3,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 import cockpit_lib
 from cockpit_lib import ctx_pct, erros_desde, poda_erros, registra_erro
 
@@ -69,7 +71,6 @@ def test_prs_painel_ignora_repos(monkeypatch, tmp_path):
     (tmp_path / ".config/agents-dash").mkdir(parents=True)
     (tmp_path / ".config/agents-dash/prs-ignorar").write_text("# comentário\ntato\nenzozon/cotafrete\n")
     monkeypatch.setattr(cockpit_lib, "HOME", tmp_path)
-    monkeypatch.setattr(cockpit_lib, "sh", lambda *a, **k: "enzozon\n")
     repo = lambda n: {"name": n, "nameWithOwner": f"enzozon/{n}"}  # noqa: E731
 
     class R:
@@ -79,6 +80,8 @@ def test_prs_painel_ignora_repos(monkeypatch, tmp_path):
             self.stdout = _json.dumps(dados)
 
     def run(cmd, **k):
+        if cmd[1:3] == ["repo", "view"]:
+            return subprocess.CompletedProcess(cmd, 0, "enzozon\n", "")
         if "--merged" in cmd:
             return R([{"number": 1, "title": "m", "repository": repo("tato"), "closedAt": "x"},
                       {"number": 2, "title": "m", "repository": repo("crm-schmid"), "closedAt": "y"}])
@@ -131,3 +134,81 @@ def test_orq_task_aceita_agy2(tmp_path):
     assert r.returncode == 1 and "painel 'agy2' não encontrado" in r.stderr
     r = subprocess.run([BIN / "orq-task", "agy3", "t1"], cwd=tmp_path, env=env, capture_output=True, text=True)
     assert r.returncode == 2
+
+
+@pytest.mark.parametrize(("stderr", "diagnostico"), [
+    ("To get started with GitHub CLI, please run: gh auth login", "sem login"),
+    ("error connecting to api.github.com", "falha de rede"),
+    ("HTTP 502: Bad Gateway", "HTTP 502"),
+])
+def test_prs_diagnostica_falha_sem_expor_stderr(monkeypatch, stderr, diagnostico):
+    def run(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 1, "", stderr + "\ncredencial-ficticia")
+
+    monkeypatch.setattr(cockpit_lib.subprocess, "run", run)
+    with pytest.raises(RuntimeError, match=diagnostico) as erro:
+        cockpit_lib.gh_prs_painel("/x")
+    assert "credencial-ficticia" not in str(erro.value)
+
+
+def test_gh_ausente_aparece_nas_tres_telas(monkeypatch, tmp_path):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(cockpit_lib, "HOME", tmp_path)
+    for buscar in (cockpit_lib.gh_prs_painel, cockpit_lib.gh_project):
+        with pytest.raises(RuntimeError, match="gh não encontrado"):
+            buscar(str(tmp_path))
+    assert "gh não encontrado" in cockpit_lib.coleta_repo(tmp_path, 0)["erro"]
+
+
+@pytest.mark.parametrize(("stderr", "diagnostico"), [
+    ("GraphQL: API rate limit exceeded for user ID 1 (HTTP 403)", "limite de consultas"),
+    ("Get \"https://api.github.com/graphql\": dial tcp 140.82.112.6:443: i/o timeout", "rede ou DNS"),
+    ("lookup api.github.com on 127.0.0.53:53: server misbehaving", "rede ou DNS"),
+    ("GraphQL: Could not resolve to a Repository with the name 'dono/repo'.", "repositório não encontrado"),
+    ("failed to get variable PROJECT_NUMBER: variable PROJECT_NUMBER was not found", "variável ausente"),
+])
+def test_gh_rotula_erros_comuns_sem_expor_stderr(monkeypatch, stderr, diagnostico):
+    def run(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 1, "", stderr + "\ncredencial-ficticia")
+
+    monkeypatch.setattr(cockpit_lib.subprocess, "run", run)
+    with pytest.raises(RuntimeError) as erro:
+        cockpit_lib.gh_prs_painel("/x")
+    assert diagnostico in str(erro.value)
+    assert "código 1" not in str(erro.value)
+    assert "credencial-ficticia" not in str(erro.value)
+
+
+def _gh_fake(variavel_rc, variavel_err="", pr_rc=0):
+    def run(cmd, **kwargs):
+        if cmd[1:3] == ["variable", "get"]:
+            return subprocess.CompletedProcess(cmd, variavel_rc, "" if variavel_rc else "7\n", variavel_err)
+        if cmd[1:3] == ["repo", "view"]:
+            return subprocess.CompletedProcess(cmd, 0, "enzozon\n", "")
+        if cmd[1:3] == ["pr", "list"]:
+            pr = [{"number": 9, "title": "t", "headRefName": "feat/x", "isDraft": False, "updatedAt": "z",
+                   "statusCheckRollup": [{"name": "ci", "conclusion": "FAILURE"}]}]
+            return subprocess.CompletedProcess(cmd, pr_rc, json.dumps(pr) if pr_rc == 0 else "", "" if pr_rc == 0 else "rate limit")
+        if cmd[1:3] == ["issue", "list"]:
+            return subprocess.CompletedProcess(cmd, 0, "[]", "")
+        if cmd[1:3] == ["project", "item-list"]:
+            return subprocess.CompletedProcess(cmd, 0, '{"items": []}', "")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+    return run
+
+
+def test_repo_sem_project_continua_mostrando_prs(monkeypatch, tmp_path):
+    monkeypatch.setattr(cockpit_lib.subprocess, "run",
+                        _gh_fake(1, "failed to get variable PROJECT_NUMBER: variable PROJECT_NUMBER was not found"))
+    monkeypatch.setattr(cockpit_lib, "sh", lambda *a, **k: "")
+    r = cockpit_lib.coleta_repo(tmp_path, 0)
+    assert r["erro"] is None
+    assert [p["numero"] for p in r["prs_quebrados"]] == [9]
+    assert cockpit_lib.gh_project(str(tmp_path)).get("erro") is None
+
+
+def test_falha_ao_ler_variavel_continua_sendo_erro(monkeypatch, tmp_path):
+    monkeypatch.setattr(cockpit_lib.subprocess, "run", _gh_fake(1, "GraphQL: API rate limit exceeded"))
+    monkeypatch.setattr(cockpit_lib, "sh", lambda *a, **k: "")
+    r = cockpit_lib.coleta_repo(tmp_path, 0)
+    assert "limite de consultas" in (r["erro"] or "")

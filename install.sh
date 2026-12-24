@@ -44,3 +44,4 @@ systemctl --user daemon-reload
 systemctl --user enable --now orq-telegram.service orq-revezar.service
 
 echo "agentes-hub instalado."
+echo "As telas painel e dia que já estavam abertas continuam na versão anterior. Pressione q em cada uma para carregar a versão instalada."

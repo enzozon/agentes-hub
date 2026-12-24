@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # agents-dash [sessão] — painel ao vivo dos agentes (código em agents-dash.py).
-# Acha o uv mesmo fora de um shell com mise ativo (ex.: dentro do tmux).
+# Encontra uv e gh fora de um shell com mise ativo (ex.: dentro do tmux).
+export PATH="$PATH:$HOME/.local/share/mise/shims"
 UV="$(command -v uv || echo "$HOME/.local/share/mise/shims/uv")"
 exec "$UV" run --quiet --script "$(dirname "$(readlink -f "$0")")/agents-dash.py" "$@"

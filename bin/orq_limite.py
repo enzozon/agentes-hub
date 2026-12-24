@@ -3,10 +3,10 @@
 
 CLI (estado em <.orq>/limites.json; diretório por --orq, $ORQ_DIR ou ./.orq):
   orq_limite.py detecta <agente> [--orq D]        lê stdin; sai 1 se não há limite. Se há: registra
-                                                   e imprime "novo|ja<TAB>HH:MM<TAB>trecho".
+                                                   e imprime "novo|ja<TAB>volta<TAB>trecho".
   orq_limite.py limpa <agente> [--forcar] [--orq D] remove entrada vencida do agente (--forcar: qualquer uma).
   orq_limite.py livre [--excluir a,b] [--orq D]   imprime o próximo agente livre ou sai 1.
-  orq_limite.py status <agente> [--orq D]         imprime HH:MM da volta e sai 0 se bloqueado; senão sai 1.
+  orq_limite.py status <agente> [--orq D]         imprime a volta (HH:MM hoje, DD/MM HH:MM nos demais dias) e sai 0 se bloqueado; senão sai 1.
   orq_limite.py cota-codex <nivel>              consulta a janela de 5 h; sai 3 se o nível for recusado.
   orq_limite.py cota-claude2 <nivel>            o mesmo, com a janela de 5 h da conta 2 do Claude.
   orq_limite.py publicado <pedido sem extensão>   sai 0 se o resultado da tarefa já vale como pronto.
@@ -171,6 +171,13 @@ def _dt(v) -> datetime | None:
     return dt.astimezone() if dt.tzinfo is None else dt
 
 
+def formata_volta(volta: datetime, agora: datetime) -> str:
+    """Mostra a data quando a volta cai em outro dia no fuso de agora."""
+    if agora.tzinfo:
+        volta = volta.astimezone(agora.tzinfo)
+    return volta.strftime("%H:%M" if volta.date() == agora.date() else "%d/%m %H:%M")
+
+
 def _linhas_reversas(arquivo: Path) -> Iterator[bytes]:
     with arquivo.open("rb") as f:
         pos = f.seek(0, os.SEEK_END)
@@ -271,7 +278,7 @@ def _checa_cota(agente: str, nivel: str, agora: datetime) -> int:
     uso, volta = cota
     if cota_barra(uso, nivel):
         opcao = "leve" if uso > 80 else "leve ou medio"
-        print(f"orq-task: {agente} usou {uso:g}% da cota de 5 h (volta às {volta:%H:%M}). "
+        print(f"orq-task: {agente} usou {uso:g}% da cota de 5 h (volta às {formata_volta(volta, agora)}). "
               f"Aguarde, use outro agente ou reenvie com nível {opcao} se couber à tarefa.", file=sys.stderr)
         return 3
     return 0
@@ -685,9 +692,9 @@ def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, 
         esp.write_text(str(ate), encoding="utf-8")
         if esperando or incerto:
             return 1, str(ate)
-        hhmm = datetime.fromtimestamp(ate).strftime("%H:%M")
-        _evento(orq, "orquestrador", ide, "fallback", f"{ide}: sem provedor livre ({de} bloqueado); espera até {hhmm}")
-        notificar(f"{ide}: sem provedor livre até {hhmm}")
+        horario = formata_volta(datetime.fromtimestamp(ate, agora.tzinfo), agora)
+        _evento(orq, "orquestrador", ide, "fallback", f"{ide}: sem provedor livre ({de} bloqueado); espera até {horario}")
+        notificar(f"{ide}: sem provedor livre até {horario}")
         return 1, str(ate)
 
 
@@ -810,7 +817,7 @@ def _main(argv: list[str]) -> int:
             atual = estado.get(ag) or {}
             volta_atual = _dt(atual.get("volta"))
             if volta_atual and volta_atual > agora:
-                print(f"ja\t{volta_atual:%H:%M}\t{atual.get('trecho', '')}")
+                print(f"ja\t{formata_volta(volta_atual, agora)}\t{atual.get('trecho', '')}")
                 return 0
             if atual:
                 if r["volta"] is None:
@@ -833,7 +840,7 @@ def _main(argv: list[str]) -> int:
                 "tela": tela_hash,
             }
             _escrever(orq, estado)
-        print(f"novo\t{volta:%H:%M}\t{r['trecho']}")
+        print(f"novo\t{formata_volta(volta, agora)}\t{r['trecho']}")
         return 0
     if cmd == "limpa" and len(argv) >= 2:
         limpar(orq, argv[1], agora, "--forcar" in argv)
@@ -847,7 +854,7 @@ def _main(argv: list[str]) -> int:
     if cmd == "status" and len(argv) >= 2:
         volta = _dt((estado.get(argv[1]) or {}).get("volta"))
         if volta and volta > agora:
-            print(f"{volta:%H:%M}")
+            print(f"{formata_volta(volta, agora)}")
             return 0
         return 1
     if cmd == "volta-min":
