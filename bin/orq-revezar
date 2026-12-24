@@ -1378,7 +1378,7 @@ def diagnostico(orq, d, anteriores=None):
     ds = le_transcrito((d or {}).get("transcript_path")) or []
     st = le_json(CACHE / f"{sid}.json") if sid else {}
     vivos = ativos(ds, anteriores if anteriores is not None else herdados(sid))
-    return valida(str(orq.parent), orq, st, vivos, analisa(ds)["mudo"])[1]
+    return valida(str(orq.parent), orq, st, vivos, analisa(ds)["mudo"])[1], vivos
 
 
 def cmd_confere():
@@ -1388,7 +1388,7 @@ def cmd_confere():
     if d and Path(raiz_snapshot(d) or ".").resolve() != orq.parent.resolve():
         d = None
     anteriores = (u.get("ativos") or {}) if u.get("cwd") == str(orq.parent) else None
-    falta = diagnostico(orq, d, anteriores if not d else None)
+    falta, vivos = diagnostico(orq, d, anteriores if not d else None)
     copias = copias_fila(orq)
     fila = orq / "FILA.md"
     antes = set(ID_FILA.findall(copias[-1].read_text(encoding="utf-8"))) if copias else set()
@@ -1409,7 +1409,60 @@ def cmd_confere():
     falta = "; ".join(x for x in (falta, *das_listas) if x)
     print(f"NÃO BATE: {falta}" if falta else "Tudo bate.")
     registro(orq, "conferencia", None, falta or "tudo bate", antes=len(antes), agora=len(agora), abandonadas=velhas)
+    # só a sessão que nasceu da última troca tem os dois lados para comparar
+    if d and anteriores is not None and u.get("nova") == d["session_id"]:
+        try:
+            legivel = le_transcrito(d.get("transcript_path")) is not None
+            comprovante(orq, u, copias, antes, agora, set(anteriores), set(vivos) if legivel else None, falta)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as erro:
+            print(f"comprovante não gravado: {type(erro).__name__}")
     return "recupere o que falta antes de lançar qualquer coisa" if falta else None
+
+
+def comprovante(orq, u, copias, antes, agora, agentes_antes, agentes_agora, falta):
+    """Uma linha por troca em .orq/comprovantes-troca.md, só com números e ids."""
+    msgs_antes = set()
+    if copias:
+        copia = copias[-1].with_name(f"mensagens-{copias[-1].stem[5:]}.jsonl")
+
+        class NaCopia:  # hook.mensagens só lê `pasta / "mensagens.jsonl"`
+            def __truediv__(self, _):
+                return copia
+
+        msgs_antes = {m["id"] for m in hook.abertas(NaCopia())}
+    msgs_agora = {m["id"] for m in hook.abertas(orq)}
+    diferencas = []
+    for nome, a, b in (("tarefas", antes, agora), ("sem resposta", msgs_antes, msgs_agora),
+                       ("agentes", agentes_antes, agentes_agora)):
+        if b is None:
+            diferencas.append(f"{nome} sem transcrição para conferir")
+            continue
+        diferencas += [f"{nome} {verbo} {', '.join(sorted(x))}" for verbo, x in (("saíram", a - b), ("entraram", b - a)) if x]
+    if falta and not diferencas:
+        diferencas.append("o confere não bate")
+    arq = orq / "comprovantes-troca.md"
+    try:
+        linhas = arq.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        linhas = []
+    antiga, nova = u["sid"][:8], u["nova"][:8]
+    linhas = [ln for ln in linhas if f"→{nova} ·" not in ln]
+    seguidas = 0
+    if not diferencas:
+        # a conta só continua se a linha anterior é da troca que criou a sessão antiga
+        m = re.search(rf"→{re.escape(antiga)} ·.* (\d+) seguidas? igua(?:l|is)$", linhas[-1] if linhas else "")
+        seguidas = int(m[1]) + 1 if m else 1
+    linha = (f"- {time.strftime('%d/%m/%Y %H:%M')} · sessão {antiga}→{nova} · tarefas {len(antes)}→{len(agora)}"
+             f" · sem resposta {len(msgs_antes)}→{len(msgs_agora)}"
+             f" · agentes {len(agentes_antes)}→{'?' if agentes_agora is None else len(agentes_agora)}"
+             f" · {'; '.join(diferencas) or 'igual'} · {seguidas} {'seguida igual' if seguidas == 1 else 'seguidas iguais'}")
+    try:
+        tmp = arq.with_suffix(".tmp")
+        tmp.write_text("\n".join([*linhas, linha]) + "\n", encoding="utf-8")
+        os.replace(tmp, arq)
+    except OSError as erro:
+        print(f"comprovante não gravado: {type(erro).__name__}")
+    print(linha)
 
 
 def cmd_publicacao(args):
@@ -1431,7 +1484,7 @@ def cmd_agora():
     d = snapshot(acha_painel() or "")
     if not d or not raiz_snapshot(d):
         return "não deu para conferir o que falta"
-    falta = diagnostico(Path(raiz_snapshot(d)) / ".orq", d)
+    falta = diagnostico(Path(raiz_snapshot(d)) / ".orq", d)[0]
     print(f"Falta agora: {falta}" if falta else "Nada falta nas travas.")
     return None
 

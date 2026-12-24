@@ -129,7 +129,7 @@ Aos 65% o vigia repete o pedido e avisa na tela. Aos 75% manda parar e avisa por
 |---|---|
 | `orq-trocar` | Pede a troca agora e mostra o que falta |
 | `orq-revezar mensagens` | Lista as mensagens sem resposta; `<id>... respondida` ou `<id>... <nº da tarefa>` marca |
-| `orq-revezar confere` | Na sessão nova, compara tudo com a cópia |
+| `orq-revezar confere` | Na sessão nova, compara tudo com a cópia e grava uma linha por troca em `.orq/comprovantes-troca.md` |
 
 O pedido e a retomada ficam em `.orq/revezamento-pedido.md` e `.orq/revezamento-retomada.md`, com conteúdo mascarado e permissão 0600. O script grava o arquivo inteiro antes de digitar uma linha curta com o caminho. Se o Enter falhar, o script tenta apagar apenas o próprio texto.
 
