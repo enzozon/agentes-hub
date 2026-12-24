@@ -143,3 +143,10 @@ def test_espera_valida_pausa_o_prazo(espera):
     (tarefas.parent / "limites.json").write_text("{" + cotas + "}")
     r = roda("nada", timeout=12)
     assert r.returncode == 0 and r.stdout.endswith("completo\n")
+
+
+def test_salto_do_monotonico_soma_no_maximo_10s(espera):
+    tarefas, roda = espera
+    _relogio_falso(tarefas, 3_600_000, fim_em=2)  # a suspensão do Windows aparecendo no monotônico do WSL
+    r = roda("nada", timeout=25)
+    assert r.returncode == 0 and r.stdout.endswith("completo\n")
