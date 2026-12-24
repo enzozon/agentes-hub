@@ -12,6 +12,7 @@ Se uma trava falha, não troca: o motivo volta no pedido. Estado em ~/.cache/orq
   orq-revezar mensagens                    lista as mensagens do Enzo sem resposta
   orq-revezar mensagens <id>... <situação> marca: "respondida" ou o número da tarefa
   orq-revezar confere                      compara FILA, mensagens, agentes e worktrees com a cópia
+  orq-revezar publicacao <anterior> <nova> aponta feat/fix/perf publicado que não está na .orq/testar-crm.md
   orq-revezar avisa-telegram "<texto>"      põe um aviso na fila do Telegram (repasse e distribuição)
   orq-revezar telegram                     envia os avisos pendentes (orq-telegram.service)
 """
@@ -39,6 +40,8 @@ from orq_limite import resultado_publicado  # noqa: E402
 _carga = SourceFileLoader("orq_hook", str(HUB_BIN / "orq-hook"))
 hook = importlib.util.module_from_spec(importlib.util.spec_from_loader("orq_hook", _carga))
 _carga.exec_module(hook)
+sys.path.insert(0, str(HUB_BIN))
+import orq_listas as listas  # noqa: E402
 
 CACHE = Path.home() / ".cache/orq-revezar"
 ARQ_PEDIDO = ".orq/revezamento-pedido.md"
@@ -1004,7 +1007,8 @@ def retoma(pane, arq):
         pct = p.get("contexto")
         contexto = f"A sessão anterior chegou a {pct:.0f}% de contexto. " if isinstance(pct, (int, float)) else ""
         try:
-            grava_instrucao(Path(cwd) / ARQ_RETOMADA, RETOMADA.format(motivo=contexto, transcrito=transcrito))
+            grava_instrucao(Path(cwd) / ARQ_RETOMADA,
+                            RETOMADA.format(motivo=contexto, transcrito=transcrito) + listas.bloco(Path(cwd) / ".orq"))
         except OSError as erro:
             return f"retomada: falha ao gravar {ARQ_RETOMADA} ({type(erro).__name__})"
         return None
@@ -1113,6 +1117,7 @@ def troca(pane, d, st, pct, cwd):
             # Persiste a retomada antes de enviar /clear.
             grava(pendente, {"sid": sid, "painel": pane, "hora": time.time(), "cwd": cwd, "transcrito": str(caminho),
                              "contexto": pct, "ativos": vivos, "copias": {n: str(c) for n, c in copias.items()}})
+            listas.copia(orq, copias["FILA.md"].stem[5:], hook.mascara)
             erro = envia(pane, "/clear", exigir_parado=True, confirma=continua_valido)
             if erro is None:
                 registro(orq, "troca", pct, "travas conferidas", tarefas=len(set(ID_FILA.findall(conteudo["FILA.md"].decode()))),
@@ -1398,9 +1403,19 @@ def cmd_confere():
     velhas = tarefas_abandonadas(orq)
     if velhas:
         print(f"sem resultado há mais de 7 dias (não travam a troca): {', '.join(velhas)}")
+    linhas, das_listas = listas.confere(orq, hook.mascara)
+    for ln in linhas:
+        print(ln)
+    falta = "; ".join(x for x in (falta, *das_listas) if x)
     print(f"NÃO BATE: {falta}" if falta else "Tudo bate.")
     registro(orq, "conferencia", None, falta or "tudo bate", antes=len(antes), agora=len(agora), abandonadas=velhas)
     return "recupere o que falta antes de lançar qualquer coisa" if falta else None
+
+
+def cmd_publicacao(args):
+    if len(args) != 2:
+        return "uso: orq-revezar publicacao <versão anterior> <versão nova>"
+    return listas.publicacao(acha_orq(), *args)
 
 
 def raiz_snapshot(d):
@@ -1432,7 +1447,7 @@ def vigia(*, avulso=False):
         if avulso:
             main()
             return
-        fontes = (HUB_BIN / "orq-revezar", HUB_BIN / "orq-hook")
+        fontes = (HUB_BIN / "orq-revezar", HUB_BIN / "orq-hook", HUB_BIN / "orq_listas.py")
         antes = [assinatura(f) for f in fontes]
         while [assinatura(f) for f in fontes] == antes:
             inicio = time.monotonic()
@@ -1444,6 +1459,7 @@ if __name__ == "__main__":
     cmd, *resto = sys.argv[1:] or [""]
     acoes = {"": main, "vigia": vigia, "agora": cmd_agora, "confere": cmd_confere, "telegram": envia_telegram,
              "vigia-rodada": lambda: vigia(avulso=True), "mensagens": lambda: cmd_mensagens(resto),
+             "publicacao": lambda: cmd_publicacao(resto),
              "avisa-telegram": lambda: telegram(Path.cwd(), hook.mascara(" ".join(resto)), "Orquestrador")}
     if cmd not in acoes:
         sys.exit(__doc__)
