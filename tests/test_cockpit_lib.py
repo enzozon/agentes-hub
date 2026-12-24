@@ -3,6 +3,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 import cockpit_lib
 from cockpit_lib import ctx_pct, erros_desde, poda_erros, registra_erro
 
@@ -69,7 +71,6 @@ def test_prs_painel_ignora_repos(monkeypatch, tmp_path):
     (tmp_path / ".config/agents-dash").mkdir(parents=True)
     (tmp_path / ".config/agents-dash/prs-ignorar").write_text("# comentário\ntato\nenzozon/cotafrete\n")
     monkeypatch.setattr(cockpit_lib, "HOME", tmp_path)
-    monkeypatch.setattr(cockpit_lib, "sh", lambda *a, **k: "enzozon\n")
     repo = lambda n: {"name": n, "nameWithOwner": f"enzozon/{n}"}  # noqa: E731
 
     class R:
@@ -79,6 +80,8 @@ def test_prs_painel_ignora_repos(monkeypatch, tmp_path):
             self.stdout = _json.dumps(dados)
 
     def run(cmd, **k):
+        if cmd[1:3] == ["repo", "view"]:
+            return subprocess.CompletedProcess(cmd, 0, "enzozon\n", "")
         if "--merged" in cmd:
             return R([{"number": 1, "title": "m", "repository": repo("tato"), "closedAt": "x"},
                       {"number": 2, "title": "m", "repository": repo("crm-schmid"), "closedAt": "y"}])
@@ -131,3 +134,27 @@ def test_orq_task_aceita_agy2(tmp_path):
     assert r.returncode == 1 and "painel 'agy2' não encontrado" in r.stderr
     r = subprocess.run([BIN / "orq-task", "agy3", "t1"], cwd=tmp_path, env=env, capture_output=True, text=True)
     assert r.returncode == 2
+
+
+@pytest.mark.parametrize(("stderr", "diagnostico"), [
+    ("To get started with GitHub CLI, please run: gh auth login", "sem login"),
+    ("error connecting to api.github.com", "falha de rede"),
+    ("HTTP 502: Bad Gateway", "HTTP 502"),
+])
+def test_prs_diagnostica_falha_sem_expor_stderr(monkeypatch, stderr, diagnostico):
+    def run(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 1, "", stderr + "\ncredencial-ficticia")
+
+    monkeypatch.setattr(cockpit_lib.subprocess, "run", run)
+    with pytest.raises(RuntimeError, match=diagnostico) as erro:
+        cockpit_lib.gh_prs_painel("/x")
+    assert "credencial-ficticia" not in str(erro.value)
+
+
+def test_gh_ausente_aparece_nas_tres_telas(monkeypatch, tmp_path):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(cockpit_lib, "HOME", tmp_path)
+    for buscar in (cockpit_lib.gh_prs_painel, cockpit_lib.gh_project):
+        with pytest.raises(RuntimeError, match="gh não encontrado"):
+            buscar(str(tmp_path))
+    assert "gh não encontrado" in cockpit_lib.coleta_repo(tmp_path, 0)["erro"]

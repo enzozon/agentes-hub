@@ -1,4 +1,5 @@
 import time
+from datetime import datetime
 
 import pytest
 from rich.text import Text
@@ -172,7 +173,18 @@ def test_prs_resumo_abertos_e_mesclados():
     assert "carregando" in render_texto(agents_dash.bloco_prs(None, None), largura=60)
 
 
-def test_cota_agy_usa_instante_absoluto(monkeypatch, tmp_path):
-    agy = {"ts": time.time() - 3600, "grupos": {"gemini": {"5h": {"restante": 90.0, "renova": "4h 34m", "reset": time.time() + 7200}}}}
+def test_cota_agy_usa_instante_absoluto(monkeypatch):
+    agora = datetime(2026, 12, 31, 23).timestamp()
+    monkeypatch.setattr(agents_dash.time, "time", lambda: agora)
+    cota = {"restante": 90.0, "renova": "4h 34m", "reset": agora + 7200}
+    agy = {"ts": agora - 3600, "grupos": {"gemini": {"5h": cota}}}
     txt = render_texto(agents_dash.bloco_cotas([], {}, agy), largura=140)
-    assert "4h 34m" not in txt and "↻2h0" in txt.replace("↻1h59", "↻2h0")
+    assert "4h 34m" not in txt and "↻01/01 01:00" in txt
+
+
+def test_prs_mostram_autor_na_linha():
+    pr = {"number": 42, "title": "PR de colaborador", "repo": "exemplo",
+          "author": {"login": "colaborador"}}
+    tabela = agents_dash.bloco_prs({"abertos": [pr], "mesclados": [pr]}, None)
+    linhas = render_texto(tabela, 100).splitlines()
+    assert sum("#42" in linha and "@colaborador" in linha for linha in linhas) == 2

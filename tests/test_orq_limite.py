@@ -112,6 +112,12 @@ def test_cli_mensagem_antiga_com_volta_vencida_nao_bloqueia(tmp_path, monkeypatc
 
 
 def test_item1_redeteccao_apos_volta_vencida_e_limpa(tmp_path, monkeypatch, capsys):
+    class Relogio(datetime):
+        @classmethod
+        def now(cls):
+            return cls(2026, 12, 23, 10)
+
+    monkeypatch.setattr(orq_limite, "datetime", Relogio)
     # Com hora (mesmo trecho truncado): só re-bloqueia se a nova hora calculada diferir
     monkeypatch.setattr("sys.stdin", __import__("io").StringIO(CODEX))
     assert orq_limite.main(["detecta", "codex", "--orq", str(tmp_path)]) == 0

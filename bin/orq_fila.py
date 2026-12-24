@@ -92,7 +92,7 @@ def escolher(prontas: list[Pedido], est: Estado) -> Envio | None:
             continue
         if volta:
             if livres:
-                return Envio(p.id, livres[0], dono, f"{dono} sem cota até {volta:%H:%M}")
+                return Envio(p.id, livres[0], dono, f"{dono} sem cota até {orq_limite.formata_volta(volta, est.agora)}")
         elif dono not in est.ocupados | est.fora:
             return Envio(p.id, dono, dono, "preferido livre")
         elif livres and not reserva:  # só vale se nenhum agente livre tiver tarefa própria pronta
@@ -187,7 +187,7 @@ def espera(p: Pedido, est: Estado) -> str:
     if len(est.ocupados) >= MAX_EXECUTORES:
         return f"{MAX_EXECUTORES} executores trabalhando"
     volta = sem_cota(p.candidatos()[0], p.nivel, est)
-    return f"{p.candidatos()[0]} volta às {volta:%H:%M}" if volta else "nenhum agente permitido livre"
+    return f"{p.candidatos()[0]} volta às {orq_limite.formata_volta(volta, est.agora)}" if volta else "nenhum agente permitido livre"
 
 
 # ---------------------------------------------------------------- distribuição

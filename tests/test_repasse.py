@@ -1,10 +1,11 @@
 """Fallback de cota sem orq-wait: orq_limite.repassar (usado pelo agentes-vigia e pelo orq-wait) e o painel."""
+import io
 import json
 import os
 import subprocess
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -201,12 +202,12 @@ def _orq_painel(tarefas, eventos):
 
 
 def test_painel_sem_cota_e_tarefa_repassada():
-    agora = datetime.now().astimezone()
+    agora = AGORA
     volta = agora + timedelta(hours=3)
     lim = {"agy": {"desde": (agora - timedelta(minutes=2)).isoformat(), "volta": volta.isoformat()}}
     orq = _orq_painel([{"id": "t170q", "agente": "agy2", "status": "andamento", "titulo": "x", "inicio": None}],
                       [{"ts": agora.timestamp() - 60, "tipo": "fallback", "resumo": "t170q: agy → agy2"}])
-    rot, linha = agents_dash.sem_cota("agy", orq, lim)
+    rot, linha = agents_dash.sem_cota("agy", orq, lim, agora)
     assert rot == f"sem cota até {volta:%H:%M}" and linha.plain == "t170q · repassada → agy2"
     assert agents_dash.sem_cota("agy2", orq, lim) is None
     card = agents_dash.card("AGY", "agy", "sem cota", [linha], None, "Alt+3", rot)
@@ -542,3 +543,29 @@ def test_entrega_incerta_de_outra_tarefa_ocupa_o_agente_e_mantem_a_espera(tmp_pa
     f = Fakes(orq, recusa={"codex"})  # o orq-task recusa: codex tem envio sem confirmação
     assert repassar(orq, "t1", "codex", "", AGORA, *f.args())[0] == 1
     assert (orq / "tarefas/t1.aguardando").exists() and f.envios == []
+
+
+@pytest.mark.parametrize(("dia", "dias", "esperado"), [
+    (23, 0, "17:32"),
+    (23, 1, "24/12 17:32"),
+    (31, 1, "01/01 17:32"),
+])
+def test_painel_e_cli_mostram_dia_da_volta(dia, dias, esperado, monkeypatch, tmp_path, capsys):
+    agora = datetime(2026, 12, dia, 10).astimezone()
+    volta = (agora.replace(hour=17, minute=32) + timedelta(days=dias)).astimezone(UTC)
+
+    class Relogio(datetime):
+        @classmethod
+        def now(cls):
+            return agora
+
+    monkeypatch.setattr(orq_limite, "datetime", Relogio)
+    monkeypatch.setattr(orq_limite, "detectar", lambda *_: {"volta": volta, "trecho": "aviso"})
+    for tipo in ("novo", "ja"):
+        monkeypatch.setattr("sys.stdin", io.StringIO("aviso"))
+        assert orq_limite.main(["detecta", "agy", "--orq", str(tmp_path)]) == 0
+        assert capsys.readouterr().out.strip().split("\t") == [tipo, esperado, "aviso"]
+    assert orq_limite.main(["status", "agy", "--orq", str(tmp_path)]) == 0
+    assert capsys.readouterr().out.strip() == esperado
+    lim = {"agy": {"volta": volta.isoformat()}}
+    assert agents_dash.sem_cota("agy", {"tarefas": [], "eventos": []}, lim, agora)[0] == f"sem cota até {esperado}"

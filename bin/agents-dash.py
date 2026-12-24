@@ -68,12 +68,13 @@ def semaforo(pane: dict | None, ocupado: bool, mtime: float | None, erro: bool =
 
 
 def sem_cota(papel: str, orq: dict, limites: dict, agora: datetime | None = None) -> tuple[str, Text] | None:
-    """Agente com cota bloqueada (.orq/limites.json): rótulo "sem cota até HH:MM" e a situação da tarefa dele."""
+    """Agente com cota bloqueada (.orq/limites.json): rótulo da volta da cota e a situação da tarefa dele."""
     e = limites.get(papel) or {}
     volta = orq_limite._dt(e.get("volta"))
-    if not (volta and volta > (agora or datetime.now().astimezone())):
+    agora = agora or datetime.now().astimezone()
+    if not (volta and volta > agora):
         return None
-    rotulo = f"sem cota até {volta:%H:%M}"
+    rotulo = f"sem cota até {orq_limite.formata_volta(volta, agora)}"
     t = tarefa_atual(orq, papel)
     if t:
         return rotulo, Text(f"{t['id']} · {t['titulo']} · aguardando cota", style="bold yellow3")
@@ -230,6 +231,10 @@ def _iso(ts: str | None) -> float | None:
 
 
 def bloco_prs(prs: dict | None, erro: str | None) -> Table:
+    def autor(pr: dict) -> str:
+        login = (pr.get("author") or {}).get("login")
+        return f"  @{login}" if login else ""
+
     pr_t = Table.grid(padding=(0, 1))
     if prs is None:
         pr_t.add_row(Text(f"⚠ gh: {erro}" if erro else "carregando…", style="yellow3" if erro else "grey50"))
@@ -246,7 +251,8 @@ def bloco_prs(prs: dict | None, erro: str | None) -> Table:
     pr_t.add_row(Text("Abertos", style="bold grey70"))
     for p in abertos:
         pr_t.add_row(Text.assemble((f"{p['repo']} ", "grey58"), (f"#{p['number']}", "bold"), "  ", ci_pr(p),
-                                   (" rascunho" if p.get("isDraft") else "", "grey50"), (f"  {p['title']}", "grey74"),
+                                   (" rascunho" if p.get("isDraft") else "", "grey50"), (autor(p), "grey58"),
+                                   (f"  {p['title']}", "grey74"),
                                    (f"  {quando(_iso(p.get('updatedAt')))}", "grey50")))
     if not abertos:
         pr_t.add_row(Text("nenhum PR aberto", style="grey50"))
@@ -254,7 +260,7 @@ def bloco_prs(prs: dict | None, erro: str | None) -> Table:
     pr_t.add_row(Text("Mesclados recentes", style="bold grey70"))
     for p in mesclados:
         pr_t.add_row(Text.assemble((f"{quando(_iso(p.get('closedAt')))}  ", "grey50"), (f"{p['repo']} ", "grey58"),
-                                   (f"#{p['number']}", "bold"), (f"  {p['title']}", "grey74")))
+                                   (f"#{p['number']}", "bold"), (autor(p), "grey58"), (f"  {p['title']}", "grey74")))
     if not mesclados:
         pr_t.add_row(Text("nenhum", style="grey50"))
     return pr_t
@@ -282,12 +288,14 @@ def bloco_cotas(snaps: list, cx: dict, agy: dict) -> Table:
     for col in ("plano", "5h", "semana", "idade"):
         cota.add_column(col, no_wrap=False)
 
+    agora = datetime.fromtimestamp(time.time()).astimezone()
+
     def cel(rotulo: str, pct, reset, renova: str | None = None) -> Text:
-        if reset and reset < time.time():
+        if reset and reset <= agora.timestamp():
             pct = 0.0
         t2 = Text(f"{rotulo} ", style="grey58")
         t2.append_text(barra(pct, 10))
-        quando = renova or (ate(reset) if reset else "")
+        quando = renova or (ate(reset, agora) if reset else "")
         if quando:
             t2.append(f" ↻{quando.replace('reinicia em ', '')}", style="grey50")
         return t2

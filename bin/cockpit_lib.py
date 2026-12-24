@@ -11,11 +11,12 @@ import threading
 import sys
 import shutil
 import time
+from datetime import datetime
 from pathlib import Path
 
 from rich.text import Text
 
-from orq_limite import resultado_publicado
+from orq_limite import formata_volta, resultado_publicado
 
 sys.path.append(str(Path(__file__).resolve().parent.parent / "painel"))
 from serve import mask  # noqa: E402  (guarda LGPD: CPF/e-mail)
@@ -66,14 +67,10 @@ def idade(ts: float | None) -> str:
     return f"{s}s" if s < 60 else f"{s // 60}min" if s < 3600 else f"{s // 3600}h{(s % 3600) // 60:02d}"
 
 
-def ate(ts: float | None) -> str:
-    if not ts:
-        return ""
-    s = int(ts - time.time())
-    if s <= 0:
+def ate(ts: float, agora: datetime) -> str:
+    if ts <= agora.timestamp():
         return "reiniciou"
-    h, m = divmod(s // 60, 60)
-    return f"reinicia em {h}h{m:02d}" if h < 48 else f"reinicia em {h // 24}d{h % 24}h"
+    return formata_volta(datetime.fromtimestamp(ts, agora.tzinfo), agora)
 
 
 def barra(pct: float | None, largura: int = 14, alerta: tuple[int, int] = (60, 85)) -> Text:
@@ -306,28 +303,56 @@ def tarefa_atual(orq: dict, agente: str) -> dict | None:
 
 
 # ---------------------------------------------------------------- GitHub (cache)
-def gh_prs(raiz: str, limite: int = 6):
+def _gh(*args: str, cwd: str, timeout: float) -> str:
+    shim = HOME / ".local/share/mise/shims/gh"
+    gh = shutil.which("gh") or (str(shim) if os.access(shim, os.X_OK) else "gh")
+    operacao = " ".join(args[:2])
     try:
-        r = subprocess.run(["gh", "pr", "list", "--state", "open", "--limit", str(limite), "--json", "number,title,headRefName,statusCheckRollup,isDraft,updatedAt"],
-                           capture_output=True, text=True, timeout=15, cwd=raiz)
-        if r.returncode != 0:
-            raise RuntimeError(r.stderr.strip()[:80] or "gh falhou")
-        return json.loads(r.stdout or "[]")
-    except Exception as e:
-        raise RuntimeError(str(e)) from e
+        r = subprocess.run([gh, *args], capture_output=True, text=True, timeout=timeout, cwd=cwd)
+    except FileNotFoundError as e:
+        causa = "diretório do repositório não encontrado" if e.filename == cwd else "gh não encontrado"
+        raise RuntimeError(f"{operacao}: {causa}") from None
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"{operacao}: tempo limite de {timeout:g} s excedido") from None
+    except OSError as e:
+        raise RuntimeError(f"{operacao}: falha ao executar gh (errno {e.errno})") from None
+    if r.returncode == 0:
+        return r.stdout.strip()
+
+    # Classifica o stderr sem exibi-lo. Ele pode incluir URLs, credenciais e dados do repositório.
+    stderr = r.stderr.lower()
+    http = re.search(r"\bhttp ([1-5][0-9]{2})\b", stderr)
+    if r.returncode == 4 or "gh auth login" in stderr or "not logged in" in stderr or "requires authentication" in stderr:
+        causa = "sem login no GitHub CLI"
+    elif http and http[1] == "401":
+        causa = "HTTP 401 (credencial recusada)"
+    elif http:
+        causa = f"HTTP {http[1]}"
+    elif any(s in stderr for s in ("error connecting", "no such host", "network is unreachable",
+                                   "connection refused", "tls handshake", "connection reset")):
+        causa = "falha de rede ao conectar ao GitHub"
+    elif "no git remotes" in stderr or "none of the git remotes" in stderr or "not a git repository" in stderr:
+        causa = "repositório sem remoto GitHub reconhecido"
+    elif "required scopes" in stderr or "missing scope" in stderr:
+        causa = "credencial sem a permissão exigida"
+    else:
+        causa = f"gh encerrou com código {r.returncode}"
+    raise RuntimeError(f"{operacao}: {causa}")
+
+
+def gh_prs(raiz: str, limite: int = 6):
+    return json.loads(_gh("pr", "list", "--state", "open", "--limit", str(limite), "--json",
+                          "number,title,headRefName,statusCheckRollup,isDraft,updatedAt", cwd=raiz, timeout=15) or "[]")
 
 
 def gh_prs_painel(raiz: str) -> dict:
     """PRs abertos de todos os repos do dono (com checks) e os mesclados mais recentes."""
-    dono = sh("gh", "repo", "view", "--json", "owner", "-q", ".owner.login", cwd=raiz, timeout=10).strip()
+    dono = _gh("repo", "view", "--json", "owner", "-q", ".owner.login", cwd=raiz, timeout=10)
     if not dono:
-        raise RuntimeError("gh: sem repo/dono")
+        raise RuntimeError("repo view: resposta sem dono")
 
     def gh_json(*args: str):
-        r = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=20, cwd=raiz)
-        if r.returncode != 0:
-            raise RuntimeError(r.stderr.strip()[:80] or "gh falhou")
-        return json.loads(r.stdout or "[]")
+        return json.loads(_gh(*args, cwd=raiz, timeout=20) or "[]")
 
     # repos fora do painel: um por linha (nome ou dono/nome) em ~/.config/agents-dash/prs-ignorar
     try:
@@ -344,11 +369,11 @@ def gh_prs_painel(raiz: str) -> dict:
     abertos = []
     for repo in repos:
         for p in gh_json("pr", "list", "-R", repo, "--state", "open", "--limit", "20",
-                         "--json", "number,title,statusCheckRollup,isDraft,updatedAt"):
+                         "--json", "number,title,author,statusCheckRollup,isDraft,updatedAt"):
             abertos.append({**p, "repo": repo.split("/", 1)[1]})
     mesclados = [{**p, "repo": p["repository"]["name"]} for p in gh_json(
         "search", "prs", "--owner", dono, "--merged", "--sort", "updated", "--limit", "10",
-        "--json", "number,title,repository,closedAt") if not fora(p["repository"]["nameWithOwner"])]
+        "--json", "number,title,author,repository,closedAt") if not fora(p["repository"]["nameWithOwner"])]
     abertos.sort(key=lambda p: p.get("updatedAt") or "", reverse=True)
     mesclados.sort(key=lambda p: p.get("closedAt") or "", reverse=True)
     return {"abertos": abertos, "mesclados": mesclados}
@@ -357,10 +382,8 @@ def gh_prs_painel(raiz: str) -> dict:
 def gh_project(raiz: str):
     """Itens do Project. Falha do gh vira exceção: o Cache mantém a última lista boa e mostra o erro."""
     def gh(*args: str, timeout: float = 30) -> str:
-        r = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout, cwd=raiz)
-        if r.returncode != 0:
-            raise RuntimeError(r.stderr.strip()[:80] or "gh falhou")
-        return r.stdout.strip()
+        return _gh(*args, cwd=raiz, timeout=timeout)
+
     num = gh("variable", "get", "PROJECT_NUMBER")
     dono = gh("repo", "view", "--json", "owner", "-q", ".owner.login")
     if not num or not dono:
@@ -477,11 +500,8 @@ def paradas(itens: list[dict], issues: list[dict], prs: list[dict], refs: dict[s
 
 
 def gh_issues(raiz: str) -> list[dict]:
-    r = subprocess.run(["gh", "issue", "list", "--state", "open", "--json", "number,title,updatedAt", "--limit", "100"],
-                       capture_output=True, text=True, timeout=15, cwd=raiz)
-    if r.returncode != 0:
-        raise RuntimeError(r.stderr.strip()[:80] or "gh falhou")
-    return json.loads(r.stdout or "[]")
+    return json.loads(_gh("issue", "list", "--state", "open", "--json", "number,title,updatedAt",
+                          "--limit", "100", cwd=raiz, timeout=15) or "[]")
 
 
 def coleta_repo(raiz: Path, agora: float) -> dict:
