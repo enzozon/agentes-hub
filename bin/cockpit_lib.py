@@ -303,6 +303,10 @@ def tarefa_atual(orq: dict, agente: str) -> dict | None:
 
 
 # ---------------------------------------------------------------- GitHub (cache)
+class VariavelAusente(RuntimeError):
+    """gh variable get: a variável não existe no repositório (situação normal, não falha)."""
+
+
 def _gh(*args: str, cwd: str, timeout: float) -> str:
     shim = HOME / ".local/share/mise/shims/gh"
     gh = shutil.which("gh") or (str(shim) if os.access(shim, os.X_OK) else "gh")
@@ -324,6 +328,14 @@ def _gh(*args: str, cwd: str, timeout: float) -> str:
     http = re.search(r"\bhttp ([1-5][0-9]{2})\b", stderr)
     if r.returncode == 4 or "gh auth login" in stderr or "not logged in" in stderr or "requires authentication" in stderr:
         causa = "sem login no GitHub CLI"
+    elif "rate limit" in stderr:
+        causa = "limite de consultas do GitHub atingido"
+    elif any(s in stderr for s in ("dial tcp", "i/o timeout", "server misbehaving")):
+        causa = "rede ou DNS indisponível para o GitHub"
+    elif "could not resolve to a repository" in stderr:
+        causa = "repositório não encontrado no GitHub"
+    elif "was not found" in stderr:
+        raise VariavelAusente(f"{operacao}: variável ausente no repositório")
     elif http and http[1] == "401":
         causa = "HTTP 401 (credencial recusada)"
     elif http:
@@ -384,10 +396,13 @@ def gh_project(raiz: str):
     def gh(*args: str, timeout: float = 30) -> str:
         return _gh(*args, cwd=raiz, timeout=timeout)
 
-    num = gh("variable", "get", "PROJECT_NUMBER")
+    try:
+        num = gh("variable", "get", "PROJECT_NUMBER")
+    except VariavelAusente:  # repo sem Project: normal, não é erro
+        return {"num": None, "itens": []}
     dono = gh("repo", "view", "--json", "owner", "-q", ".owner.login")
     if not num or not dono:
-        return {"erro": "repo sem a variável PROJECT_NUMBER"}
+        return {"erro": "repo sem dono ou variável PROJECT_NUMBER vazia"}
     itens = json.loads(gh("project", "item-list", num, "--owner", dono, "--format", "json", "--limit", "60", timeout=40) or "{}").get("items", [])
     return {"num": num, "itens": [i for i in itens if (i.get("content") or {}).get("type") == "Issue"]}
 
