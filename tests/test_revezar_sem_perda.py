@@ -1231,3 +1231,89 @@ def test_tarefa_de_entrega_incerta_entra_nas_travas(tmp_path):
     tarefas.mkdir()
     (tarefas / "incerta.entrega-incerta").write_text("codex\n")
     assert list(_carrega_revezar().tarefas_abertas(tmp_path)) == ["incerta"]
+
+
+# --- comprovante por troca ---
+
+def _troca_feita(c, antiga, nova, agentes=("ag1",)):
+    """Deixa o painel numa sessão nova, como a retomada deixa depois do /clear."""
+    cache = c.home / ".cache/orq-revezar"
+    cache.mkdir(parents=True, exist_ok=True)
+    (cache / "retomada.json").unlink(missing_ok=True)
+    (cache / "ultima.json").write_text(json.dumps({"sid": antiga, "nova": nova, "cwd": str(c.proj), "ativos": {
+        a: {"tipo": "subagente", "texto": "x"} for a in agentes}}))
+    transcrito = c.tmp / f"{nova}.jsonl"
+    transcrito.write_text("")
+    for velho in (c.home / ".cache/agents-dash/claude").glob("*.json"):
+        velho.unlink()
+    (c.home / f".cache/agents-dash/claude/{nova}.json").write_text(json.dumps({
+        "session_id": nova, "tmux_pane": "%1", "_written_at": time.time(), "cwd": str(c.proj),
+        "transcript_path": str(transcrito), "context_window": {"used_percentage": 5}}))
+
+
+def _confere(c):
+    return subprocess.run([str(RAIZ / "bin/orq-revezar"), "confere"], env=c.env, cwd=c.proj, capture_output=True, text=True)
+
+
+def _comprovantes(c):
+    return (c.orq / "comprovantes-troca.md").read_text().splitlines()
+
+
+@pytest.fixture
+def trocado(completo):
+    _roda(completo.env)
+    _troca_feita(completo, "s1", "s2")
+    return completo
+
+
+def test_comprovante_igual_conta_as_trocas_seguidas(trocado):
+    c = trocado
+    r = _confere(c)
+    assert r.returncode == 0, r.stdout + r.stderr
+    [linha] = _comprovantes(c)
+    assert "tarefas 2→2 · sem resposta 0→0 · agentes 1→1 · igual · 1 seguida igual" in linha
+    assert r.stdout.splitlines()[-1] == linha
+    _troca_feita(c, "s2", "s3")
+    _confere(c)
+    assert "2 seguidas iguais" in _comprovantes(c)[-1] and len(_comprovantes(c)) == 2
+    _troca_feita(c, "s9", "s10")  # houve troca sem comprovante no meio
+    _confere(c)
+    assert "1 seguida igual" in _comprovantes(c)[-1]
+
+
+def test_comprovante_diferente_zera_a_conta(trocado):
+    c = trocado
+    _confere(c)
+    _troca_feita(c, "s2", "s3", agentes=("ag1", "ag2"))
+    (c.orq / "FILA.md").write_text("| 007 | a, worktree t7 |\n| 009 | n |\n")
+    hook.registra(c.orq, "s3", ["segredo do Enzo"])
+    r = _confere(c)
+    linha = _comprovantes(c)[-1]
+    assert r.returncode == 1
+    assert "tarefas saíram F2" in linha and "tarefas entraram 009" in linha and "sem resposta 0→1" in linha
+    assert "sem resposta entraram m" in linha and "0 seguidas iguais" in linha and "segredo" not in linha
+
+
+def test_comprovante_repetido_na_mesma_sessao_atualiza_a_linha_ate_ficar_igual(trocado):
+    c = trocado
+    fila = c.orq / "FILA.md"
+    inteira = fila.read_text()
+    fila.write_text("| 007 | a, worktree t7 |\n")
+    _confere(c)
+    [linha] = _comprovantes(c)
+    assert "tarefas 2→1" in linha and "0 seguidas iguais" in linha
+    fila.write_text(inteira)
+    _confere(c)
+    [linha] = _comprovantes(c)
+    assert "1 seguida igual" in linha
+    fila.write_text(inteira + "| 009 | n |\n")  # trabalho normal depois da troca
+    r = _confere(c)
+    assert _comprovantes(c) == [linha] and r.stdout.splitlines()[-1] == linha
+
+
+def test_comprovante_que_nao_grava_avisa_e_nao_derruba(trocado):
+    c = trocado
+    (c.orq / "comprovantes-troca.tmp").mkdir()
+    r = _confere(c)
+    assert r.returncode == 0 and "Tudo bate." in r.stdout
+    assert "comprovante não gravado" in r.stdout and "1 seguida igual" in r.stdout.splitlines()[-1]
