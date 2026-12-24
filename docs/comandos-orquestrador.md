@@ -70,7 +70,7 @@ Você digita **só na janela do Orquestrador** (esquerda). A janela `crm-dev` (d
 - Ninguém livre: evento, aviso do Windows e a tarefa fica em `.orq/tarefas/<id>.aguardando` (epoch da menor volta). Vigia/`orq-wait` tentam de novo a cada verificação, sem repetir avisos: o primeiro agente permitido que ficar livre recebe, mesmo antes dessa hora. Se a cota do próprio agente voltou, ele tem preferência e recebe com `--manter-contexto`.
 - Painel (`agents-dash`): agente bloqueado aparece como "sem cota até HH:MM" (não "trabalhando"); a tarefa dele, como "aguardando cota" ou "repassada → Y".
 - **Contas do Claude:** `claude` divide a cota com o orquestrador (conta 1); `claude2` usa só a conta 2 (`~/.claude-conta2`). O bloqueio de um não bloqueia o outro.
-- Antes de enviar a codex ou claude2, o `orq-task` confere a janela de 5 h: acima de 50% recusa `pesado`; acima de 80%, só aceita `leve`.
+- Antes de enviar a codex ou claude2, o `orq-task` confere a janela de 5 h: aceita qualquer nível até 100%; em 100%, recusa e diz a hora da volta.
 - `orq-task` recusa (código 3) agente sem cota. Consultas: `bin/orq_limite.py livre [--excluir a,b]` · `bin/orq_limite.py status <agente>`.
 
 ## Listas do Enzo na troca e na publicação
@@ -123,7 +123,8 @@ Contexto, worktree, arquivos, critério de pronto...
 
 **Ordem e escolha:**
 - Sai primeiro o pedido com data de alteração mais antiga. Para mandar um para o fim, `touch .orq/tarefas/<id>.md`.
-- Preferido sem cota: vai à primeira reserva livre, a não ser que a cota volte em até 15 minutos. Para codex e claude2, a janela de 5 h conta como no `orq-task` (pesado só até 50%). O claude não tem esse corte: recebe qualquer nível até 80% das 5 h (item abaixo), e a semana dele pode ir até 100%.
+- Preferido sem cota: vai à primeira reserva livre, a não ser que a cota volte em até 15 minutos. Codex e claude2 recebem qualquer nível até 100% das 5 h; o claude, até 80% (item abaixo), e a semana dele pode ir até 100%.
+- Entre as reservas livres, vai a que tem mais cota sobrando até o seu limite; no empate, a de janela mais perto de zerar. Quem não tem leitura de cota (agy, agy2) fica depois, na ordem da lista. O preferido livre e com cota continua na frente.
 - Preferido ocupado ou com o painel indisponível: a reserva pega, se não tiver tarefa própria pronta para sair.
 - O claude para de receber a partir de 80% das 5 h da conta 1. Com a conta 1 esgotada, codex e claude2 continuam.
 - No máximo 4 executores, e nada novo com menos de 1,5 GB disponível (`ORQ_MEM_MIN_GB`).

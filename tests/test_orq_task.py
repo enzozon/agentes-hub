@@ -128,15 +128,14 @@ def escreve_sessao(tmp_path, nome, *registros):
 
 
 @pytest.mark.parametrize(("uso", "nivel", "codigo"), [
-    (49, "pesado", 0), (50, "pesado", 0), (51, "pesado", 3), (51, "medio", 0),
-    (80, "medio", 0), (81, "pesado", 3), (81, "medio", 3), (81, "leve", 0),
+    (51, "pesado", 0), (81, "medio", 0), (99, "pesado", 0), (100, "pesado", 3), (100, "leve", 3),
 ])
 def test_cota_antes_de_tocar_no_painel_ou_arquivos(tmp_path, entrega, uso, nivel, codigo):
     tarefas, envia = entrega
     agora = datetime.now(UTC)
     reset = agora + timedelta(hours=1)
     escreve_sessao(tmp_path, "a.jsonl", registro_cota(agora, uso, reset=reset, secundaria=True))
-    escreve_sessao(tmp_path, "z.jsonl", registro_cota(agora - timedelta(minutes=1), 95))
+    escreve_sessao(tmp_path, "z.jsonl", registro_cota(agora - timedelta(minutes=1), 100))
     (tarefas / "r1.md").write_text(f"# exemplo\nnivel: {nivel}\n")
     exclude = tmp_path / ".git/info/exclude"
     anterior = exclude.read_bytes()
@@ -213,7 +212,7 @@ def test_claude2_recebe_tarefa_so_com_o_claude_no_painel(entrega, processo, codi
 
 
 @pytest.mark.parametrize(("conta1", "conta2", "nivel", "codigo"), [
-    (98, 10, "pesado", 0), (0, 51, "pesado", 3), (0, 51, "medio", 0), (0, 81, "medio", 3), (0, 81, "leve", 0),
+    (100, 10, "pesado", 0), (0, 81, "pesado", 0), (0, 99, "medio", 0), (0, 100, "leve", 3),
 ])
 def test_cota_do_claude2_usa_so_a_conta_2(tmp_path, entrega, conta1, conta2, nivel, codigo):
     tarefas, envia = entrega

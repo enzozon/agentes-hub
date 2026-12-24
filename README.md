@@ -210,8 +210,8 @@ orq-status                         # fila e últimos eventos
 ```
 
 Antes de enviar ao Codex ou ao claude2, o `orq-task` consulta a janela de cota
-de 5 h nos dados locais (no claude2, só os da conta 2). Acima de 50% de uso, recusa tarefas pesadas. Acima de 80%,
-só aceita tarefas leves. A recusa informa o horário de renovação e sai com
+de 5 h nos dados locais (no claude2, só os da conta 2). Os dois recebem qualquer nível até 100%.
+A recusa informa o horário de renovação e sai com
 código 3. Se a leitura da cota estiver indisponível, avisa no stderr e envia.
 
 ## Comandos
