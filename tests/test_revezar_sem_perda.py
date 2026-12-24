@@ -1294,13 +1294,21 @@ def test_comprovante_diferente_zera_a_conta(trocado):
     assert "sem resposta entraram m" in linha and "0 seguidas iguais" in linha and "segredo" not in linha
 
 
-def test_comprovante_repetido_na_mesma_sessao_atualiza_a_linha(trocado):
+def test_comprovante_repetido_na_mesma_sessao_atualiza_a_linha_ate_ficar_igual(trocado):
     c = trocado
-    _confere(c)
-    (c.orq / "FILA.md").write_text("| 007 | a, worktree t7 |\n")
+    fila = c.orq / "FILA.md"
+    inteira = fila.read_text()
+    fila.write_text("| 007 | a, worktree t7 |\n")
     _confere(c)
     [linha] = _comprovantes(c)
     assert "tarefas 2→1" in linha and "0 seguidas iguais" in linha
+    fila.write_text(inteira)
+    _confere(c)
+    [linha] = _comprovantes(c)
+    assert "1 seguida igual" in linha
+    fila.write_text(inteira + "| 009 | n |\n")  # trabalho normal depois da troca
+    r = _confere(c)
+    assert _comprovantes(c) == [linha] and r.stdout.splitlines()[-1] == linha
 
 
 def test_comprovante_que_nao_grava_avisa_e_nao_derruba(trocado):

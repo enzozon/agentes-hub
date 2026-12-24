@@ -1446,7 +1446,11 @@ def comprovante(orq, u, copias, antes, agora, agentes_antes, agentes_agora, falt
     except FileNotFoundError:
         linhas = []
     antiga, nova = u["sid"][:8], u["nova"][:8]
-    linhas = [ln for ln in linhas if f"→{nova} ·" not in ln]
+    feita = next((ln for ln in linhas if f"→{nova} ·" in ln), "")
+    if " · igual · " in feita:  # o trabalho feito depois da troca não desfaz a prova
+        print(feita)
+        return
+    linhas = [ln for ln in linhas if ln != feita]
     seguidas = 0
     if not diferencas:
         # a conta só continua se a linha anterior é da troca que criou a sessão antiga
