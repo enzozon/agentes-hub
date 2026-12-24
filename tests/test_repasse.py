@@ -532,3 +532,13 @@ def test_painel_segue_com_limites_ilegivel(tmp_path):
     (tmp_path / ".orq/limites.json").write_text("{")
     txt = render_texto(agents_dash.bloco_agentes({}, {}, _orq_painel([], []), {}, tmp_path))
     assert "cota ilegível" in txt and "CODEX" in txt
+
+
+def test_entrega_incerta_de_outra_tarefa_ocupa_o_agente_e_mantem_a_espera(tmp_path):
+    orq = _orq(tmp_path, {"codex": _bloq(AGORA - timedelta(minutes=1))}
+               | {a: _bloq(AGORA + timedelta(hours=1)) for a in ("agy", "agy2", "claude2", "claude")}, {"t1": "codex"})
+    (orq / "tarefas/t2.entrega-incerta").write_text("codex\n")
+    (orq / "tarefas/t1.aguardando").write_text("0")
+    f = Fakes(orq, recusa={"codex"})  # o orq-task recusa: codex tem envio sem confirmação
+    assert repassar(orq, "t1", "codex", "", AGORA, *f.args())[0] == 1
+    assert (orq / "tarefas/t1.aguardando").exists() and f.envios == []

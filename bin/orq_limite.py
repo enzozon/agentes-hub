@@ -536,10 +536,10 @@ def _parado(visto: Path, assinatura: str) -> bool:
 
 
 def _ocupados(tarefas: Path, menos: str) -> set[str]:
-    """Agentes com outra tarefa em andamento (sem resultado e não cancelada)."""
+    """Agentes com outra tarefa em andamento ou com envio não confirmado (sem resultado e não cancelada)."""
     occ = set()
-    for a in tarefas.glob("*.agente"):
-        ide = a.name[: -len(".agente")]
+    for a in (*tarefas.glob("*.agente"), *tarefas.glob("*.entrega-incerta")):
+        ide = a.stem
         if ide == menos or (tarefas / f"{ide}.cancelada").exists():
             continue
         if not resultado_publicado(tarefas, ide):
