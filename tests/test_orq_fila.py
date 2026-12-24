@@ -119,9 +119,33 @@ def test_critica_nao_vai_ao_agy_nem_ao_agy2_e_exige_pesado():
     p = ped("a", agentes="agy2, agy, claude2", critica="sim", commit="nao", nivel="leve")
     assert p.nivel == "pesado" and destino([p], est()) == ("a", "claude2")
     assert escolher([p], est(ocupados={"claude2"})) is None
-    # pesado não cabe acima de 50% da janela: conta como sem cota
-    assert destino([ped("a", critica="sim")], est(uso={"codex": (51, em(60))})) == ("a", "claude2")
-    assert destino([ped("a")], est(uso={"codex": (51, em(60))})) == ("a", "codex")
+
+
+@pytest.mark.parametrize("nivel", ["leve", "medio", "pesado"])
+def test_codex_e_claude2_recebem_qualquer_nivel_ate_100(nivel):
+    for ag in ("codex", "claude2"):
+        p = ped("a", agentes=ag, nivel=nivel)
+        assert destino([p], est(uso={ag: (99, em(60))})) == ("a", ag)
+        assert destino([p], est(uso={ag: (100, em(60))})) != ("a", ag)
+
+
+@pytest.mark.parametrize(("uso", "esperado"), [
+    ({"claude2": (60, em(60)), "claude": (10, em(200))}, "claude"),  # mais cota sobrando
+    ({"claude2": (40, em(200)), "claude": (20, em(60))}, "claude"),  # sobra 60 nos dois (claude para em 80): zera antes
+    ({"claude2": (40, em(60)), "claude": (20, em(200))}, "claude2"),
+    ({"claude2": (0, em(-1)), "claude": (0, em(60)) }, "claude2"),  # sobra 100 contra 80
+    ({"claude": (50, em(60))}, "claude"),  # sem leitura fica depois de quem tem
+    ({}, "claude2"),  # sem leitura nenhuma: ordem da lista
+])
+def test_entre_as_reservas_vai_quem_tem_mais_cota_sobrando(uso, esperado):
+    assert destino([ped("a")], est(uso=uso, ocupados={"codex"})) == ("a", esperado)
+    assert destino([ped("a")], est(uso=uso, voltas={"codex": em(60)})) == ("a", esperado)
+    assert destino([ped("a")], est(uso=uso)) == ("a", "codex")  # preferido livre e com cota continua na frente
+
+
+def test_janela_ja_vencida_nao_conta_como_perto_de_zerar():
+    uso = {"claude2": (0, em(-1)), "codex": (0, em(60))}
+    assert destino([ped("a", agentes="agy, claude2, codex")], est(uso=uso, ocupados={"agy"})) == ("a", "codex")
 
 
 def test_revisao_nunca_vai_ao_autor():

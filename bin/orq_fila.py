@@ -30,7 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I não inclui a pasta do script
 
 import orq_limite  # noqa: E402
-from orq_limite import CLAUDE_MAX, ID, Pedido, cota_barra, pedido_da_tarefa  # noqa: E402
+from orq_limite import CLAUDE_MAX, ID, Pedido, pedido_da_tarefa  # noqa: E402
 
 MAX_EXECUTORES = 4
 MEM_MIN_GB = float(os.environ.get("ORQ_MEM_MIN_GB", 1.5))
@@ -58,14 +58,27 @@ class Envio:
     motivo: str
 
 
-def sem_cota(ag: str, nivel: str, est: Estado) -> datetime | None:
-    """Hora em que o agente volta a poder receber tarefa deste nível, ou None se já pode."""
+def teto(ag: str) -> int:
+    """% das 5 h em que o agente para de receber."""
+    return CLAUDE_MAX if ag == "claude" else 100
+
+
+def sem_cota(ag: str, est: Estado) -> datetime | None:
+    """Hora em que o agente volta a poder receber tarefa, ou None se já pode."""
     volta = est.voltas.get(ag)
     if volta and volta > est.agora:
         return volta
     uso, volta = est.uso.get(ag, (0, est.agora))
-    limite = uso >= CLAUDE_MAX if ag == "claude" else uso >= 100 or cota_barra(uso, nivel)
-    return volta if limite and volta > est.agora else None
+    return volta if uso >= teto(ag) and volta > est.agora else None
+
+
+def sobra(ag: str, est: Estado) -> tuple[float, datetime]:
+    """Chave de ordem das reservas: mais cota sobrando; empate, a janela mais perto de zerar. Sem leitura, por último."""
+    if ag not in est.uso:
+        return 1, est.agora
+    uso, volta = est.uso[ag]
+    # janela vencida ainda não começou a contar: não há nada perto de se perder
+    return uso - teto(ag), volta if volta > est.agora else est.agora + timedelta(hours=5)
 
 
 def impedimento(p: Pedido, est: Estado) -> str:
@@ -86,8 +99,9 @@ def escolher(prontas: list[Pedido], est: Estado) -> Envio | None:
         if not p.pronta or impedimento(p, est):
             continue
         dono, *outros = p.candidatos()
-        livres = [ag for ag in outros if ag not in est.ocupados | est.fora and not sem_cota(ag, p.nivel, est)]
-        volta = sem_cota(dono, p.nivel, est)
+        livres = sorted((ag for ag in outros if ag not in est.ocupados | est.fora and not sem_cota(ag, est)),
+                        key=lambda ag: sobra(ag, est))
+        volta = sem_cota(dono, est)
         if volta and volta - est.agora <= ESPERA_COTA:
             continue
         if volta:
@@ -186,7 +200,7 @@ def espera(p: Pedido, est: Estado) -> str:
         return f"pouca memória ({est.mem_gb:.1f} GB)"
     if len(est.ocupados) >= MAX_EXECUTORES:
         return f"{MAX_EXECUTORES} executores trabalhando"
-    volta = sem_cota(p.candidatos()[0], p.nivel, est)
+    volta = sem_cota(p.candidatos()[0], est)
     return f"{p.candidatos()[0]} volta às {orq_limite.formata_volta(volta, est.agora)}" if volta else "nenhum agente permitido livre"
 
 

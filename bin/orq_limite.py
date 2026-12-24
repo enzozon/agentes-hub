@@ -7,7 +7,7 @@ CLI (estado em <.orq>/limites.json; diretório por --orq, $ORQ_DIR ou ./.orq):
   orq_limite.py limpa <agente> [--forcar] [--orq D] remove entrada vencida do agente (--forcar: qualquer uma).
   orq_limite.py livre [--excluir a,b] [--orq D]   imprime o próximo agente livre ou sai 1.
   orq_limite.py status <agente> [--orq D]         imprime a volta (HH:MM hoje, DD/MM HH:MM nos demais dias) e sai 0 se bloqueado; senão sai 1.
-  orq_limite.py cota-codex <nivel>              consulta a janela de 5 h; sai 3 se o nível for recusado.
+  orq_limite.py cota-codex <nivel>              consulta a janela de 5 h; sai 3 se estiver em 100% (qualquer nível).
   orq_limite.py cota-claude2 <nivel>            o mesmo, com a janela de 5 h da conta 2 do Claude.
   orq_limite.py publicado <pedido sem extensão>   sai 0 se o resultado da tarefa já vale como pronto.
   orq_limite.py sem-dica                          repete o stdin sem a dica do campo vazio do agy.
@@ -266,7 +266,7 @@ def uso_claude_5h(snaps: Path, conta: Path, agora: datetime) -> tuple[float, dat
     return (0 if volta <= _dt(agora) else uso), volta
 
 
-def _checa_cota(agente: str, nivel: str, agora: datetime) -> int:
+def _checa_cota(agente: str, agora: datetime) -> int:
     if agente == "claude2":
         cota = uso_claude_5h(Path.home() / ".cache/agents-dash/claude", Path.home() / ".claude-conta2", agora)
     else:
@@ -276,10 +276,9 @@ def _checa_cota(agente: str, nivel: str, agora: datetime) -> int:
         print(f"orq-task: aviso — cota de 5 h do {agente} indisponível; seguindo com o envio", file=sys.stderr)
         return 0
     uso, volta = cota
-    if cota_barra(uso, nivel):
-        opcao = "leve" if uso > 80 else "leve ou medio"
+    if uso >= 100:
         print(f"orq-task: {agente} usou {uso:g}% da cota de 5 h (volta às {formata_volta(volta, agora)}). "
-              f"Aguarde, use outro agente ou reenvie com nível {opcao} se couber à tarefa.", file=sys.stderr)
+              "Aguarde ou use outro agente.", file=sys.stderr)
         return 3
     return 0
 
@@ -385,10 +384,6 @@ def pedido_da_tarefa(tarefas: Path, ide: str) -> Pedido:
         except OSError:
             return ""
     return ler_pedido(ide, le(".md"), le(".autor").strip())
-
-
-def cota_barra(uso: float, nivel: str) -> bool:
-    return (uso > 80 and nivel != "leve") or (uso > 50 and nivel == "pesado")
 
 
 def proximo_livre(estado: dict, agora: datetime, excluir: set[str], ordem=ORDEM) -> str | None:
@@ -785,7 +780,7 @@ def _main(argv: list[str]) -> int:
     agora = datetime.now().astimezone()
     cmd = argv[0] if argv else ""
     if cmd in ("cota-codex", "cota-claude2") and len(argv) >= 2:
-        return _checa_cota(cmd.removeprefix("cota-"), argv[1], agora)
+        return _checa_cota(cmd.removeprefix("cota-"), agora)
     if cmd == "sem-dica":
         sys.stdout.write(sem_dica_agy(sys.stdin.read()))
         return 0
