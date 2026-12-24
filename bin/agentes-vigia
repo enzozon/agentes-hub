@@ -97,7 +97,9 @@ reanima() {
     if [ -e "$T/$id.aguardando" ]; then repassa "$id" "$ag"; continue; fi
     [ -n "$(find "$T/$id.inicio" -mmin +4 2>/dev/null)" ] || continue
     [ -n "$p" ] || continue
-    cru="$(tmux capture-pane -p -t "$p" | sed '/^\s*$/d')"; tela="$(head -n -5 <<<"$cru")"   # sem a barra de status (relógio/cota)
+    cru="$(tmux capture-pane -p -t "$p")"
+    case "$ag" in agy|agy2) cru="$(orq_limite sem-dica <<<"$cru")" ;; esac
+    cru="$(sed '/^\s*$/d' <<<"$cru")"; tela="$(head -n -5 <<<"$cru")"   # sem a barra de status (relógio/cota)
     f="$EST/parado-$id"
     sit="$(python3 -I "$HUB/bin/orq_limite.py" situacao <<<"$cru" 2>/dev/null)"
     # menu aberto ocupa o lugar da barra de status: aí a tela vai inteira. (❯|›) porque o timer pode rodar sem locale UTF-8

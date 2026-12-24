@@ -501,3 +501,27 @@ def test_retorno_por_cota_do_proprio_dono_preserva_espera(tmp_path, monkeypatch,
     if codigo_envio == 3:
         assert int(espera.read_text()) > AGORA.timestamp()
         assert capsys.readouterr().out.strip() == espera.read_text()
+
+
+DICA_AGY = "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
+DICA_QUEBRADA = "> Auto mode: edits & safe commands auto-appr\noved (shift+tab to cycle)"
+LIMITE_AGY = "Error: RESOURCE_EXHAUSTED quota exceeded. Try again in 2h\n"
+
+
+@pytest.mark.parametrize("dica", [f"> {DICA_AGY}", DICA_AGY, DICA_QUEBRADA])
+def test_dica_do_agy_nao_vira_dialogo(dica):
+    assert orq_limite.situacao_painel(LIMITE_AGY + dica + "\n") == "parado"
+    assert orq_limite.situacao_painel(LIMITE_AGY + "Approve this command?\n" + dica + "\n") == "incerto"
+
+
+@pytest.mark.parametrize("dica", [f"> {DICA_AGY}", DICA_QUEBRADA])
+def test_vigia_nao_le_a_dica_do_agy_como_permissao(tmp_path, dica):
+    tela = LIMITE_AGY + dica + "\n" + "barra\n" * 5
+    orq, _ = _vigia(tmp_path, tela, {}, rodadas=1, agente="agy")
+    assert "agy" in json.loads((orq / "limites.json").read_text())
+
+
+def test_vigia_pedido_de_permissao_do_agy_continua_barrando(tmp_path):
+    tela = LIMITE_AGY + "Approve this command?\n" + f"> {DICA_AGY}\n" + "barra\n" * 5
+    orq, teclas = _vigia(tmp_path, tela, {}, rodadas=1, agente="agy")
+    assert json.loads((orq / "limites.json").read_text()) == {} and teclas == []

@@ -81,7 +81,7 @@ orq_limite limpa "$AG" --orq "$D" || true
 pronto_re() { case "$AG" in codex) echo '^›[[:space:]]*(Ask Codex.*)?$' ;; claude|claude2) echo '^❯[[:space:]]*(Try ".*)?$' ;; agy|agy2) echo '^>[[:space:]]*$' ;; esac; }
 limpa_dica_agy() {
   case "$AG" in
-    agy|agy2) sed -E 's/^[[:space:]]*(>[[:space:]]*)?Auto mode: edits & safe commands auto-approved \(shift\+tab to cycle\)[[:space:]]*$/\1/' ;;
+    agy|agy2) orq_limite sem-dica ;;
     *) cat ;;
   esac
 }

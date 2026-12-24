@@ -10,6 +10,7 @@ CLI (estado em <.orq>/limites.json; diretório por --orq, $ORQ_DIR ou ./.orq):
   orq_limite.py cota-codex <nivel>              consulta a janela de 5 h; sai 3 se o nível for recusado.
   orq_limite.py cota-claude2 <nivel>            o mesmo, com a janela de 5 h da conta 2 do Claude.
   orq_limite.py publicado <pedido sem extensão>   sai 0 se o resultado da tarefa já vale como pronto.
+  orq_limite.py sem-dica                          repete o stdin sem a dica do campo vazio do agy.
   orq_limite.py situacao                          lê a tela inteira no stdin; imprime trabalhando|parado|incerto.
   orq_limite.py nivel <pedido.md>                 imprime o nível escrito no pedido (medio se não houver), sem conferir.
   orq_limite.py volta-min [--excluir a,b] [--orq D]  imprime o epoch da menor volta futura; sai 1 se nenhuma.
@@ -73,9 +74,20 @@ MENU_LIMITE = re.compile(r"what do you want to do", re.I)  # menu do Claude ao b
 DIALOGO = re.compile(r"do you want|would you like to|allow (?:once|this|command)|approve|\(y/n\)|yes, and", re.I)
 
 
+# dica do campo vazio do agy ("auto-approved" casaria com pedido de permissão); o terminal pode quebrá-la no meio
+_DICA_AGY = "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
+DICA_AGY = re.compile(
+    r"^[ \t]*(>[ \t]*)?" + r"\s*".join(map(re.escape, _DICA_AGY.replace(" ", ""))) + r"[ \t]*$", re.M)
+
+
+def sem_dica_agy(tela: str) -> str:
+    """Tira só a dica exata, preservando o `>` do campo."""
+    return DICA_AGY.sub(r"\1", tela)
+
+
 def situacao_painel(tela: str) -> str:
     """trabalhando | parado (mensagem de limite à vista) | incerto. Só `parado` permite passar a tarefa a outro."""
-    fim = "\n".join([ln for ln in tela.splitlines() if ln.strip()][-20:])
+    fim = "\n".join([ln for ln in sem_dica_agy(tela).splitlines() if ln.strip()][-20:])
     if TRABALHANDO.search(fim):
         return "trabalhando"
     if menu_limite_aberto(fim):  # o "Esc to cancel" dele não é agente trabalhando
@@ -767,6 +779,9 @@ def _main(argv: list[str]) -> int:
     cmd = argv[0] if argv else ""
     if cmd in ("cota-codex", "cota-claude2") and len(argv) >= 2:
         return _checa_cota(cmd.removeprefix("cota-"), argv[1], agora)
+    if cmd == "sem-dica":
+        sys.stdout.write(sem_dica_agy(sys.stdin.read()))
+        return 0
     if cmd == "situacao":
         print(situacao_painel(sys.stdin.read()))
         return 0
