@@ -1,6 +1,10 @@
 """orq_listas: listas do Enzo na retomada, na conferência da troca e na conferência de publicação."""
 import subprocess
 
+import pytest
+
+import orq_listas as listas
+
 from conftest import RAIZ
 from test_revezar import _ambiente, _confirma_transcricao, _limpou, _prepara_etapa2, _roda
 
@@ -82,7 +86,7 @@ def test_confere_acusa_item_sumido_e_total_errado(tmp_path):
 
 def test_registro_antigo_no_historico_nao_vale(tmp_path):
     env, home, proj = _ambiente(tmp_path)
-    (proj / ".orq/FILA-historico.md").write_text("| 22/12 | 048 | publicação | no ar |\n")
+    (proj / ".orq/FILA-historico.md").write_text("| 22/12 | 048 | Testes | ok dele |\n")
     st, eco = _prepara_etapa2(tmp_path, env, home, proj)
     (proj / ".orq/testar-crm.md").write_text(_testar())
     _confirma_transcricao(tmp_path, home, st)
@@ -92,23 +96,68 @@ def test_registro_antigo_no_historico_nao_vale(tmp_path):
     assert "item 048 sumiu" in _cmd(env, proj, "confere").stdout
 
 
+@pytest.mark.parametrize(("historico", "sumiram"), [
+    ('- 23/12/2026: "ok 020": prévia aprovada.', {"047n"}),
+    ('| 23/12 | - | Testes | "ok todos" |', {"047n"}),
+    ('| 23/12 | - | `ok todos` | Testes aprovados |', {"047n"}),
+    ('| 23/12 | 020 | Retomada | anotou a fila |', {"020", "047n"}),
+    ('| 23/12 | 020, 047n | Retomada | lembrete: responder "ok todos" |', {"020", "047n"}),
+    ('| 23/12 | 020 | Testes de outro item | ok 021 |', {"020", "047n"}),
+    ('| 23/12 | 020 | Testes | cancelado |\n| 23/12 | 047n | Testes | ciente |', set()),
+])
+def test_confere_distingue_baixa_de_mencao(tmp_path, historico, sumiram):
+    (tmp_path / listas.TESTAR).write_text(_testar(ids=("020",)))
+    (tmp_path / "fila-copias").mkdir()
+    listas.copia(tmp_path, "2026-12-22", str)
+    (tmp_path / listas.TESTAR).write_text(_testar(ids=(), espera=()))
+    (tmp_path / listas.HISTORICO).write_text(historico)
+    _, faltas = listas.confere(tmp_path, str)
+    assert {f.split()[1] for f in faltas} == sumiram
+
+
+@pytest.mark.parametrize("secao", ["Espera uma data", "Publicado, só para saber"])
+def test_confere_le_lista_sem_secao_vazia(tmp_path, secao):
+    md = _testar(ids=("020",), espera=(), saber="")
+    md = "\n".join(ln for ln in md.splitlines() if not ln.startswith(f"## {secao}"))
+    (tmp_path / listas.TESTAR).write_text(md)
+    assert "020 · Item 020" in listas.bloco(tmp_path)
+    assert listas.confere(tmp_path, str) == ([], [])
+
+    (tmp_path / listas.TESTAR).write_text(md.replace("## Para testar", "## Outra seção"))
+    assert "sem a seção Para testar" in listas.confere(tmp_path, str)[1][0]
+
+
+def test_confere_movido_para_saber_em_grupo(tmp_path):
+    (tmp_path / listas.TESTAR).write_text(_testar(ids=("402", "423", "424", "005"), espera=()))
+    (tmp_path / "fila-copias").mkdir()
+    listas.copia(tmp_path, "2026-12-22", str)
+    (tmp_path / listas.TESTAR).write_text(
+        _testar(ids=(), espera=(), saber="- **#423, #424 e #402** (23/12): grupo menciona 005 no texto.\n")
+    )
+    _, faltas = listas.confere(tmp_path, str)
+    assert len(faltas) == 1 and "item 005 sumiu" in faltas[0]
+
+
 def test_publicacao_aponta_o_que_falta_na_lista(tmp_path):
     env, _, proj = _ambiente(tmp_path)
     git = ["git", "-C", str(proj), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
     subprocess.run([*git, "init", "-q"], check=True)
     for assunto in ("chore: início", "feat(a): na lista pela PR (#429)", "fix(b): só no saber (#397)",
                     "feat(c): ligada pela FILA (#475) (#507)", "perf(d): tarefa no assunto t086",
-                    "feat(e): só a issue bate (#463) (#484)", "fix(f): esquecida (#999)", "docs: ignorado (#1000)"):
+                    "feat(e): só a issue bate (#463) (#484)", "fix(f): esquecida (#999)", "fix(g): PR alheia (#998)", "docs: ignorado (#1000)"):
         subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", assunto], check=True)
     orq = proj / ".orq"
     (orq / "testar-crm.md").write_text(_testar(saber="- Correções (#397).\n- 463 (23/12): MAPFRE.\n"))
-    (orq / "FILA.md").write_text("| 048 | PR #507 mesclada |\n")
+    (orq / "FILA.md").write_text(
+        "| 048 | descrição menciona PR #998 | PR #507 mesclada; depende da PR #998 | time | #475 |\n"
+    )
     antes = (orq / "testar-crm.md").read_bytes()
-    r = _cmd(env, proj, "publicacao", "HEAD~7", "HEAD")
+    r = _cmd(env, proj, "publicacao", "HEAD~8", "HEAD")
     assert r.returncode == 1 and (orq / "testar-crm.md").read_bytes() == antes
-    assert "esquecida" in r.stdout and "só a issue bate" in r.stdout and "conferir" in r.stdout
+    assert "PR alheia" in r.stdout and "esquecida" in r.stdout and "só a issue bate" in r.stdout and "conferir" in r.stdout
     for s in ("na lista pela PR", "só no saber", "ligada pela FILA", "tarefa no assunto", "ignorado"):
         assert s not in r.stdout
+    (orq / "testar-crm.md").write_text(_testar(espera=()).replace("## Espera uma data\n", ""))
     assert _cmd(env, proj, "publicacao", "HEAD", "HEAD").returncode == 0
     r = _cmd(env, proj, "publicacao", "naoexiste", "HEAD")
     assert r.returncode == 1 and "git log" in r.stderr
