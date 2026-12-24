@@ -109,3 +109,37 @@ def test_orq_wait_aceita_resultado_estavel_sem_marca(espera):
     (tarefas / "t1.resultado-visto").write_text(f"{st.st_ino}:{st.st_size}:{st.st_mtime_ns} 60000 0")
     r = roda("nada")
     assert r.returncode == 0 and r.stdout.endswith("pronto, sem marca\n")
+
+
+def _relogio_falso(tarefas, passo_ms, fim_em=40):
+    """monotonic anda `passo_ms` a cada sleep 5; o resultado aparece na volta `fim_em`."""
+    raiz = tarefas.parent.parent
+    (raiz / "python3").write_text("""#!/bin/bash
+case "$*" in *monotonic_ns*) cat relogio 2>/dev/null || echo 0;; *) exec /usr/bin/python3 "$@";; esac""")
+    (raiz / "sleep").write_text(f"""#!/bin/bash
+[ "$1" = 5 ] || exit 0
+n=$(( $(cat voltas 2>/dev/null || echo 0) + 1 )); echo $n > voltas
+echo $(( n * {passo_ms} )) > relogio
+if [ $n -ge {fim_em} ]; then printf 'completo\\n' > .orq/tarefas/t1.resultado.md; fi""")
+    (tarefas / "t1.agente").write_text("codex")
+
+
+@pytest.mark.parametrize("limites, codigo", [("", 124), ('{"codex": 1}', 124)])
+def test_limites_invalidos_nao_pausam_o_prazo(espera, limites, codigo):
+    tarefas, roda = espera
+    _relogio_falso(tarefas, 5000)
+    (tarefas / "t1.aguardando").write_text("9999999999")
+    (tarefas.parent / "limites.json").write_text(limites)
+    r = roda("nada", timeout=3)
+    assert r.returncode == codigo and "timeout" in r.stderr
+
+
+def test_espera_valida_pausa_o_prazo(espera):
+    tarefas, roda = espera
+    _relogio_falso(tarefas, 5000, fim_em=20)
+    (tarefas / "t1.aguardando").write_text("9999999999")
+    volta = '"2099-01-01T00:00:00+00:00"'
+    cotas = ", ".join(f'"{a}": {{"volta": {volta}}}' for a in ("codex", "agy", "agy2", "claude2", "claude"))
+    (tarefas.parent / "limites.json").write_text("{" + cotas + "}")
+    r = roda("nada", timeout=12)
+    assert r.returncode == 0 and r.stdout.endswith("completo\n")

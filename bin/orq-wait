@@ -21,7 +21,7 @@ confere_cancelamento() {
 
 AG="$(dono)"
 prazo=$(( 10#$TO * 1000 ))
-fim=$(( $(acordado_ms) + prazo )); n=0
+fim=$(( $(acordado_ms) + prazo )); n=0; espera="" # espera=1: o repassa confirmou uma espera de cota válida
 while true; do
   novo="$(dono)"
   confere_cancelamento
@@ -43,16 +43,17 @@ while true; do
   fi
   n=$(( n + 1 ))
   if [ "$AG" != '?' ] && [ ! -e "$PENDENTE" ]; then
-    if [ -e "$T.aguardando" ]; then fim=$(( agora + prazo )); fi # enquanto espera cota, o prazo fica pausado
-    if [ $(( n % 6 )) -eq 0 ] && { [ -e "$T.aguardando" ] || orq_checa_limite "$D" "$AG" "$ID"; }; then
+    if [ -n "$espera" ] && [ -e "$T.aguardando" ]; then fim=$(( agora + prazo )); fi # espera de cota: prazo pausado
+    if { [ $(( n % 6 )) -eq 0 ] || { [ "$n" -eq 1 ] && [ -e "$T.aguardando" ]; }; } && { [ -e "$T.aguardando" ] || orq_checa_limite "$D" "$AG" "$ID"; }; then
       rc=0; out="$(orq_limite repassa "$ID" --de "$AG" --autor "$AUTOR" --orq "$D")" || rc=$?
+      espera=""
       case "$rc" in
         0) AG="$out"; fim=$(( $(acordado_ms) + prazo )) ;;
-        1) if [[ "$out" =~ ^[0-9]+$ ]]; then fim=$(( $(acordado_ms) + prazo )); fi ;;
+        1) if [[ "$out" =~ ^[0-9]+$ ]]; then espera=1; fim=$(( $(acordado_ms) + prazo )); fi ;; # sem a hora: o Python quebrou
       esac
     fi
   fi
-  if [ "$agora" -ge "$fim" ] && ! { [ -e "$T.aguardando" ] && [ "$AG" != '?' ] && [ ! -e "$PENDENTE" ]; }; then
+  if [ "$agora" -ge "$fim" ] && ! { [ -n "$espera" ] && [ -e "$T.aguardando" ] && [ "$AG" != '?' ] && [ ! -e "$PENDENTE" ]; }; then
     sem_marca=""
     if [ -s "$R" ] && [ -e "$T.resultado-exige-marca" ] && [ ! -e "$T.resultado-pronto" ]; then
       sem_marca="; há resultado sem a marca .resultado-pronto em $R"
