@@ -20,6 +20,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import subprocess
 import sys
 from collections.abc import Callable
 from contextlib import contextmanager
@@ -36,6 +37,8 @@ MAX_EXECUTORES = 4
 MEM_MIN_GB = float(os.environ.get("ORQ_MEM_MIN_GB", 1.5))
 ESPERA_COTA = timedelta(minutes=15)
 PARADOS = 180  # segundos com todos parados e tarefa na fila até o aviso por Telegram
+COMANDOS = {"claude": {"claude", "node"}, "claude2": {"claude", "node"}, "codex": {"codex", "node"},
+            "agy": {"agy"}, "agy2": {"agy"}}  # o que o painel precisa rodar, como no orq-task
 
 
 @dataclass
@@ -48,6 +51,7 @@ class Estado:
     uso: dict[str, tuple[float, datetime]] = field(default_factory=dict)  # janela de 5 h: % e volta
     mem_gb: float = 99.0
     fora: set[str] = field(default_factory=set)  # painel que recusou o envio nesta rodada
+    paineis: set[str] = field(default_factory=set)  # agentes com o painel aberto e rodando o agente
 
 
 @dataclass(frozen=True)
@@ -162,6 +166,15 @@ def mem_disponivel_gb() -> float:
     return 0
 
 
+def paineis_prontos() -> set[str]:
+    try:
+        r = subprocess.run(["tmux", "list-panes", "-s", "-t", os.environ.get("ORQ_SESSION", "crm-dev"),
+                            "-F", "#{@role} #{pane_current_command}"], capture_output=True, text=True)
+    except OSError:
+        return set()
+    return {c[0] for ln in r.stdout.splitlines() if len(c := ln.split()) == 2 and c[1] in COMANDOS.get(c[0], ())}
+
+
 def medir(orq: Path, agora: datetime) -> Estado:
     """Cotas e memória: lidas uma vez por rodada."""
     voltas = {ag: v for ag, e in orq_limite._ler(orq).items() if (v := orq_limite._dt((e or {}).get("volta")))}
@@ -170,7 +183,8 @@ def medir(orq: Path, agora: datetime) -> Estado:
     uso = {"codex": orq_limite.uso_codex_5h(codex, agora),
            "claude": orq_limite.uso_conta1(agora),
            "claude2": orq_limite.uso_claude_5h(snaps, Path.home() / ".claude-conta2", agora)}
-    return Estado(agora, voltas=voltas, uso={ag: u for ag, u in uso.items() if u}, mem_gb=mem_disponivel_gb())
+    return Estado(agora, voltas=voltas, uso={ag: u for ag, u in uso.items() if u}, mem_gb=mem_disponivel_gb(),
+                  paineis=paineis_prontos())
 
 
 def com_tarefas(base: Estado, t: Path, fora: set[str], meu: Envio | None = None) -> Estado:
@@ -202,6 +216,15 @@ def espera(p: Pedido, est: Estado) -> str:
         return f"{MAX_EXECUTORES} executores trabalhando"
     volta = sem_cota(p.candidatos()[0], est)
     return f"{p.candidatos()[0]} volta às {orq_limite.formata_volta(volta, est.agora)}" if volta else "nenhum agente permitido livre"
+
+
+def sem_reserva(prontas: list[Pedido], est: Estado, t: Path) -> list[str]:
+    """Executores livres, com cota lida e painel pronto, sem tarefa para agora nem para depois de uma dependência."""
+    futuras = [p for p in prontas if not p.erros and not dependencia_presa(p, est, t)
+               and (p.depende and set(p.depende) - est.mescladas or not impedimento(p, est))]
+    cobertos = {ag for p in futuras for ag in p.candidatos()}
+    return [ag for ag in orq_limite.ORDEM if ag in est.paineis and ag in est.uso and not sem_cota(ag, est)
+            and ag not in est.ocupados | est.fora | cobertos]
 
 
 # ---------------------------------------------------------------- distribuição
@@ -248,6 +271,16 @@ def _registra(orq: Path, est: Estado, prontas: list[Pedido], feitos: list[Envio]
                 avisar(msg)
     trabalhando = [ide for ide, ag in abertas(t).items() if not _existe(t, ide, ".aguardando", ".repasse-limite")
                    and not (ag in est.voltas and est.voltas[ag] > est.agora)]
+    # um aviso por período: o nome só sai da lista quando o executor recebe tarefa
+    com_tarefa = set(abertas(t).values()) | {e.agente for e in feitos}
+    avisados = set(antes.get("reserva", [])) - com_tarefa
+    for ag in sem_reserva(prontas, est, t):
+        if ag not in avisados | com_tarefa:
+            msg = f"reserva vazia: {ag} livre, com cota e sem tarefa pronta"
+            orq_limite._evento(orq, "orquestrador", "-", "reserva", msg, de="vigia")
+            avisar(msg)
+            avisados.add(ag)
+    agora_dict["reserva"] = sorted(avisados)
     validas = [p for p in prontas if not p.erros]
     if validas and not feitos and not trabalhando:
         desde = agora_dict["parados_desde"] = antes.get("parados_desde") or agora

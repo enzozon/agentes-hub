@@ -6,6 +6,7 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 
+import orq_fila
 import pytest
 from conftest import RAIZ, agents_dash
 from orq_fila import Envio, Estado, abertas, distribuir, escolher, impedimento, ler_prontas
@@ -557,3 +558,57 @@ def test_fila_conserva_dono_ate_publicacao_do_resultado(tmp_path):
     assert abertas(tmp_path) == {"r1": "codex"}
     (tmp_path / "r1.resultado-pronto").touch()
     assert abertas(tmp_path) == {}
+
+
+# ---------------------------------------------------------------- reserva vazia
+def reservas(orq, agora=AGORA, **estado):
+    """Uma rodada com o claude2 de painel pronto e cota lida; devolve os avisos."""
+    avisos, tg = [], []
+    campos = {"paineis": {"claude2"}, "uso": {"claude2": (10, em(120))}} | estado
+    roda(orq, Entregador(orq), avisos, tg, agora, **campos)
+    assert tg == []
+    return [a for a in avisos if a.startswith("reserva")]
+
+
+VAZIA = ["reserva vazia: claude2 livre, com cota e sem tarefa pronta"]
+
+
+def test_reserva_vazia_avisa_uma_vez_e_de_novo_depois_de_receber(orq):
+    assert reservas(orq) == VAZIA and reservas(orq) == []  # o estado vem do disco: vale após reiniciar
+    assert [(e["tipo"], e["para"], e["resumo"]) for e in eventos(orq)] == [("reserva", "orquestrador", VAZIA[0])]
+    assert reservas(orq, uso={}) == [] and reservas(orq) == []  # leitura que some não rearma
+    poe(orq, "a", agentes="claude2")
+    assert reservas(orq) == []
+    (orq / "tarefas/a.resultado.md").write_text("ok")
+    assert reservas(orq) == VAZIA
+
+
+@pytest.mark.parametrize("estado", [
+    {"uso": {}}, {"uso": {"claude2": (100, em(60))}}, {"voltas": {"claude2": em(60)}},
+    {"paineis": set()}, {"fora": set(), "paineis": {"agy"}},  # agy não tem leitura de cota
+])
+def test_reserva_nao_avisa_sem_cota_leitura_ou_painel(orq, estado):
+    assert reservas(orq, **estado) == []
+
+
+def test_reserva_nao_avisa_ocupado(orq):
+    (orq / "tarefas/m.agente").write_text("claude2")
+    assert reservas(orq) == []
+
+
+@pytest.mark.parametrize(("campos", "avisos"), [
+    ({"agentes": "agy"}, VAZIA),  # só de outro agente
+    ({"agentes": "claude2", "depende": "z"}, []),  # sai quando a dependência terminar
+    ({"agentes": "claude2", "depende": "sumida"}, VAZIA),  # nunca vai sair
+    ({"agentes": "claude2", "critica": None}, VAZIA),  # cabeçalho errado
+])
+def test_reserva_conta_so_tarefa_que_o_executor_pode_receber(orq, campos, avisos):
+    (orq / "tarefas/z.md").write_text("# z\n")
+    poe(orq, "a", **campos)
+    assert reservas(orq) == avisos
+
+
+def test_painel_pronto_e_o_que_roda_o_agente(monkeypatch):
+    saida = "claude2 claude\ncodex bash\nagy agy\ndia python3\n"
+    monkeypatch.setattr(orq_fila.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, saida))
+    assert orq_fila.paineis_prontos() == {"claude2", "agy"}

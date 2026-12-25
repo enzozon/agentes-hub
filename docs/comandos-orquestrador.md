@@ -90,6 +90,8 @@ O `agentes-vigia` entrega as tarefas prontas aos agentes livres, a cada minuto e
 
 Desligar não interrompe o que já foi enviado.
 
+**Reserva vazia.** Executor livre, com cota lida e painel pronto, sem tarefa `pronta: sim` para agora nem para depois de uma dependência: sai o evento `reserva` e um aviso do Windows, um só até ele receber tarefa. Sem leitura de cota (hoje o agy e o agy2), não avisa.
+
 **Cabeçalho.** Fica logo abaixo do título, sem linha em branco no meio, e termina na primeira linha em branco:
 
 ```markdown
