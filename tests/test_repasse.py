@@ -528,6 +528,26 @@ def test_vigia_pedido_de_permissao_do_agy_continua_barrando(tmp_path):
     assert json.loads((orq / "limites.json").read_text()) == {} and teclas == []
 
 
+def test_approved_no_resumo_nao_vira_dialogo():
+    assert orq_limite.situacao_painel(LIMITE_AGY + "PR approved, auto-approved\n") == "parado"
+    assert orq_limite.situacao_painel(LIMITE_AGY + "Approve this command?\n") == "incerto"
+
+
+@pytest.mark.parametrize("resumo", ["PR approved and merged", "push allowed", "added to the allowlist",
+                                    "fixed file permissions"])
+def test_vigia_resumo_nao_e_pedido_de_permissao(tmp_path, resumo):
+    _, teclas = _vigia(tmp_path, f"● {resumo}\n❯ \n" + "barra\n" * 5, {})
+    assert any("Continue a tarefa r1" in t for t in teclas)
+
+
+@pytest.mark.parametrize("pedido", ["Approve this command?", "Allow once", "Permission required",
+                                    "Would you like to grant these permissions?", "Run it? (y/n)"])
+def test_vigia_pedido_de_permissao_continua_segurando(tmp_path, pedido):
+    _, teclas = _vigia(tmp_path, f"{pedido}\n" + "barra\n" * 5, {})
+    assert teclas == []
+    assert (tmp_path / ".config/agentes-hub/parado-r1").read_text().split() == ["0", "avisado"]
+
+
 def test_painel_segue_com_limites_ilegivel(tmp_path):
     (tmp_path / ".orq").mkdir()
     (tmp_path / ".orq/limites.json").write_text("{")

@@ -92,7 +92,7 @@ espera_pronto() { # até 20 s pelo prompt vazio do agente
     cru="$(tmux capture-pane -e -p -t "$P")" || return 1
     tela="$(LC_ALL=C sed -E "s/$cor//g; s/$nbsp/ /g; /^[[:space:]]*\$/d" <<<"$cru" | limpa_dica_agy | tail -15)"
     vazio="$(LC_ALL=C sed -E "s/$fraco//g; s/$cor//g; s/$nbsp/ /g; /^[[:space:]]*\$/d" <<<"$cru" | limpa_dica_agy | tail -15)"
-    if ! grep -qiE "$(ocupado_re)|do you want|allow once|approve|yes, and" <<<"$tela" &&
+    if ! grep -qiE "$(ocupado_re)|do you want|allow once|\bapprove\b|yes, and" <<<"$tela" &&
        grep -qE "$(pronto_re)" <<<"$vazio"; then return 0; fi; sleep 0.5
   done; echo "orq-task: prompt do $AG indisponível" >&2; return 1
 }
@@ -116,7 +116,7 @@ envia() { # envia o texto e confirma que o agente começou; senão, Enter de nov
     sleep 2
     tela="$(tmux capture-pane -p -t "$P" | { grep -v '^[[:space:]]*$' || true; } | limpa_dica_agy | tail -15)"
     orq_resultado_publicado "$D/tarefas/$ID" && return 0
-    grep -qiE 'do you want|allow once|approve|yes, and' <<<"$tela" && break
+    grep -qiE 'do you want|allow once|\bapprove\b|yes, and' <<<"$tela" && break
     grep -qE "$(ocupado_re)" <<<"$tela" && return 0
     # Enter de novo só se o texto ainda está no campo de entrada (nas últimas linhas, junto do rodapé).
     # Qualquer outra tela (ex.: pedido de permissão) não recebe tecla: nunca aprovar pelo tmux.

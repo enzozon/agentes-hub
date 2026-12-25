@@ -71,7 +71,7 @@ RECEM_PASSOU = timedelta(minutes=30)  # horário vencido há menos disso = "já 
 TRABALHANDO = re.compile(r"esc to int|Working \(", re.I)
 PROGRESSO = re.compile(r"…\s*\(\d+[hms]")  # painel estreito corta o "esc to interrupt"; a linha de progresso fica
 MENU_LIMITE = re.compile(r"what do you want to do", re.I)  # menu do Claude ao bater no limite: não é pedido de permissão
-DIALOGO = re.compile(r"do you want|would you like to|allow (?:once|this|command)|approve|\(y/n\)|yes, and", re.I)
+DIALOGO = re.compile(r"do you want|would you like to|allow (?:once|this|command)|\bapprove\b|\(y/n\)|yes, and", re.I)
 
 
 # dica do campo vazio do agy ("auto-approved" casaria com pedido de permissão); o terminal pode quebrá-la no meio

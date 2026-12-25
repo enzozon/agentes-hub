@@ -109,7 +109,7 @@ reanima() {
     fi
     # menu de limite do Claude: não é pedido de permissão
     [ "$sit" = parado ] && grep -qi 'what do you want to do' <<<"$cru" && { menu=1; fim="$(tail -15 <<<"$cru")"; }
-    if [ -z "$menu" ] && grep -qiE 'do you want|allow|approve|permiss|\(y/n\)|yes, and' <<<"$(tail -12 <<<"$fim")"; then
+    if [ -z "$menu" ] && grep -qiE 'do you want|\ballow\b|\bapprove\b|\bpermission\b|permissions\?|\(y/n\)|yes, and' <<<"$(tail -12 <<<"$fim")"; then
       [ "$(sed -n 3p "$f" 2>/dev/null)" = avisado ] || {
         "$HUB/bin/notificar" "Agente pede permissão" "$ag ($id) espera aprovação — resolva sem aprovar pelo tmux" >/dev/null 2>&1 || true
         printf '0\n\navisado\n' > "$f"; }
