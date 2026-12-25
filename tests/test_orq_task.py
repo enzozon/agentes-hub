@@ -21,7 +21,10 @@ def entrega(tmp_path):
 case "$1" in
 list-panes) echo "%2 $AGENTE";;
 display-message) echo "$PROCESSO";;
-capture-pane) if [ -e digitado ] && [ "$MODO" = ok ]; then echo 'Working (esc to interrupt)'
+capture-pane) if [ "$MODO" = resumo ]; then echo '● PR approved and merged (auto-approved)'
+    if [ -e digitado ]; then echo 'Working (esc to interrupt)'; else echo '›'; fi
+  elif [ "$MODO" = pedido ]; then printf 'Approve this command?\n›\n'
+  elif [ -e digitado ] && [ "$MODO" = ok ]; then echo 'Working (esc to interrupt)'
   elif [[ "$MODO" = agy-* ]]; then
     if [ "$MODO" = agy-quebrada ]; then printf '> Auto mode: edits & safe commands auto-appr\noved (shift+tab to cycle)\n'
     else echo '> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)'; fi
@@ -77,6 +80,14 @@ def test_entrega_confirmada(entrega, modo):
             assert (t / "r1.resultado.md").read_text() == "anterior"
             assert not (t / "r1.agente").exists()
             assert not (t.parent.parent / "teclas").exists()
+
+
+@pytest.mark.parametrize(("modo", "codigo"), [("resumo", 0), ("pedido", 1)])
+def test_approved_no_resumo_nao_e_pedido_de_permissao(entrega, modo, codigo):
+    tarefas, envia = entrega
+    r = envia(modo)
+    assert r.returncode == codigo, r.stderr
+    assert (tarefas.parent.parent / "teclas").exists() == (codigo == 0)
 
 
 @pytest.mark.parametrize("ocupado", ["outro", "r1.envio.lock", ".codex.painel.lock", "painel_global"])
