@@ -137,7 +137,8 @@ reanima() {
     h="$(md5sum <<<"$tela" | cut -c1-12)"
     # fim de turno do Claude com processo em segundo plano: espera até 45 min de tela igual, depois cobra como sempre.
     # Vale só a última fala/linha de turno (junta a seguinte: painel estreito quebra o aviso)
-    if awk '/^(●|✻|✶|✳|✢|✽) /{l=$0; n=1; next} n{l=l" "$0; n=0} END{print l}' <<<"$cru" | tr -s ' ' |
+    # A linha de custo do rodapé também começa com ●: não é fala
+    if awk '/^● [a-z]+ +\$[0-9]/{n=0; next} /^(●|✻|✶|✳|✢|✽) /{l=$0; n=1; next} n{l=l" "$0; n=0} END{print l}' <<<"$cru" | tr -s ' ' |
        grep -qE '^(✻|✶|✳|✢|✽) .* for [0-9].*[1-9][0-9]* (shells?|monitors?) still running'; then
       [ "$(cat "$EST/fundo-$id" 2>/dev/null)" = "$h" ] || echo "$h" > "$EST/fundo-$id"   # mtime = desde quando
       if [ -n "$(find "$EST/fundo-$id" -mmin -45)" ]; then
