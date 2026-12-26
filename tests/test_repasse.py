@@ -589,3 +589,61 @@ def test_painel_e_cli_mostram_dia_da_volta(dia, dias, esperado, monkeypatch, tmp
     assert capsys.readouterr().out.strip() == esperado
     lim = {"agy": {"volta": volta.isoformat()}}
     assert agents_dash.sem_cota("agy", {"tarefas": [], "eventos": []}, lim, agora)[0] == f"sem cota até {esperado}"
+
+
+RODAPE_CUSTO = "● full  $1.57  last $1.57  13m  ✓  Review  Audit  Board  Details [-]\n"
+FIM_COM_SHELL = "● Rodando os testes.\n\n✻ Baked for 2m 10s · {}\n" + RODAPE_CUSTO + "\n" + "─" * 20 + "\n❯ \n" + "─" * 20 + "\n  barra\n  modo\n"
+
+
+@pytest.mark.parametrize("aviso", ["1 shell still running", "2 shells still running", "1 monitor still running",
+                                   "1 shell still\n  running"])
+def test_vigia_nao_cobra_quem_espera_processo_em_segundo_plano(tmp_path, aviso):
+    _, teclas = _vigia(tmp_path, FIM_COM_SHELL.format(aviso), {})
+    assert teclas == []
+
+
+def test_vigia_volta_a_cobrar_apos_45_min_de_tela_igual(tmp_path):
+    tela = FIM_COM_SHELL.format("1 shell still running")
+    _vigia(tmp_path, tela, {}, rodadas=1)
+    f = tmp_path / ".config/agentes-hub/parado-r1"
+    os.utime(f.with_name("fundo-r1"), (time.time() - 46 * 60,) * 2)
+    env = {"HOME": str(tmp_path), "ORQ_REVEZAR": "0", "ORQ_SESSION": "teste", "ORQ_DEVVAULT": "",
+           "PATH": f"{tmp_path}:/usr/bin:/bin"}
+    for _ in range(4):
+        subprocess.run([RAIZ / "bin/agentes-vigia"], cwd=tmp_path, env=env, check=True, capture_output=True, timeout=60)
+    assert any("Continue a tarefa r1" in t for t in (tmp_path / "teclas").read_text().splitlines())
+
+
+def test_vigia_zero_shells_nao_segura(tmp_path):
+    _, teclas = _vigia(tmp_path, FIM_COM_SHELL.format("0 shells still running"), {})
+    assert any("Continue a tarefa r1" in t for t in teclas)
+
+
+def test_vigia_tela_nova_zera_a_espera_do_segundo_plano(tmp_path):
+    fundo = tmp_path / ".config/agentes-hub/fundo-r1"
+    _vigia(tmp_path, FIM_COM_SHELL.format("1 shell still running"), {}, rodadas=1)
+    os.utime(fundo, (time.time() - 46 * 60,) * 2)
+    env = {"HOME": str(tmp_path), "ORQ_REVEZAR": "0", "ORQ_SESSION": "teste", "ORQ_DEVVAULT": "",
+           "PATH": f"{tmp_path}:/usr/bin:/bin"}
+    (tmp_path / "tela").write_text(FIM_COM_SHELL.format("1 shell still running").replace("Rodando", "Repetindo"))
+    subprocess.run([RAIZ / "bin/agentes-vigia"], cwd=tmp_path, env=env, check=True, capture_output=True, timeout=60)
+    assert time.time() - fundo.stat().st_mtime < 60
+
+
+def test_vigia_texto_antigo_de_shell_rodando_nao_segura(tmp_path):
+    tela = "✻ Baked for 2m · 1 shell still running\n" + "● parei\n" * 6 + "❯ \n" + "barra\n" * 4
+    _, teclas = _vigia(tmp_path, tela, {})
+    assert any("Continue a tarefa r1" in t for t in teclas)
+
+
+@pytest.mark.parametrize(("extra", "estado"), [("Do you want to proceed?\n", "avisado"),
+                                               ("❯ 1. Sim\n  2. Não\n", "avisado")])
+def test_vigia_permissao_e_menu_com_shell_rodando_continuam_avisando(tmp_path, extra, estado):
+    _, teclas = _vigia(tmp_path, "✻ Baked for 2m · 1 shell still running\n" + extra + "barra\n" * 5, {})
+    assert teclas == []
+    assert (tmp_path / ".config/agentes-hub/parado-r1").read_text().split() == ["0", estado]
+
+
+def test_vigia_sem_cota_com_shell_rodando_repassa(tmp_path):
+    orq, teclas = _vigia(tmp_path, "✻ Baked for 2m · 1 shell still running\n" + _menu(3), _outros_sem_cota())
+    assert teclas == [] and (orq / "tarefas/r1.aguardando").exists()
