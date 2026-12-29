@@ -21,7 +21,13 @@ from pathlib import Path
 
 ABERTA = "sem resposta"
 # início de mensagens que ninguém digitou: avisos, textos do próprio revezamento e de outras sessões
-PEDIDO_AUTOMATICO = ("[revezamento]", "Sessão nova após revezamento", "Sessão nova do orquestrador", "Orquestrador aberto ao ligar o notebook")
+PEDIDO_AUTOMATICO = (
+    "[revezamento]",
+    "Sessão nova após revezamento",
+    "Sessao nova apos revezamento",
+    "Sessão nova do orquestrador",
+    "Orquestrador aberto ao ligar o notebook",
+)
 AUTOMATICA = re.compile(r"\s*(<task-notification|<system-reminder|<agent-message|"
                         r"Another Claude session|<local-command|<bash-|\[Request interrupted)")
 COMANDO = re.compile(r"/[\w:-]+|/(?:model|effort|fast|resume)\s+[\w.:-]+")

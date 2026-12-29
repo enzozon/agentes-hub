@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import time
 from datetime import datetime, timedelta
@@ -113,7 +114,7 @@ def _tmux_isolado(tmp_path: Path):
     (bin_ / "tmux").chmod(0o755)
     # claude falso: grava cada chamada com conta e argumentos e fica vivo até receber sinal
     (bin_ / "claude").write_text(
-        f"""#!/usr/bin/env bash
+        f"""#!/bin/bash
 printf '%s\\t%s\\n' "${{CLAUDE_CONFIG_DIR:-<padrao>}}" "$*" >> "{tmp_path}/claude-chamadas.log"
 trap 'exit 0' TERM INT HUP
 while true; do sleep 0.2; done
@@ -126,6 +127,8 @@ while true; do sleep 0.2; done
     # agents-dash em loop no tmux-dev: evita subir textual pesado nos testes de sessão
     env = {
         "HOME": str(home),
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
         "PATH": f"{bin_}:/usr/bin:/bin",
         "TMUX_TMPDIR": str(tmux_dir),
         "ORQ_VAULTS": str(tmp_path),
@@ -328,3 +331,531 @@ def test_painel_agents_dash_mostra_conta_do_orquestrador_e_mantem_role(monkeypat
     snap = {"_account_dir": str(tmp_path / ".claude-conta2"), "context_window": {"total_input_tokens": 30_000}}
     txt = render_texto(agents_dash.bloco_agentes({}, {"orquestrador": snap}, {"tarefas": [], "eventos": []}, {}, tmp_path), 100)
     assert "ORQUESTRADOR (conta 2)" in txt
+
+
+# ---------------------------------------------------------------- orq-conta (troca completa, travas, emergência e rollback)
+
+FAKE_CLAUDE_COMPLETO = """#!/bin/bash
+set -uo pipefail
+CONTA_ATUAL="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+NOME_CONTA="conta1"
+[[ "$CONTA_ATUAL" == *".claude-conta2" ]] && NOME_CONTA="conta2"
+
+# Detector de dois orquestradores ao mesmo tempo
+ATIVO_ARQ="$TESTE_DIR/orq-ativo-pid"
+if [[ " $* " == *" -n orquestrador "* ]]; then
+  if [ -f "$ATIVO_ARQ" ]; then
+    antigo_pid="$(cat "$ATIVO_ARQ" 2>/dev/null || true)"
+    if [ -n "$antigo_pid" ] && [ "$antigo_pid" != "$$" ] && kill -0 "$antigo_pid" 2>/dev/null; then
+      echo "SOBREPOSICAO:$antigo_pid:$$" >> "$TESTE_DIR/sobreposicao.log"
+    fi
+  fi
+  # No intervalo de abertura da troca, dispara opcionalmente o vigia e o revezar para provar que a trava segura ambos
+  if [ "${TESTE_VIGIA_NA_ABERTURA:-0}" = 1 ]; then
+    "$RAIZ_HUB/bin/agentes-vigia" >/dev/null 2>&1 || true
+    "$RAIZ_HUB/bin/orq-revezar" >/dev/null 2>&1 || true
+  fi
+fi
+
+printf '%s\\t%s\\n' "$CONTA_ATUAL" "$*" >> "$TESTE_DIR/claude-chamadas.log"
+
+# Simula falha ao abrir na conta pedida
+if [ "${FAKE_FALHAR_CONTA:-}" = "$NOME_CONTA" ]; then
+  rm -f "$ATIVO_ARQ"
+  exit 1
+fi
+
+limpa() {
+  if [ -f "$ATIVO_ARQ" ] && [ "$(cat "$ATIVO_ARQ" 2>/dev/null)" = "$$" ]; then
+    rm -f "$ATIVO_ARQ"
+  fi
+  exit 0
+}
+trap limpa TERM INT HUP
+
+# Descobre --resume <sid> ou gera novo UUID
+SID=""
+ARGS=("$@")
+for ((i=0; i<${#ARGS[@]}; i++)); do
+  if [ "${ARGS[$i]}" = "--resume" ] && [ $((i+1)) -lt ${#ARGS[@]} ]; then
+    SID="${ARGS[$((i+1))]}"
+  fi
+done
+if [ -z "$SID" ]; then
+  N=$(( $(cat "$TESTE_DIR/seq" 2>/dev/null || echo 10) + 1 ))
+  echo "$N" > "$TESTE_DIR/seq"
+  SID=$(printf '%08d-0000-4000-8000-000000000000' "$N")
+fi
+
+TRANS="$CONTA_ATUAL/projects/trans-$SID.jsonl"
+mkdir -p "$(dirname "$TRANS")"
+touch "$TRANS"
+
+# Grava snapshot real usando bin/claude-statusline
+USO5="${FAKE_USO_5H:-12}"
+USO7="${FAKE_USO_7D:-35}"
+RESET=$(( $(date +%s) + 7200 ))
+SNAP_IN=$(printf '{"session_id":"%s","session_name":"orquestrador","cwd":"%s","workspace":{"project_dir":"%s","current_dir":"%s"},"transcript_path":"%s","model":{"display_name":"Opus"},"context_window":{"used_percentage":25,"total_input_tokens":75000},"rate_limits":{"five_hour":{"used_percentage":%s,"resets_at":%s},"seven_day":{"used_percentage":%s,"resets_at":%s}}}' \\
+  "$SID" "$PWD" "$PWD" "$PWD" "$TRANS" "$USO5" "$RESET" "$USO7" "$RESET")
+CLAUDE_CONFIG_DIR="$CONTA_ATUAL" "$RAIZ_HUB/bin/claude-statusline" <<<"$SNAP_IN" >/dev/null
+
+printf '\n%.0s' {1..45}
+if [ "${FAKE_TELA_LIMITE:-0}" = 1 ]; then
+  printf "You've hit your weekly limit · resets 10am (America/Sao_Paulo)\\n❯ \\n"
+else
+  printf "Pronto (%s %s)\\n❯ " "$NOME_CONTA" "$SID"
+fi
+if [[ " $* " == *" -n orquestrador "* ]]; then
+  echo "$$" > "$ATIVO_ARQ"
+fi
+
+while IFS= read -r linha; do
+  printf '%s\\n' "$linha" >> "$TESTE_DIR/stdin-$NOME_CONTA.log"
+  if [[ "$linha" == *"[revezamento]"*"Código "* ]]; then
+    if [ "${FAKE_NAO_RESPONDER:-0}" = 1 ] || [ -f "$TESTE_DIR/nao-responder" ]; then
+      printf "\\n(esc to interrupt)\\n❯ "
+      continue
+    fi
+    cod="${linha##*Código }"
+    cod="${cod%% *}"
+    python3 -I -c 'import json,sys,datetime
+p,txt,cod=sys.argv[1],sys.argv[2],sys.argv[3]
+now=datetime.datetime.now(datetime.UTC).isoformat()
+with open(p,"a") as f:
+    f.write(json.dumps({"type":"user","timestamp":now,"origin":{"kind":"human"},"message":{"content":txt}})+"\\n")
+    f.write(json.dumps({"type":"assistant","timestamp":now,"message":{"content":[{"type":"text","text":"Salvo.\\n\\n"+cod}]}})+"\\n")
+' "$TRANS" "$linha" "$cod"
+    printf "\\n● %s\\n❯ " "$cod"
+  else
+    printf "\\n● ok\\n❯ "
+  fi
+done
+"""
+
+
+def _ambiente_troca(tmp_path: Path):
+    """Ambiente isolado com tmux -L próprio, HOME temporário, claude falso interativo e projeto git com .orq/."""
+    home = tmp_path / "home"
+    proj = tmp_path / "proj"
+    bin_ = tmp_path / "bin"
+    tmux_dir = tmp_path / "tmux-tmp"
+    teste_dir = tmp_path / "estado-teste"
+    proc_falso = tmp_path / "proc-falso"
+    for d in (
+        home / ".claude",
+        home / ".claude-conta2",
+        home / ".config/agentes-hub",
+        home / ".cache/agents-dash/claude",
+        home / ".local/state/crm",
+        proj / ".orq/tarefas",
+        proj / ".orq/fila-copias",
+        bin_,
+        tmux_dir,
+        teste_dir,
+        proc_falso / "1",
+    ):
+        d.mkdir(parents=True, exist_ok=True)
+
+    # /proc falso limpo para isolar dos processos reais da máquina do desenvolvedor
+    (proc_falso / "locks").write_text("")
+    (proc_falso / "1/cmdline").write_bytes(b"/sbin/init\x00")
+
+    subprocess.run(["git", "init", "-q", str(proj)], check=True)
+    (proj / ".gitignore").write_text(".orq/\n.worktrees/\n")
+    (proj / ".orq/FILA.md").write_text("| 145 | Troca de conta |\n")
+    (proj / ".orq/FILA-historico.md").write_text("| 28/12 | 140 | Anterior | no ar |\n")
+    (proj / ".orq/estado.md").write_text("# Estado\nPonto atual.\n")
+    (proj / ".orq/crons.md").write_text("# Lembretes\n| 17,47 * * * * | repete | Ronda |\n")
+    (proj / ".orq/mensagens.jsonl").write_text("")
+    # Cópia inicial válida em fila-copias
+    data = "20261228-150000-000001"
+    (proj / f".orq/fila-copias/FILA-{data}.md").write_text("| 145 | Troca de conta |\n")
+    (proj / f".orq/fila-copias/estado-{data}.md").write_text("# Estado\nPonto atual.\n")
+    (proj / f".orq/fila-copias/crons-{data}.md").write_text("# Lembretes\n| 17,47 * * * * | repete | Ronda |\n")
+    (proj / f".orq/fila-copias/mensagens-{data}.jsonl").write_text("")
+
+    # Login fictício (com sentinela que NUNCA pode aparecer em saída nenhuma)
+    for cdir in (home / ".claude", home / ".claude-conta2"):
+        (cdir / ".credentials.json").write_text('{"sentinela":"SEGREDO-CANARIO-NAO-IMPRIMIR"}\n')
+
+    # Snapshot recente de cota nas duas contas
+    agora_ts = time.time()
+    reset_ts = int(agora_ts + 7200)
+    for idx, cdir in ((1, home / ".claude"), (2, home / ".claude-conta2")):
+        (home / ".cache/agents-dash/claude" / f"cota-{idx}.json").write_text(
+            json.dumps({
+                "session_id": f"0000000{idx}-0000-4000-8000-000000000000",
+                "session_name": f"executor{'' if idx == 1 else '2'}",
+                "_account_dir": str(cdir),
+                "_written_at": agora_ts,
+                "rate_limits": {
+                    "five_hour": {"used_percentage": 15.0, "resets_at": reset_ts},
+                    "seven_day": {"used_percentage": 40.0, "resets_at": reset_ts + 86400},
+                },
+            })
+        )
+
+    sock = f"orq-troca-{os.getpid()}-{int(time.time_ns() % 1_000_000)}"
+    (bin_ / "tmux").write_text(f'#!/usr/bin/env bash\nexec /usr/bin/tmux -u -L "{sock}" -f /dev/null "$@"\n')
+    (bin_ / "tmux").chmod(0o755)
+    (bin_ / "claude").write_text(FAKE_CLAUDE_COMPLETO)
+    (bin_ / "claude").chmod(0o755)
+    (bin_ / "systemctl").write_text(
+        f"""#!/usr/bin/env bash
+if [ -f "{teste_dir}/systemctl-falha" ]; then exit 1; fi
+if [ "$1" = "--user" ] && [ "$2" = "list-units" ]; then
+  cat "{teste_dir}/units.txt" 2>/dev/null || true
+  exit 0
+fi
+exit 0
+"""
+    )
+    (bin_ / "systemctl").chmod(0o755)
+    for stub in ("codex", "agy", "powershell.exe", "wt.exe"):
+        (bin_ / stub).write_text("#!/usr/bin/env bash\nexit 0\n")
+        (bin_ / stub).chmod(0o755)
+
+    (home / ".config/agentes-hub/ultimo-dev").write_text(str(proj))
+    env = {
+        "HOME": str(home),
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+        "PATH": f"{bin_}:/usr/bin:/bin",
+        "TMUX_TMPDIR": str(tmux_dir),
+        "TESTE_DIR": str(teste_dir),
+        "RAIZ_HUB": str(RAIZ),
+        "ORQ_PROC_DIR": str(proc_falso),
+        "CRM_RAIZ": str(home / ".local/state/crm"),
+        "ORQ_VAULTS": str(tmp_path),
+        "ORQ_DEVVAULT": "",
+        "ORQ_REVEZAR_INTERVALO": "0.05",
+        "ORQ_CONTA_POLL": "0.1",
+        "ORQ_CONTA_TIMEOUT_SALVAR": "8",
+        "ORQ_CONTA_TIMEOUT_ABRIR": "8",
+        "DEV_SEM_JANELAS": "1",
+        "DEV_SEM_PULL": "1",
+        "TMUX_DEV_NOSTART": "1",
+    }
+    return home, proj, bin_, teste_dir, proc_falso, env
+
+
+def _abre_dev_inicial(proj: Path, teste_dir: Path, env: dict[str, str]) -> None:
+    subprocess.run([str(RAIZ / "bin/dev"), str(proj)], env=env, check=True, capture_output=True, text=True)
+    for _ in range(50):
+        if (teste_dir / "orq-ativo-pid").exists():
+            break
+        time.sleep(0.1)
+    time.sleep(0.3)
+
+
+def _roda_orq_conta(env: dict[str, str], *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [str(RAIZ / "bin/orq-conta"), *args],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=25,
+    )
+
+
+def test_orq_conta_ida_e_volta_vivo_sem_resume_e_sem_dois_orquestradores(tmp_path):
+    home, proj, bin_, teste_dir, _, env = _ambiente_troca(tmp_path)
+    try:
+        _abre_dev_inicial(proj, teste_dir, env)
+        env["TESTE_VIGIA_NA_ABERTURA"] = "1"
+        atual = _roda_orq_conta(env, cwd=proj)
+        assert atual.returncode == 0 and "conta 1" in atual.stdout
+
+        # Ida: conta 1 -> conta 2
+        ida = _roda_orq_conta(env, "2", cwd=proj)
+        assert ida.returncode == 0, ida.stderr
+        assert "SEGREDO-CANARIO-NAO-IMPRIMIR" not in (ida.stdout + ida.stderr)
+        assert not (teste_dir / "sobreposicao.log").exists()
+        assert (home / ".config/agentes-hub/conta-orquestrador").read_text().strip() == "2"
+        assert "conta 2" in _roda_orq_conta(env, cwd=proj).stdout
+
+        chamadas = (teste_dir / "claude-chamadas.log").read_text().splitlines()
+        ultima_ida = chamadas[-1]
+        assert ultima_ida.startswith(f"{home}/.claude-conta2\t")
+        assert "--resume" not in ultima_ida
+
+        # Texto de abertura exige ler .orq/, crons.md, recriar lembretes e ler MEMORY.md da conta 1
+        retomada = (proj / ".orq/revezamento-retomada.md").read_text()
+        slug = re.sub(r"[^A-Za-z0-9-]", "-", str(proj.resolve()))
+        assert ".orq/FILA.md" in retomada and ".orq/crons.md" in retomada
+        assert "CronCreate" in retomada
+        assert f"{home}/.claude/projects/{slug}/memory/MEMORY.md" in retomada
+
+        # Painel mantém @role orquestrador e barra mostra conta 2
+        papel = subprocess.run(
+            [str(bin_ / "tmux"), "list-panes", "-s", "-t", "orq", "-F", "#{@role}"],
+            env=env, capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        assert papel == "orquestrador"
+        barra = subprocess.run(
+            [str(bin_ / "tmux"), "show-option", "-qv", "-t", "orq", "status-left"],
+            env=env, capture_output=True, text=True, check=True,
+        ).stdout
+        assert "conta 2" in barra
+
+        # Volta: conta 2 -> conta 1
+        time.sleep(0.3)
+        volta = _roda_orq_conta(env, "1", cwd=proj)
+        assert volta.returncode == 0, volta.stderr
+        assert not (teste_dir / "sobreposicao.log").exists()
+        assert (home / ".config/agentes-hub/conta-orquestrador").read_text().strip() == "1"
+        assert "conta 1" in _roda_orq_conta(env, cwd=proj).stdout
+        ultima_volta = (teste_dir / "claude-chamadas.log").read_text().splitlines()[-1]
+        assert ultima_volta.startswith(f"{home}/.claude\t")
+        assert "--resume" not in ultima_volta
+    finally:
+        _fecha_tmux(bin_, env)
+
+
+def test_orq_conta_recusa_destino_sem_login(tmp_path):
+    home, proj, bin_, teste_dir, _, env = _ambiente_troca(tmp_path)
+    try:
+        (home / ".claude-conta2/.credentials.json").unlink()
+        _abre_dev_inicial(proj, teste_dir, env)
+        pid_antes = (teste_dir / "orq-ativo-pid").read_text().strip()
+
+        r = _roda_orq_conta(env, "2", cwd=proj)
+        assert r.returncode != 0 and "sem login" in r.stderr.lower()
+        assert (teste_dir / "orq-ativo-pid").read_text().strip() == pid_antes
+        assert orq_limite.conta_orquestrador(home) == 1
+    finally:
+        _fecha_tmux(bin_, env)
+
+
+@pytest.mark.parametrize("motivo_cota", ["5h", "semana", "limites_json"])
+def test_orq_conta_recusa_destino_sem_cota(tmp_path, motivo_cota):
+    home, proj, bin_, teste_dir, _, env = _ambiente_troca(tmp_path)
+    try:
+        agora_ts = time.time()
+        snap_c2 = home / ".cache/agents-dash/claude/cota-2.json"
+        dados = json.loads(snap_c2.read_text())
+        if motivo_cota == "5h":
+            dados["rate_limits"]["five_hour"]["used_percentage"] = 100.0
+        elif motivo_cota == "semana":
+            dados["rate_limits"]["seven_day"]["used_percentage"] = 100.0
+        else:
+            (proj / ".orq/limites.json").write_text(
+                json.dumps({"claude2": {"volta": datetime.fromtimestamp(agora_ts + 3600).astimezone().isoformat()}})
+            )
+        snap_c2.write_text(json.dumps(dados))
+        _abre_dev_inicial(proj, teste_dir, env)
+        pid_antes = (teste_dir / "orq-ativo-pid").read_text().strip()
+
+        # Mesmo passando --aceitar-cota-velha, destino sem cota é sempre recusado
+        r = _roda_orq_conta(env, "2", "--aceitar-cota-velha", cwd=proj)
+        assert r.returncode != 0 and "sem cota" in r.stderr.lower()
+        assert (teste_dir / "orq-ativo-pid").read_text().strip() == pid_antes
+        assert orq_limite.conta_orquestrador(home) == 1
+    finally:
+        _fecha_tmux(bin_, env)
+
+
+def test_orq_conta_leitura_velha_recusa_por_padrao_e_segue_com_opcao_explicita(tmp_path):
+    home, proj, bin_, teste_dir, _, env = _ambiente_troca(tmp_path)
+    try:
+        snap_c2 = home / ".cache/agents-dash/claude/cota-2.json"
+        dados = json.loads(snap_c2.read_text())
+        dados["_written_at"] = time.time() - 3600  # 1 h atrás (> limite de frescor)
+        snap_c2.write_text(json.dumps(dados))
+        _abre_dev_inicial(proj, teste_dir, env)
+        pid_antes = (teste_dir / "orq-ativo-pid").read_text().strip()
+
+        recusa = _roda_orq_conta(env, "2", cwd=proj)
+        assert recusa.returncode != 0 and "--aceitar-cota-velha" in recusa.stderr
+        assert (teste_dir / "orq-ativo-pid").read_text().strip() == pid_antes
+
+        aceita = _roda_orq_conta(env, "2", "--aceitar-cota-velha", cwd=proj)
+        assert aceita.returncode == 0, aceita.stderr
+        assert "aviso" in aceita.stderr.lower()
+        assert orq_limite.conta_orquestrador(home) == 2
+    finally:
+        _fecha_tmux(bin_, env)
+
+
+def test_orq_conta_trava_ativa_bloqueia_segunda_troca_mas_trava_velha_passa(tmp_path):
+    home, proj, bin_, teste_dir, _, env = _ambiente_troca(tmp_path)
+    outro = subprocess.Popen(["sleep", "30"])
+    try:
+        _abre_dev_inicial(proj, teste_dir, env)
+        assert _bash_lib(home, f"orq_troca_conta_travar 120 {outro.pid}").returncode == 0
+        bloq = _roda_orq_conta(env, "2", cwd=proj)
+        assert bloq.returncode != 0 and "em andamento" in bloq.stderr
+
+        # Expira a validade (trava velha): orq-conta limpa e executa a troca normalmente
+        trava = home / ".config/agentes-hub/troca-conta.lock"
+        trava.write_text(f"{outro.pid} {int(time.time()) - 10}\n")
+        ok = _roda_orq_conta(env, "2", cwd=proj)
+        assert ok.returncode == 0, ok.stderr
+        assert orq_limite.conta_orquestrador(home) == 2
+    finally:
+        outro.kill()
+        outro.wait()
+        _fecha_tmux(bin_, env)
+
+
+def test_orq_conta_vivo_sem_resposta_ou_com_trava_do_revezar_recusa(tmp_path):
+    home, proj, bin_, teste_dir, _, env = _ambiente_troca(tmp_path)
+    try:
+        _abre_dev_inicial(proj, teste_dir, env)
+        # 1) Vivo, mas sem responder ao pedido de salvamento dentro do prazo -> recusa e sugere --emergencia
+        (teste_dir / "nao-responder").touch()
+        sem_resp = _roda_orq_conta({**env, "ORQ_CONTA_TIMEOUT_SALVAR": "1.2"}, "2", cwd=proj)
+        assert sem_resp.returncode != 0 and "--emergencia" in sem_resp.stderr
+        assert orq_limite.conta_orquestrador(home) == 1
+        (teste_dir / "nao-responder").unlink()
+
+        # 2) Vivo e responde com código, mas há mensagem do Enzo aberta em mensagens.jsonl -> trava do revezar barra!
+        (proj / ".orq/mensagens.jsonl").write_text(
+            json.dumps({"id": "mpen01", "ts": 1, "hora": "10:00", "sid": "s", "texto": "pergunta", "situacao": "sem resposta"}) + "\n"
+        )
+        # Limpa o "(esc to interrupt)" deixado pelo teste anterior reabrindo limpo na conta 1
+        subprocess.run([str(bin_ / "tmux"), "kill-session", "-t", "orq"], env=env, check=True)
+        (teste_dir / "orq-ativo-pid").unlink(missing_ok=True)
+        _abre_dev_inicial(proj, teste_dir, env)
+        barrado = _roda_orq_conta(env, "2", cwd=proj)
+        assert barrado.returncode != 0 and "mpen01" in barrado.stderr
+        assert orq_limite.conta_orquestrador(home) == 1
+    finally:
+        _fecha_tmux(bin_, env)
+
+
+def test_orq_conta_sessao_nova_nao_abre_volta_para_conta_e_escolha_anteriores(tmp_path):
+    home, proj, bin_, teste_dir, _, env = _ambiente_troca(tmp_path)
+    env["FAKE_FALHAR_CONTA"] = "conta2"
+    env["ORQ_CONTA_TIMEOUT_ABRIR"] = "2"
+    try:
+        _abre_dev_inicial(proj, teste_dir, env)
+        assert not (home / ".config/agentes-hub/conta-orquestrador").exists()
+
+        r = _roda_orq_conta(env, "2", cwd=proj)
+        assert r.returncode != 0
+        assert "conta 1" in r.stderr.lower() or "volt" in r.stderr.lower()
+        # Escolha anterior preservada (conta 1; arquivo ausente continua ausente)
+        assert not (home / ".config/agentes-hub/conta-orquestrador").exists()
+        assert orq_limite.conta_orquestrador(home) == 1
+
+        # Orquestrador voltou a rodar na conta 1!
+        for _ in range(30):
+            if (teste_dir / "orq-ativo-pid").exists():
+                break
+            time.sleep(0.1)
+        assert (teste_dir / "orq-ativo-pid").exists()
+        ultima = (teste_dir / "claude-chamadas.log").read_text().splitlines()[-1]
+        assert ultima.startswith(f"{home}/.claude\t")
+        barra = subprocess.run(
+            [str(bin_ / "tmux"), "show-option", "-qv", "-t", "orq", "status-left"],
+            env=env, capture_output=True, text=True, check=True,
+        ).stdout
+        assert "conta 1" in barra
+    finally:
+        _fecha_tmux(bin_, env)
+
+
+def test_orq_conta_emergencia_usa_ultima_copia_e_lista_o_que_pode_faltar(tmp_path):
+    home, proj, bin_, teste_dir, _, env = _ambiente_troca(tmp_path)
+    env["FAKE_TELA_LIMITE"] = "1"
+    env["FAKE_NAO_RESPONDER"] = "1"
+    try:
+        _abre_dev_inicial(proj, teste_dir, env)
+        # Evento novo e mensagem aberta depois da cópia de fila-copias
+        (proj / ".orq/eventos.jsonl").write_text(
+            json.dumps({"ts": time.time() + 10, "de": "orquestrador", "para": "codex", "tarefa": "t999", "tipo": "envio", "resumo": "x"}) + "\n"
+        )
+        (proj / ".orq/mensagens.jsonl").write_text(
+            json.dumps({"id": "mabc123", "ts": time.time(), "hora": "10:00", "sid": "s", "texto": "oi", "situacao": "sem resposta"}) + "\n"
+        )
+
+        # Sem --emergencia: recusa e indica --emergencia
+        sem = _roda_orq_conta(env, "2", cwd=proj)
+        assert sem.returncode != 0 and "--emergencia" in sem.stderr
+        assert orq_limite.conta_orquestrador(home) == 1
+
+        # Com --emergencia (limpa FAKE_TELA_LIMITE para a sessão nova abrir saudável na conta 2)
+        ok = _roda_orq_conta({**env, "FAKE_TELA_LIMITE": "0"}, "2", "--emergencia", cwd=proj)
+        assert ok.returncode == 0, ok.stderr
+        saida = ok.stdout + ok.stderr
+        assert "FILA-20261228-150000-000001.md" in saida
+        assert "mabc123" in saida and "t999" in saida
+        retomada = (proj / ".orq/revezamento-retomada.md").read_text()
+        assert "FILA-20261228-150000-000001.md" in retomada and "mabc123" in retomada
+        assert orq_limite.conta_orquestrador(home) == 2
+    finally:
+        _fecha_tmux(bin_, env)
+
+
+@pytest.mark.parametrize(
+    "cenario",
+    [
+        "trava_atualizar",
+        "trava_backup",
+        "trava_bradesco",
+        "robos_parados",
+        "unit_ezze_gravar",
+        "unit_api_reloading",
+        "proc_atualizar",
+        "proc_carregar_dados",
+        "proc_alembic",
+        "sem_sinal_systemd",
+        "sem_sinal_proc",
+    ],
+)
+def test_orq_conta_recusa_publicacao_migracao_gravacao_ou_falta_de_sinal(tmp_path, cenario):
+    import fcntl
+
+    home, proj, bin_, teste_dir, proc_falso, env = _ambiente_troca(tmp_path)
+    crm = home / ".local/state/crm"
+    lk_file = None
+    try:
+        # Daemons permanentes ativos são normais
+        (teste_dir / "units.txt").write_text(
+            "crm-api.service loaded active running CRM API\n"
+            "crm-robo-mapfre.service loaded active running Robô MAPFRE\n"
+        )
+        if cenario in ("trava_atualizar", "trava_backup", "trava_bradesco"):
+            alvo = {
+                "trava_atualizar": crm / ".atualizar.lock",
+                "trava_backup": crm / ".backup.lock",
+                "trava_bradesco": crm / "bradesco/trava",
+            }[cenario]
+            alvo.parent.mkdir(parents=True, exist_ok=True)
+            lk_file = alvo.open("a+")
+            fcntl.flock(lk_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            st = alvo.stat()
+            (proc_falso / "locks").write_text(
+                f"1: FLOCK  ADVISORY  WRITE 999 {os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino} 0 EOF\n"
+            )
+        elif cenario == "robos_parados":
+            (crm / ".robos-parados").write_text("crm-robo-mapfre.service\n")
+        elif cenario == "unit_ezze_gravar":
+            with (teste_dir / "units.txt").open("a") as f:
+                f.write("crm-ezze-gravar.service loaded activating start Gravação Ezze\n")
+        elif cenario == "unit_api_reloading":
+            (teste_dir / "units.txt").write_text("crm-api.service loaded reloading reload CRM API\n")
+        elif cenario == "proc_atualizar":
+            (proc_falso / "222").mkdir()
+            (proc_falso / "222/cmdline").write_bytes(b"bash\x00/home/x/.local/state/crm/deploy/atualizar.sh\x00" + b"a" * 40 + b"\x00")
+        elif cenario == "proc_carregar_dados":
+            (proc_falso / "223").mkdir()
+            (proc_falso / "223/cmdline").write_bytes(b"bash\x00/home/x/.local/state/crm/deploy/carregar_dados.sh\x00crm_origem\x00")
+        elif cenario == "proc_alembic":
+            (proc_falso / "224").mkdir()
+            (proc_falso / "224/cmdline").write_bytes(b"/x/.venv/bin/alembic\x00upgrade\x00head\x00")
+        elif cenario == "sem_sinal_systemd":
+            (teste_dir / "systemctl-falha").touch()
+        elif cenario == "sem_sinal_proc":
+            env["ORQ_PROC_DIR"] = str(tmp_path / "proc-inexistente")
+
+        r = _roda_orq_conta(env, "2", "--emergencia", cwd=proj)
+        assert r.returncode != 0, f"deveria recusar no cenário {cenario}"
+        assert orq_limite.conta_orquestrador(home) == 1
+    finally:
+        if lk_file is not None:
+            lk_file.close()
+        _fecha_tmux(bin_, env)
+

@@ -87,10 +87,15 @@ orq_conta_config_dir() { # orq_conta_config_dir [1|2] — pasta da conta (~/.cla
   [ "$c" = 2 ] && echo "$HOME/.claude-conta2" || echo "$HOME/.claude"
 }
 orq_memoria_conta1() { # orq_memoria_conta1 <dir-projeto> — caminho do MEMORY.md do projeto na conta 1
-  local r slug
+  local r por_barra slug
   r="$(realpath "${1:-$PWD}")"
-  slug="$(printf '%s' "$r" | sed 's/[^A-Za-z0-9-]/-/g')"
-  echo "$HOME/.claude/projects/$slug/memory/MEMORY.md"
+  por_barra="$(printf '%s' "$r" | tr '/' '-')"
+  if [ -d "$HOME/.claude/projects/$por_barra" ]; then
+    echo "$HOME/.claude/projects/$por_barra/memory/MEMORY.md"
+  else
+    slug="$(printf '%s' "$r" | sed 's/[^A-Za-z0-9-]/-/g')"
+    echo "$HOME/.claude/projects/$slug/memory/MEMORY.md"
+  fi
 }
 orq_troca_conta_trava_arq() { echo "$HOME/.config/agentes-hub/troca-conta.lock"; }
 _orq_proc_inicio() { # starttime em ticks de /proc/<pid>/stat (evita falso positivo por reuso de PID)
