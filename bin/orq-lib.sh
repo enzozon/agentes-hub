@@ -67,3 +67,81 @@ c=m.get("comando","") if mod else ""
 print(mod+"\t"+c.replace("{modelo}",mod))' \
     "${ORQ_MODELOS:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../config/modelos.toml}" "$1" "$2"
 }
+orq_conta_arquivo() { echo "$HOME/.config/agentes-hub/conta-orquestrador"; }
+orq_conta_atual() { # única leitura da conta escolhida para o orquestrador (1 ou 2; ausente ou inválido = 1)
+  local arq v=""
+  arq="$(orq_conta_arquivo)"
+  [ -f "$arq" ] && [ ! -d "$arq" ] && v="$(cat "$arq" 2>/dev/null || true)" || true
+  [ "$v" = 2 ] && echo 2 || echo 1
+}
+orq_conta_gravar() { # orq_conta_gravar <1|2> — gravação atômica da conta escolhida
+  case "${1:-}" in 1|2) ;; *) echo "conta inválida: ${1:-} (use 1 ou 2)" >&2; return 2 ;; esac
+  local dir="$HOME/.config/agentes-hub" tmp
+  mkdir -p "$dir"
+  tmp="$(mktemp "$dir/.conta-orquestrador.XXXXXX")"
+  printf '%s\n' "$1" > "$tmp"
+  mv -f "$tmp" "$dir/conta-orquestrador"
+}
+orq_conta_config_dir() { # orq_conta_config_dir [1|2] — pasta da conta (~/.claude ou ~/.claude-conta2)
+  local c="${1:-$(orq_conta_atual)}"
+  [ "$c" = 2 ] && echo "$HOME/.claude-conta2" || echo "$HOME/.claude"
+}
+orq_memoria_conta1() { # orq_memoria_conta1 <dir-projeto> — caminho do MEMORY.md do projeto na conta 1
+  local r slug
+  r="$(realpath "${1:-$PWD}")"
+  slug="$(printf '%s' "$r" | sed 's/[^A-Za-z0-9-]/-/g')"
+  echo "$HOME/.claude/projects/$slug/memory/MEMORY.md"
+}
+orq_troca_conta_trava_arq() { echo "$HOME/.config/agentes-hub/troca-conta.lock"; }
+_orq_proc_inicio() { # starttime em ticks de /proc/<pid>/stat (evita falso positivo por reuso de PID)
+  [ -r "/proc/$1/stat" ] || return 1
+  sed 's/^.*)//' "/proc/$1/stat" 2>/dev/null | awk '{print $20}'
+}
+orq_troca_conta_ativa() { # 0 = troca em andamento (dono vivo e dentro da validade); 1 = livre/vencida/órfã
+  local arq pid="" ate="" ini="" agora atual
+  arq="$(orq_troca_conta_trava_arq)"
+  [ -f "$arq" ] || return 1
+  IFS=' ' read -r pid ate ini < "$arq" 2>/dev/null || return 1
+  [[ "$pid" =~ ^[0-9]+$ ]] && [[ "$ate" =~ ^[0-9]+$ ]] || { rm -f "$arq" 2>/dev/null || true; return 1; }
+  agora="${EPOCHSECONDS:-$(date +%s)}"
+  if [ "$agora" -ge "$ate" ] || [ ! -d "/proc/$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
+    rm -f "$arq" 2>/dev/null || true
+    return 1
+  fi
+  if [ -n "$ini" ]; then
+    atual="$(_orq_proc_inicio "$pid" || true)"
+    if [ -n "$atual" ] && [ "$atual" != "$ini" ]; then
+      rm -f "$arq" 2>/dev/null || true
+      return 1
+    fi
+  fi
+  return 0
+}
+orq_troca_conta_travar() { # orq_troca_conta_travar [validade_s=180] [pid_dono=$$] — cria/renova trava exclusiva
+  local ttl="${1:-180}" dono="${2:-$$}" dir="$HOME/.config/agentes-hub" arq
+  [[ "$ttl" =~ ^[0-9]+$ ]] && [[ "$dono" =~ ^[0-9]+$ ]] || return 2
+  mkdir -p "$dir"
+  arq="$(orq_troca_conta_trava_arq)"
+  (
+    flock -x 9
+    local atual_pid="" ate="" ini="" tmp
+    if orq_troca_conta_ativa; then
+      IFS=' ' read -r atual_pid _ _ < "$arq" 2>/dev/null || true
+      [ "$atual_pid" = "$dono" ] || exit 1
+    fi
+    ate=$(( ${EPOCHSECONDS:-$(date +%s)} + ttl ))
+    ini="$(_orq_proc_inicio "$dono" || true)"
+    tmp="$(mktemp "$dir/.troca-conta.XXXXXX")"
+    printf '%s %s %s\n' "$dono" "$ate" "$ini" > "$tmp"
+    mv -f "$tmp" "$arq"
+  ) 9>>"$dir/.troca-conta.mutex"
+}
+orq_troca_conta_destravar() { # orq_troca_conta_destravar [pid_dono=$$]
+  local dono="${1:-$$}" arq atual_pid=""
+  arq="$(orq_troca_conta_trava_arq)"
+  [ -f "$arq" ] || return 0
+  IFS=' ' read -r atual_pid _ _ < "$arq" 2>/dev/null || true
+  if [ -z "$atual_pid" ] || [ "$atual_pid" = "$dono" ]; then
+    rm -f "$arq" 2>/dev/null || true
+  fi
+}

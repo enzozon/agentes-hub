@@ -286,7 +286,7 @@ def _checa_cota(agente: str, agora: datetime) -> int:
 RESERVAS = {"codex": ("codex", "claude2", "claude"), "claude": ("claude", "claude2", "codex"),
             "claude2": ("claude2", "claude", "codex")}  # só para `agentes:` com um nome
 CRITICOS = {"claude", "claude2", "codex"}
-CLAUDE_MAX = 80  # % das 5 h da conta 1: o resto fica para o orquestrador
+CLAUDE_MAX = 80  # % das 5 h da conta do orquestrador: o resto fica para o orquestrador
 MAX_REPASSES = 2
 NIVEIS = ("leve", "medio", "pesado")
 CHAVES = {"pronta", "agentes", "critica", "commit", "frente", "depende", "autor", "nivel"}
@@ -557,11 +557,11 @@ def _evento(orq: Path, para: str, tarefa: str, tipo: str, resumo: str, de: str =
 
 
 def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, situacao, interromper, notificar, *, herda_travas=False,
-             guardar_claude=False) -> tuple[int, str]:
+             guardar_claude: bool | str = False) -> tuple[int, str]:
     """Passa <ide> de `de` (sem cota) ao próximo agente livre. Lock por tarefa: orq-wait e vigia juntos
     repassam uma vez só. enviar(ag, ide, manter) -> bool | "sem-cota"; situacao(ag) -> situacao_painel; interromper(ag); notificar(msg).
     O dono pode ter voltado a trabalhar (429 passageiro): aí a tarefa continua com ele. Sem certeza, espera.
-    guardar_claude: a conta 1 está perto do fim, o claude não recebe tarefa de outro."""
+    guardar_claude: a conta do orquestrador está perto do fim; o executor dela (claude ou claude2) não recebe tarefa de outro."""
     t = orq / "tarefas"
     t.mkdir(parents=True, exist_ok=True)
     with (t / f"{ide}.envio.lock").open("a+", encoding="utf-8") as lk:
@@ -596,7 +596,8 @@ def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, 
         estado = _ler(orq)
         pedido_lido = pedido_da_tarefa(t, ide)
         autores = pedido_lido.autor | {x.strip() for x in autor.split(",")}
-        exc = set(autores) | _ocupados(t, ide) | ({"claude"} - {de} if guardar_claude else set())
+        protegido = ("claude" if guardar_claude is True else guardar_claude) if guardar_claude else ""
+        exc = set(autores) | _ocupados(t, ide) | ({protegido} - {de} if protegido else set())
         ordem = (de, *(ag for ag in pedido_lido.candidatos() if ag != de))  # cota de volta: continua quem já estava nela
         if repasses >= MAX_REPASSES and proximo_livre(estado, agora, set(), (de,)) is None:
             limite.touch()
@@ -712,8 +713,37 @@ def avisa_telegram(orq: Path, msg: str) -> None:
     subprocess.run([str(BIN / "orq-revezar"), "avisa-telegram", msg], cwd=orq.resolve().parent, capture_output=True)
 
 
+def conta_orquestrador(home: Path | None = None) -> int:
+    """Conta escolhida para o orquestrador (1 ou 2), lida pela função única de bin/orq-lib.sh."""
+    casa = home or Path.home()
+    r = subprocess.run(
+        ["bash", "-c", f'. "{BIN}/orq-lib.sh" && orq_conta_atual'],
+        env={**os.environ, "HOME": str(casa)},
+        capture_output=True,
+        text=True,
+    )
+    return 2 if r.returncode == 0 and r.stdout.strip() == "2" else 1
+
+
+def executor_do_orquestrador(conta: int | None = None) -> str:
+    """Executor que divide a conta com o orquestrador: claude (conta 1) ou claude2 (conta 2)."""
+    c = conta if conta is not None else conta_orquestrador()
+    return "claude2" if c == 2 else "claude"
+
+
 def uso_conta1(agora: datetime) -> tuple[float, datetime] | None:
     return uso_claude_5h(Path.home() / ".cache/agents-dash/claude", Path.home() / ".claude", agora)
+
+
+def uso_conta2(agora: datetime) -> tuple[float, datetime] | None:
+    return uso_claude_5h(Path.home() / ".cache/agents-dash/claude", Path.home() / ".claude-conta2", agora)
+
+
+def guardar_executor_orquestrador(agora: datetime) -> str | bool:
+    """Devolve o executor ('claude' ou 'claude2') a proteger acima de CLAUDE_MAX, ou False."""
+    conta = conta_orquestrador()
+    uso = uso_conta2(agora) if conta == 2 else uso_conta1(agora)
+    return executor_do_orquestrador(conta) if (uso or (0,))[0] >= CLAUDE_MAX else False
 
 
 def _repassar_cli(orq: Path, argv: list[str], agora: datetime) -> int:
@@ -760,7 +790,7 @@ def _repassar_cli(orq: Path, argv: list[str], agora: datetime) -> int:
         print(f"id inválido '{argv[1]}'", file=sys.stderr)
         return 2
     cod, saida = repassar(orq, argv[1], opt("--de"), opt("--autor"), agora, enviar, situacao, interromper, notificar, herda_travas=True,
-                          guardar_claude=(uso_conta1(agora) or (0,))[0] >= CLAUDE_MAX)
+                          guardar_claude=guardar_executor_orquestrador(agora))
     if avisos and (cod == 4 or (cod == 0 and saida != opt("--de"))):
         avisa_telegram(orq, avisos[-1])
     if saida:

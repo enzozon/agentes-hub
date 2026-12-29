@@ -134,8 +134,12 @@ def bloco_agentes(pn: dict, por_nome: dict, orq: dict, cx: dict, raiz: Path) -> 
     except orq_limite.LimitesInvalidos:
         limites = {}
         cards.append(Text("cota ilegível (.orq/limites.json)", style="bold red3"))
-    for nome, papel, tecla, chave in (("ORQUESTRADOR", "orquestrador", "janela à esquerda", "orquestrador"), ("CLAUDE executor", "claude", "Alt+1", "executor"),
-                                     ("CLAUDE2 executor (conta 2)", "claude2", "Alt+7", "executor2")):
+    snap_orq = por_nome.get("orquestrador") or {}
+    acc_orq = str(snap_orq.get("_account_dir") or "").rstrip("/")
+    n_conta_orq = 2 if acc_orq.endswith(".claude-conta2") else (1 if acc_orq else orq_limite.conta_orquestrador(HOME))
+    for nome, papel, tecla, chave in ((f"ORQUESTRADOR (conta {n_conta_orq})", "orquestrador", "janela à esquerda", "orquestrador"),
+                                      ("CLAUDE executor", "claude", "Alt+1", "executor"),
+                                      ("CLAUDE2 executor (conta 2)", "claude2", "Alt+7", "executor2")):
         c = dados_claude(por_nome.get(chave))
         snap = c.get("snap") or {}
         ctx = ctx_pct((snap.get("context_window") or {}).get("total_input_tokens"))

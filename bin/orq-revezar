@@ -1006,9 +1006,14 @@ def retoma(pane, arq):
     def escreve_retomada():
         pct = p.get("contexto")
         contexto = f"A sessão anterior chegou a {pct:.0f}% de contexto. " if isinstance(pct, (int, float)) else ""
+        extra_mem = ""
+        if d and str(d.get("_account_dir") or "").rstrip("/").endswith(".claude-conta2"):
+            slug = re.sub(r"[^A-Za-z0-9-]", "-", str(Path(cwd).resolve()))
+            mem1 = Path.home() / ".claude/projects" / slug / "memory/MEMORY.md"
+            extra_mem = f" Como esta sessão está na conta 2, leia também a memória do projeto da conta 1 ({mem1})."
         try:
             grava_instrucao(Path(cwd) / ARQ_RETOMADA,
-                            RETOMADA.format(motivo=contexto, transcrito=transcrito) + listas.bloco(Path(cwd) / ".orq"))
+                            RETOMADA.format(motivo=contexto, transcrito=transcrito) + extra_mem + listas.bloco(Path(cwd) / ".orq"))
         except OSError as erro:
             return f"retomada: falha ao gravar {ARQ_RETOMADA} ({type(erro).__name__})"
         return None
@@ -1145,8 +1150,16 @@ def sem_agendamento(manual, motivo):
     return motivo
 
 
+def troca_conta_ativa():
+    r = subprocess.run(["bash", "-c", f'. "{HUB_BIN}/orq-lib.sh" && orq_troca_conta_ativa'],
+                       env={**os.environ, "HOME": str(Path.home())}, capture_output=True)
+    return r.returncode == 0
+
+
 def main(manual=False):
     """Uma rodada. Devolve em uma frase o que aconteceu (mostrada pelo orq-trocar)."""
+    if troca_conta_ativa():
+        return sem_agendamento(manual, "troca de conta do orquestrador em andamento")
     pane = acha_painel()
     if not pane:
         return sem_agendamento(manual, "painel do orquestrador não encontrado")

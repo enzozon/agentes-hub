@@ -10,6 +10,7 @@ set -euo pipefail
 D="$(realpath "${1:-${CRM_DIR:-$HOME/code/crm-schmid}}")"
 [ -d "$D" ] || { echo "dev: $D não existe" >&2; exit 1; }
 HUB="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+. "$HUB/bin/orq-lib.sh"
 EXEC="${ORQ_SESSION:-crm-dev}"; ORQ=orq
 DISTRO="${WSL_DISTRO_NAME:-Ubuntu-24.04}"
 
@@ -30,19 +31,34 @@ if tmux has-session -t "$ORQ" 2>/dev/null; then
     echo "dev: o orquestrador está aberto em $ATUAL, não em $D. Feche com: tmux kill-session -t $ORQ; tmux kill-session -t $EXEC" >&2; exit 1
   fi
 else
-  po=$(tmux new-session -d -s "$ORQ" -n orquestrador -c "$D" -x 160 -y 50 -P -F '#{pane_id}' -e "ORQ_SESSION=$EXEC")
+  if orq_troca_conta_ativa; then
+    echo "dev: troca de conta do orquestrador em andamento; aguarde terminar" >&2; exit 1
+  fi
+  CONTA="$(orq_conta_atual)"
+  CONTA_DIR="$(orq_conta_config_dir "$CONTA")"
+  po=$(env -u CLAUDE_CONFIG_DIR tmux new-session -d -s "$ORQ" -n orquestrador -c "$D" -x 160 -y 50 -P -F '#{pane_id}' -e "ORQ_SESSION=$EXEC")
   tmux set-option -p -t "$po" @role orquestrador
   tmux set-option -t "$ORQ" @dev_dir "$D"
-  tmux set-option -t "$ORQ" status-left "#[fg=colour16,bg=colour208,bold] ORQUESTRADOR #[default] "
-  # retoma a última conversa do orquestrador (ao ligar o notebook ou na recriação pelo vigia); sem ela, abre nova
+  tmux set-option -t "$ORQ" status-left "#[fg=colour16,bg=colour208,bold] ORQUESTRADOR · conta $CONTA #[default] "
+  # retoma a última conversa do orquestrador NA MESMA CONTA (ao ligar o notebook ou na recriação pelo vigia); sem ela, abre nova
   sid=""
   if [ "${DEV_NOVA:-0}" != 1 ]; then
-    sid="$("$HUB/bin/claude-ultima-sessao" orquestrador "$D" 2>/dev/null || true)"
+    if [ "$CONTA" = 2 ]; then
+      sid="$(CLAUDE_CONFIG_DIR="$CONTA_DIR" "$HUB/bin/claude-ultima-sessao" orquestrador "$D" 2>/dev/null || true)"
+    else
+      sid="$(env -u CLAUDE_CONFIG_DIR "$HUB/bin/claude-ultima-sessao" orquestrador "$D" 2>/dev/null || true)"
+    fi
   fi
+  cmd="claude"; [ "$CONTA" = 2 ] && cmd="CLAUDE_CONFIG_DIR=$CONTA_DIR claude"
   args="--model opus --append-system-prompt-file $HUB/prompts/orquestrador.md --autocompact 300000 -n orquestrador"
   # prompt inicial no revezamento e nos projetos com ronda configurada
-  ab=""; { [ "${DEV_NOVA:-0}" = 1 ] || [ -f "$D/.orq/ronda.md" ]; } && [ -f "$HUB/prompts/abertura-orquestrador.txt" ] && ab=" '$(tr -d "'\n" < "$HUB/prompts/abertura-orquestrador.txt")'"
-  tmux send-keys -t "$po" "${sid:+claude --resume $sid $args$ab || }claude $args$ab" Enter
+  ab=""
+  if { [ "${DEV_NOVA:-0}" = 1 ] || [ -f "$D/.orq/ronda.md" ]; } && [ -f "$HUB/prompts/abertura-orquestrador.txt" ]; then
+    ab_txt="$(tr -d "'\n" < "$HUB/prompts/abertura-orquestrador.txt")"
+    [ "$CONTA" = 2 ] && ab_txt="$ab_txt Memória do projeto na conta 1: $(orq_memoria_conta1 "$D")."
+    ab=" '$ab_txt'"
+  fi
+  tmux send-keys -t "$po" "${sid:+$cmd --resume $sid $args$ab || }$cmd $args$ab" Enter
 fi
 [ "${DEV_SEM_JANELAS:-0}" = 1 ] && { echo "dev: sessões '$ORQ' e '$EXEC' prontas"; exit 0; }
 # chamado por timer (systemd), o PATH não tem os executáveis do Windows
