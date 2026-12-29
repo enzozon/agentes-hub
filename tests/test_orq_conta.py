@@ -1,12 +1,15 @@
 """Testes da conta do orquestrador (1 e 2): escolha persistida, trava do vigia, dev, vigia e reserva de 80%."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
+import signal
 import subprocess
 import time
 from datetime import datetime, timedelta
+from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
 import pytest
@@ -1260,4 +1263,382 @@ def test_orq_conta_confere_posse_da_trava_antes_de_fechar_e_antes_de_abrir(tmp_p
         outro2.kill()
         outro2.wait()
         _fecha_tmux(bin2, env2)
+
+
+# ---------------------------------------------------------------- regressão t145c (achados 1 a 7 + travas/unset)
+
+
+def test_painel_morto_sigkill_reabre_pelo_vigia_e_dev_respeitando_trava(tmp_path):
+    home, proj, bin_, teste_dir, _, env = _ambiente_troca(tmp_path)
+    outro = subprocess.Popen(["sleep", "30"])
+    try:
+        f = bin_ / "claude"
+        f.write_text(
+            f.read_text().replace(
+                "  exit 0\n}\ntrap limpa",
+                '  touch "$TESTE_DIR/recebeu-term"; sleep 1.5; exit 0\n}\ntrap limpa',
+            )
+        )
+        _abre_dev_inicial(proj, teste_dir, env)
+        q = subprocess.Popen([str(RAIZ / "bin/orq-conta"), "2"], cwd=proj, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        for _ in range(300):
+            if (teste_dir / "recebeu-term").exists():
+                break
+            time.sleep(0.02)
+        assert (teste_dir / "recebeu-term").exists()
+        time.sleep(0.1)
+        q.kill()
+        q.wait(timeout=10)
+        for _ in range(40):
+            if not (teste_dir / "orq-ativo-pid").exists():
+                break
+            time.sleep(0.1)
+
+        assert subprocess.run([str(bin_ / "tmux"), "display-message", "-p", "-t", "orq", "#{pane_dead}"], env=env, capture_output=True, text=True).stdout.strip() == "1"
+
+        # Com a trava segurada por processo vivo, nem vigia nem dev podem reabrir
+        assert _bash_lib(home, f"orq_troca_conta_travar 120 {outro.pid}").returncode == 0
+        for _ in range(3):
+            subprocess.run([str(RAIZ / "bin/agentes-vigia")], env=env, check=True, capture_output=True)
+        assert subprocess.run([str(bin_ / "tmux"), "display-message", "-p", "-t", "orq", "#{pane_dead}"], env=env, capture_output=True, text=True).stdout.strip() == "1"
+        dev_bloq = subprocess.run([str(RAIZ / "bin/dev"), str(proj)], env=env, capture_output=True, text=True)
+        assert dev_bloq.returncode != 0
+        assert not (teste_dir / "orq-ativo-pid").exists()
+
+        # Trava liberada: vigia reabre o painel morto e desliga remain-on-exit
+        outro.kill()
+        outro.wait()
+        assert _bash_lib(home, f"orq_troca_conta_destravar {outro.pid}").returncode == 0
+        n_antes = len(_chamadas_orq(teste_dir))
+        for _ in range(3):
+            subprocess.run([str(RAIZ / "bin/agentes-vigia")], env=env, check=True, capture_output=True)
+        for _ in range(40):
+            if len(_chamadas_orq(teste_dir)) > n_antes and (teste_dir / "orq-ativo-pid").exists():
+                break
+            time.sleep(0.1)
+        assert (teste_dir / "orq-ativo-pid").exists()
+        assert subprocess.run([str(bin_ / "tmux"), "display-message", "-p", "-t", "orq", "#{pane_dead}"], env=env, capture_output=True, text=True).stdout.strip() == "0"
+        assert "remain-on-exit" not in subprocess.run([str(bin_ / "tmux"), "show-options", "-p", "-t", "orq"], env=env, capture_output=True, text=True).stdout
+
+        # Também reabre pelo comando `dev` quando o painel está morto e remain-on-exit on
+        pane_id = subprocess.run([str(bin_ / "tmux"), "display-message", "-p", "-t", "orq", "#{pane_id}"], env=env, capture_output=True, text=True).stdout.strip()
+        pane_pid = subprocess.run([str(bin_ / "tmux"), "display-message", "-p", "-t", "orq", "#{pane_pid}"], env=env, capture_output=True, text=True).stdout.strip()
+        subprocess.run([str(bin_ / "tmux"), "set-option", "-p", "-t", pane_id, "remain-on-exit", "on"], env=env, check=True)
+        subprocess.run(["pkill", "-KILL", "-P", pane_pid], check=False)
+        os.kill(int(pane_pid), signal.SIGKILL)
+        for _ in range(30):
+            if subprocess.run([str(bin_ / "tmux"), "display-message", "-p", "-t", "orq", "#{pane_dead}"], env=env, capture_output=True, text=True).stdout.strip() == "1":
+                break
+            time.sleep(0.1)
+        (teste_dir / "orq-ativo-pid").unlink(missing_ok=True)
+        n_antes2 = len(_chamadas_orq(teste_dir))
+        dev_ok = subprocess.run([str(RAIZ / "bin/dev"), str(proj)], env=env, capture_output=True, text=True)
+        assert dev_ok.returncode == 0, dev_ok.stderr
+        for _ in range(40):
+            if len(_chamadas_orq(teste_dir)) > n_antes2 and (teste_dir / "orq-ativo-pid").exists():
+                break
+            time.sleep(0.1)
+        assert (teste_dir / "orq-ativo-pid").exists()
+        assert subprocess.run([str(bin_ / "tmux"), "display-message", "-p", "-t", "orq", "#{pane_dead}"], env=env, capture_output=True, text=True).stdout.strip() == "0"
+        assert "remain-on-exit" not in subprocess.run([str(bin_ / "tmux"), "show-options", "-p", "-t", "orq"], env=env, capture_output=True, text=True).stdout
+    finally:
+        if outro.poll() is None:
+            outro.kill()
+            outro.wait()
+        _fecha_tmux(bin_, env)
+
+
+def test_troca_pendente_sem_snapshot_vigia_avisa_e_orq_conta_nao_diz_ja_esta(tmp_path):
+    home, proj, bin_, teste_dir, _, env = _ambiente_troca(tmp_path)
+    try:
+        (bin_ / "powershell.exe").write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{teste_dir}/notificacoes.log"\n')
+        (bin_ / "powershell.exe").chmod(0o755)
+        _abre_dev_inicial(proj, teste_dir, env)
+        f = bin_ / "claude"
+        f.write_text(
+            f.read_text().replace(
+                "# Grava snapshot real",
+                'if [ "$NOME_CONTA" = conta2 ] && [[ "$*" == *"-n orquestrador"* ]]; then echo "Please run /login"; echo $$ > "$ATIVO_ARQ"; while true; do sleep 0.2; done; fi\n# Grava snapshot real',
+            )
+        )
+        q = subprocess.Popen([str(RAIZ / "bin/orq-conta"), "2"], cwd=proj, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        for _ in range(150):
+            if len(_chamadas_orq(teste_dir)) > 1:
+                break
+            time.sleep(0.05)
+        q.kill()
+        q.wait(timeout=10)
+        assert (home / ".config/agentes-hub/troca-pendente").exists()
+        erros_arq = home / ".local/state/agentes-hub/erros.jsonl"
+
+        # Vigia aguarda rodadas iniciais e avisa após N rodadas (padrão 3) sem repetir
+        for _ in range(2):
+            subprocess.run([str(RAIZ / "bin/agentes-vigia")], env=env, check=True, capture_output=True)
+        assert not erros_arq.exists() or "Troca de conta pendente" not in erros_arq.read_text()
+
+        subprocess.run([str(RAIZ / "bin/agentes-vigia")], env=env, check=True, capture_output=True)
+        subprocess.run([str(RAIZ / "bin/agentes-vigia")], env=env, check=True, capture_output=True)
+        avisos = [ln for ln in erros_arq.read_text().splitlines() if "Troca de conta pendente" in ln]
+        assert len(avisos) == 1
+        assert "Troca pendente" in (teste_dir / "notificacoes.log").read_text()
+        assert "troca pendente" in _barra_orq(bin_, env)
+
+        # orq-conta 1 NÃO pode responder "já está na conta 1" com código 0
+        r = _roda_orq_conta(env, "1", cwd=proj)
+        assert r.returncode != 0
+        assert "já está" not in (r.stdout + r.stderr).lower()
+
+        # Com --emergencia volta para a conta 1 normalmente e limpa a pendência
+        ok = _roda_orq_conta(env, "1", "--emergencia", cwd=proj)
+        assert ok.returncode == 0, ok.stderr
+        assert not (home / ".config/agentes-hub/troca-pendente").exists()
+        assert _chamadas_orq(teste_dir)[-1].startswith(f"{home}/.claude\t")
+    finally:
+        _fecha_tmux(bin_, env)
+
+
+def test_erro_gravar_troca_pendente_nao_da_traceback_e_cancela_orquestrador(tmp_path):
+    home, proj, bin_, teste_dir, _, env = _ambiente_troca(tmp_path)
+    try:
+        _abre_dev_inicial(proj, teste_dir, env)
+        pid_antes = (teste_dir / "orq-ativo-pid").read_text().strip()
+        pend = home / ".config/agentes-hub/troca-pendente"
+        pend.mkdir(parents=True)
+        (pend / "trava").touch()
+
+        r = _roda_orq_conta(env, "2", cwd=proj)
+        assert r.returncode != 0
+        assert "Traceback" not in r.stderr
+        assert (teste_dir / "orq-ativo-pid").read_text().strip() == pid_antes
+        assert "troca cancelada, continue" in (teste_dir / "stdin-conta1.log").read_text()
+    finally:
+        _fecha_tmux(bin_, env)
+
+
+def test_processo_conta2_com_arquivo_divergente_1_corrigido_pelo_vigia_e_na_volta(tmp_path):
+    home, proj, bin_, teste_dir, _, env = _ambiente_troca(tmp_path)
+    try:
+        _bash_lib(home, "orq_conta_gravar 2")
+        _abre_dev_inicial(proj, teste_dir, env)
+        _bash_lib(home, "orq_conta_gravar 1")
+
+        # 1) Vigia corrige arquivo divergente para a conta 2 do processo aberto; se cair, reabre na conta 2
+        subprocess.run([str(RAIZ / "bin/agentes-vigia")], env=env, check=True, capture_output=True)
+        assert _bash_lib(home, "orq_conta_atual").stdout.strip() == "2"
+
+        pid = int((teste_dir / "orq-ativo-pid").read_text().strip())
+        os.kill(pid, signal.SIGTERM)
+        for _ in range(30):
+            if not (teste_dir / "orq-ativo-pid").exists():
+                break
+            time.sleep(0.1)
+        n_antes = len(_chamadas_orq(teste_dir))
+        for _ in range(2):
+            subprocess.run([str(RAIZ / "bin/agentes-vigia")], env=env, check=True, capture_output=True)
+        for _ in range(30):
+            if len(_chamadas_orq(teste_dir)) > n_antes:
+                break
+            time.sleep(0.1)
+        assert _chamadas_orq(teste_dir)[-1].startswith(f"{home}/.claude-conta2\t")
+
+        # 2) Arquivo divergente 1 durante falha de troca de volta para 1: restaurar_anterior grava conta_ant (2)
+        _bash_lib(home, "orq_conta_gravar 1")
+        subprocess.run([str(bin_ / "tmux"), "set-environment", "-g", "FAKE_FALHAR_CONTA", "conta1"], env=env, check=True)
+        r = _roda_orq_conta({**env, "ORQ_CONTA_TIMEOUT_ABRIR": "1.5"}, "1", cwd=proj)
+        assert r.returncode != 0
+        assert _bash_lib(home, "orq_conta_atual").stdout.strip() == "2"
+        assert "conta 2" in _barra_orq(bin_, env)
+    finally:
+        _fecha_tmux(bin_, env)
+
+
+def test_restaurar_reabre_antes_de_gravar_escolha_mesmo_com_pasta_sem_escrita(tmp_path):
+    # 1) Falha ao gravar conta 2 após abrir: pasta sem escrita -> restaura conta 1 primeiro, sem Traceback
+    home, proj, bin_, teste_dir, _, env = _ambiente_troca(tmp_path)
+    cfg = home / ".config/agentes-hub"
+    try:
+        _bash_lib(home, "orq_conta_gravar 1")
+        _abre_dev_inicial(proj, teste_dir, env)
+        f = bin_ / "claude"
+        f.write_text(f.read_text().replace("# Grava snapshot real", f'chmod 555 "{cfg}"\n# Grava snapshot real'))
+        r = _roda_orq_conta(env, "2", cwd=proj)
+        os.chmod(cfg, 0o755)
+        assert r.returncode != 0
+        assert "Traceback" not in r.stderr
+        assert _chamadas_orq(teste_dir)[-1].startswith(f"{home}/.claude\t")
+        assert (teste_dir / "orq-ativo-pid").exists()
+    finally:
+        os.chmod(cfg, 0o755)
+        _fecha_tmux(bin_, env)
+
+    # 2) Nenhuma conta abre com pasta sem escrita: sem Traceback, avisa NENHUM aberto e comando manual
+    home2, proj2, bin2, teste_dir2, _, env2 = _ambiente_troca(tmp_path / "nenhuma")
+    cfg2 = home2 / ".config/agentes-hub"
+    try:
+        _bash_lib(home2, "orq_conta_gravar 1")
+        _abre_dev_inicial(proj2, teste_dir2, env2)
+        (bin2 / "claude").write_text(f'#!/bin/bash\nchmod 555 "{cfg2}"\nexit 1\n')
+        (bin2 / "claude").chmod(0o755)
+        r2 = _roda_orq_conta({**env2, "ORQ_CONTA_TIMEOUT_ABRIR": "1.5"}, "2", cwd=proj2)
+        os.chmod(cfg2, 0o755)
+        assert r2.returncode != 0
+        assert "Traceback" not in r2.stderr
+        assert "NENHUM orquestrador está aberto" in r2.stderr
+        assert "--append-system-prompt-file" in r2.stderr
+    finally:
+        os.chmod(cfg2, 0o755)
+        _fecha_tmux(bin2, env2)
+
+
+@pytest.mark.parametrize(
+    ("modo", "tela_sql", "proibido"),
+    [
+        ("dialogo", 'printf "\\nDo you want to proceed?\\n❯ 1. Yes\\n  2. No\\n\\nEsc to cancel\\n"', "troca cancelada, continue"),
+        ("rascunho", 'printf "\\n❯ rascunho pendente"', "troca cancelada, continue"),
+    ],
+)
+def test_aviso_cancelamento_nao_entregue_com_dialogo_ou_rascunho(tmp_path, modo, tela_sql, proibido):
+    home, proj, bin_, teste_dir, _, env = _ambiente_troca(tmp_path)
+    try:
+        f = bin_ / "claude"
+        f.write_text(f.read_text().replace('printf "\\n(esc to interrupt)\\n❯ "', tela_sql))
+        (teste_dir / "nao-responder").touch()
+        _abre_dev_inicial(proj, teste_dir, env)
+
+        r = _roda_orq_conta({**env, "ORQ_CONTA_TIMEOUT_SALVAR": "1.5"}, "2", cwd=proj)
+        assert r.returncode != 0
+        assert "aviso de cancelamento não chegou ao painel" in r.stderr
+        assert proibido not in (teste_dir / "stdin-conta1.log").read_text()
+    finally:
+        _fecha_tmux(bin_, env)
+
+
+def test_painel_ja_morto_nao_mata_pid_reciclado(tmp_path, monkeypatch):
+    carga = SourceFileLoader("orq_conta_mod", str(RAIZ / "bin/orq-conta"))
+    spec = importlib.util.spec_from_loader("orq_conta_mod", carga)
+    assert spec is not None
+    orq_conta_mod = importlib.util.module_from_spec(spec)
+    carga.exec_module(orq_conta_mod)
+
+    vitima = subprocess.Popen(["sleep", "30"])
+    chamadas: list[tuple[str, ...]] = []
+
+    def fake_tmux(*args: str):
+        chamadas.append(args)
+        if args[0] == "display-message":
+            fmt = args[-1]
+            if "#{pane_dead}" in fmt:
+                return f"{vitima.pid}\tbash\t1\n"
+            return f"{vitima.pid}\tbash\n"
+        return ""
+
+    try:
+        monkeypatch.setattr(orq_conta_mod.revezar, "tmux", fake_tmux)
+        orq_conta_mod._encerra_painel("%99", matar_painel=False, proj=tmp_path)
+        time.sleep(0.2)
+        assert vitima.poll() is None
+        assert any(a[0] == "respawn-pane" for a in chamadas)
+        assert any(a[:5] == ("set-option", "-p", "-u", "-t", "%99") and a[5] == "remain-on-exit" for a in chamadas)
+    finally:
+        if vitima.poll() is None:
+            vitima.kill()
+            vitima.wait()
+
+
+def test_confere_posse_trava_antes_de_abrir_apos_fechar_antigo(tmp_path):
+    home, proj, bin_, teste_dir, _, env = _ambiente_troca(tmp_path)
+    outro = subprocess.Popen(["sleep", "30"])
+    try:
+        f = bin_ / "claude"
+        f.write_text(
+            f.read_text().replace(
+                "  exit 0\n}\ntrap limpa",
+                '  touch "$TESTE_DIR/fechando-antigo"\n  sleep 1.5\n  exit 0\n}\ntrap limpa',
+            )
+        )
+        _abre_dev_inicial(proj, teste_dir, env)
+        q = subprocess.Popen(
+            [str(RAIZ / "bin/orq-conta"), "2"],
+            cwd=proj,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for _ in range(200):
+            if (teste_dir / "fechando-antigo").exists():
+                break
+            time.sleep(0.05)
+        assert (teste_dir / "fechando-antigo").exists()
+
+        # Rouba a trava APÓS fechar o antigo ter começado (já passou da checagem pré-fechamento)
+        trava = home / ".config/agentes-hub/troca-conta.lock"
+        trava.write_text(f"{outro.pid} {int(time.time()) + 120}\n")
+        _, err = q.communicate(timeout=20)
+        assert q.returncode != 0
+        assert "trava" in err.lower()
+        assert not any(ln.startswith(f"{home}/.claude-conta2\t") for ln in _chamadas_orq(teste_dir))
+    finally:
+        outro.kill()
+        outro.wait()
+        _fecha_tmux(bin_, env)
+
+
+def test_vigia_envia_unset_claude_config_dir_no_painel_sujo(tmp_path):
+    home, proj, bin_, teste_dir, _, env = _ambiente_troca(tmp_path)
+    try:
+        _abre_dev_inicial(proj, teste_dir, env)
+        pid = int((teste_dir / "orq-ativo-pid").read_text().strip())
+        os.kill(pid, signal.SIGTERM)
+        for _ in range(30):
+            if not (teste_dir / "orq-ativo-pid").exists():
+                break
+            time.sleep(0.1)
+
+        # Polui o próprio shell interativo do painel `orq` com CLAUDE_CONFIG_DIR da conta 2
+        subprocess.run(
+            [str(bin_ / "tmux"), "send-keys", "-t", "orq", f"export CLAUDE_CONFIG_DIR={home}/.claude-conta2", "Enter"],
+            env=env,
+            check=True,
+        )
+        time.sleep(0.2)
+        (teste_dir / "claude-chamadas.log").unlink()
+
+        for _ in range(2):
+            subprocess.run([str(RAIZ / "bin/agentes-vigia")], env=env, check=True, capture_output=True)
+        for _ in range(30):
+            if _chamadas_orq(teste_dir):
+                break
+            time.sleep(0.1)
+        assert _chamadas_orq(teste_dir)[-1].startswith(f"{home}/.claude\t")
+    finally:
+        _fecha_tmux(bin_, env)
+
+
+def test_tmux_dev_envia_unset_claude_config_dir_com_servidor_sujo(tmp_path):
+    home, proj, bin_, teste_dir, _, env = _ambiente_troca(tmp_path)
+    try:
+        # Servidor tmux já existe com CLAUDE_CONFIG_DIR global apontando para a conta 2
+        subprocess.run([str(bin_ / "tmux"), "new-session", "-d", "-s", "pre"], env=env, check=True)
+        subprocess.run(
+            [str(bin_ / "tmux"), "set-environment", "-g", "CLAUDE_CONFIG_DIR", str(home / ".claude-conta2")],
+            env=env,
+            check=True,
+        )
+        subprocess.run(
+            [str(RAIZ / "bin/tmux-dev"), "crm-dev", str(proj)],
+            env={**env, "TMUX_DEV_NOSTART": "0", "TMUX_DEV_NOATTACH": "1"},
+            check=True,
+        )
+        execs: list[str] = []
+        for _ in range(40):
+            log = teste_dir / "claude-chamadas.log"
+            if log.exists():
+                execs = [ln for ln in log.read_text().splitlines() if ln.rstrip().endswith("-n executor")]
+                if execs:
+                    break
+            time.sleep(0.1)
+        assert execs and execs[-1].startswith(f"{home}/.claude\t")
+    finally:
+        _fecha_tmux(bin_, env)
 

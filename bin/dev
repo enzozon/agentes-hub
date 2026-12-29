@@ -25,46 +25,60 @@ if [ "${DEV_SEM_PULL:-0}" != 1 ]; then
 fi
 mkdir -p "$HOME/.config/agentes-hub"; echo "$D" > "$HOME/.config/agentes-hub/ultimo-dev"   # o agentes-vigia recria a partir daqui
 TMUX_DEV_NOATTACH=1 env -u CLAUDE_CONFIG_DIR "$HUB/bin/tmux-dev" "$EXEC" "$D"
-if tmux has-session -t "$ORQ" 2>/dev/null; then
-  ATUAL="$(tmux show-option -qv -t "$ORQ" @dev_dir)"
-  if [ -n "$ATUAL" ] && [ "$ATUAL" != "$D" ]; then
-    echo "dev: o orquestrador está aberto em $ATUAL, não em $D. Feche com: tmux kill-session -t $ORQ; tmux kill-session -t $EXEC" >&2; exit 1
-  fi
-else
-  if orq_troca_conta_ativa; then
-    echo "dev: troca de conta do orquestrador em andamento; aguarde terminar" >&2; exit 1
-  fi
-  CONTA="$(orq_conta_atual)"
-  CONTA_DIR="$(orq_conta_config_dir "$CONTA")"
-  po=$(env -u CLAUDE_CONFIG_DIR tmux new-session -d -s "$ORQ" -n orquestrador -c "$D" -x 160 -y 50 -P -F '#{pane_id}' -e "ORQ_SESSION=$EXEC")
+lanca_orquestrador() {
+  local po="$1" conta conta_dir sid limpa="" cmd args ab="" ab_txt
+  conta="$(orq_conta_atual)"
+  conta_dir="$(orq_conta_config_dir "$conta")"
   tmux set-option -p -t "$po" @role orquestrador
   tmux set-option -t "$ORQ" @dev_dir "$D"
-  tmux set-option -t "$ORQ" status-left "#[fg=colour16,bg=colour208,bold] ORQUESTRADOR · conta $CONTA #[default] "
+  tmux set-option -t "$ORQ" status-left "#[fg=colour16,bg=colour208,bold] ORQUESTRADOR · conta $conta #[default] "
   # retoma a última conversa do orquestrador NA MESMA CONTA (ao ligar o notebook ou na recriação pelo vigia); sem ela, abre nova
   sid=""
   if [ "${DEV_NOVA:-0}" != 1 ]; then
-    if [ "$CONTA" = 2 ]; then
-      sid="$(CLAUDE_CONFIG_DIR="$CONTA_DIR" "$HUB/bin/claude-ultima-sessao" orquestrador "$D" 2>/dev/null || true)"
+    if [ "$conta" = 2 ]; then
+      sid="$(CLAUDE_CONFIG_DIR="$conta_dir" "$HUB/bin/claude-ultima-sessao" orquestrador "$D" 2>/dev/null || true)"
     else
       sid="$(env -u CLAUDE_CONFIG_DIR "$HUB/bin/claude-ultima-sessao" orquestrador "$D" 2>/dev/null || true)"
     fi
   fi
-  limpa=""
   cmd="claude"
-  if [ "$CONTA" = 2 ]; then
-    cmd="CLAUDE_CONFIG_DIR=$CONTA_DIR claude"
+  if [ "$conta" = 2 ]; then
+    cmd="CLAUDE_CONFIG_DIR=$conta_dir claude"
   else
     limpa="unset CLAUDE_CONFIG_DIR; "
   fi
   args="--model opus --append-system-prompt-file $HUB/prompts/orquestrador.md --autocompact 300000 -n orquestrador"
   # prompt inicial no revezamento e nos projetos com ronda configurada
-  ab=""
   if { [ "${DEV_NOVA:-0}" = 1 ] || [ -f "$D/.orq/ronda.md" ]; } && [ -f "$HUB/prompts/abertura-orquestrador.txt" ]; then
     ab_txt="$(tr -d "'\n" < "$HUB/prompts/abertura-orquestrador.txt")"
-    [ "$CONTA" = 2 ] && ab_txt="$ab_txt Memória do projeto na conta 1: $(orq_memoria_conta1 "$D")."
+    [ "$conta" = 2 ] && ab_txt="$ab_txt Memória do projeto na conta 1: $(orq_memoria_conta1 "$D")."
     ab=" '$ab_txt'"
   fi
   tmux send-keys -t "$po" "$limpa${sid:+$cmd --resume $sid $args$ab || }$cmd $args$ab" Enter
+}
+if tmux has-session -t "$ORQ" 2>/dev/null; then
+  ATUAL="$(tmux show-option -qv -t "$ORQ" @dev_dir)"
+  if [ -n "$ATUAL" ] && [ "$ATUAL" != "$D" ]; then
+    echo "dev: o orquestrador está aberto em $ATUAL, não em $D. Feche com: tmux kill-session -t $ORQ; tmux kill-session -t $EXEC" >&2; exit 1
+  fi
+  po="$(tmux list-panes -s -t "$ORQ" -F '#{pane_id} #{@role}' | awk '$2=="orquestrador"{print $1; exit}')"
+  [ -n "$po" ] || po="$(tmux display-message -p -t "$ORQ" '#{pane_id}' 2>/dev/null || true)"
+  if [ -n "$po" ] && [ "$(tmux display-message -p -t "$po" '#{pane_dead}' 2>/dev/null || true)" = 1 ]; then
+    if orq_troca_conta_ativa; then
+      echo "dev: troca de conta do orquestrador em andamento; aguarde terminar" >&2; exit 1
+    fi
+    rm -f "$HOME/.config/agentes-hub/caido-orquestrador" "$(orq_troca_pendente_arq)" "$HOME/.config/agentes-hub/troca-pendente-rodadas"
+    tmux respawn-pane -k -t "$po" -c "$D"
+    tmux set-option -p -u -t "$po" remain-on-exit 2>/dev/null || true
+    sleep 0.1
+    lanca_orquestrador "$po"
+  fi
+else
+  if orq_troca_conta_ativa; then
+    echo "dev: troca de conta do orquestrador em andamento; aguarde terminar" >&2; exit 1
+  fi
+  po=$(env -u CLAUDE_CONFIG_DIR tmux new-session -d -s "$ORQ" -n orquestrador -c "$D" -x 160 -y 50 -P -F '#{pane_id}' -e "ORQ_SESSION=$EXEC")
+  lanca_orquestrador "$po"
 fi
 [ "${DEV_SEM_JANELAS:-0}" = 1 ] && { echo "dev: sessões '$ORQ' e '$EXEC' prontas"; exit 0; }
 # chamado por timer (systemd), o PATH não tem os executáveis do Windows

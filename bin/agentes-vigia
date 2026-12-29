@@ -12,7 +12,7 @@ DIR="$(cat "$EST/ultimo-dev" 2>/dev/null || true)"
 TROCA_ATIVA=""
 if orq_troca_conta_ativa; then
   TROCA_ATIVA=1
-  rm -f "$EST/caido-orquestrador"
+  rm -f "$EST/caido-orquestrador" "$EST/troca-pendente-rodadas"
 fi
 if ! tmux has-session -t orq 2>/dev/null || ! tmux has-session -t "$EXEC" 2>/dev/null; then
   if [ -n "$TROCA_ATIVA" ]; then
@@ -29,15 +29,27 @@ if ! tmux has-session -t orq 2>/dev/null || ! tmux has-session -t "$EXEC" 2>/dev
   fi
 fi
 relanca() { # relanca <sessão> <papel> <comando> [nome da conversa do Claude a retomar] [pasta da conta do Claude]
-  local p cmd n f sid c conta="${5:+CLAUDE_CONFIG_DIR=$5 }" limpa="" # fora do <comando>: a 1ª palavra dele é o processo
+  local p cmd n f sid c conta="${5:+CLAUDE_CONFIG_DIR=$5 }" limpa="" dead="" # fora do <comando>: a 1ª palavra dele é o processo
   [ "${3%% *}" = claude ] && [ -z "${5:-}" ] && limpa="unset CLAUDE_CONFIG_DIR; "
   p="$(tmux list-panes -s -t "$1" -F '#{pane_id} #{@role}' | awk -v r="$2" '$2==r{print $1; exit}')"; [ -n "$p" ] || return 0
+  dead="$(tmux display-message -p -t "$p" '#{pane_dead}' 2>/dev/null || true)"
   cmd="$(tmux display-message -p -t "$p" '#{pane_current_command}')"; f="$EST/caido-$2"
-  # painel aberto com `bash -c "claude …"`: o tmux informa bash, mas o agente está vivo como filho
-  if pgrep -P "$(tmux display-message -p -t "$p" '#{pane_pid}')" -x "${3%% *}" >/dev/null; then rm -f "$f"; return 0; fi
-  case "$cmd" in bash|zsh|sh)
+  if [ "$dead" != 1 ]; then
+    # painel aberto com `bash -c "claude …"`: o tmux informa bash, mas o agente está vivo como filho
+    if pgrep -P "$(tmux display-message -p -t "$p" '#{pane_pid}')" -x "${3%% *}" >/dev/null; then rm -f "$f"; return 0; fi
+  fi
+  case "$dead:$cmd" in 1:*|*:bash|*:zsh|*:sh)
     n=$(( $(cat "$f" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$f"
     if [ "$n" -ge 2 ]; then
+      if [ "$2" = orquestrador ] && orq_troca_conta_ativa; then
+        rm -f "$f"
+        return 0
+      fi
+      if [ "$dead" = 1 ]; then
+        tmux respawn-pane -k -t "$p" -c "$DIR" >/dev/null 2>&1 || return 0
+        tmux set-option -p -u -t "$p" remain-on-exit >/dev/null 2>&1 || true
+        sleep 0.1
+      fi
       c="$conta$3"
       if [ -n "${4:-}" ]; then
         if [ -n "${5:-}" ]; then
@@ -59,21 +71,30 @@ if [ -z "$TROCA_ATIVA" ] && tmux has-session -t orq 2>/dev/null; then
   IFS=$'\t' read -r CONTA_ORQ ORQ_VIVO ORQ_FONTE <<<"$(orq_limite conta-orq --aceitar-morto-sem-arquivo 2>/dev/null || printf '%s\t0\tarquivo\n' "$(orq_conta_atual)")"
   [ "${CONTA_ORQ:-}" = 2 ] || CONTA_ORQ=1
   PEND_ORQ="$(orq_troca_pendente_arq)"
+  PEND_CONT="$EST/troca-pendente-rodadas"
   AGUARDA_PEND=""
   if [ -f "$PEND_ORQ" ]; then
     if [ "${ORQ_VIVO:-0}" = 1 ] && [ "${ORQ_FONTE:-}" = processo ]; then
       orq_conta_gravar "$CONTA_ORQ"
-      rm -f "$PEND_ORQ"
+      rm -f "$PEND_ORQ" "$PEND_CONT"
       "$HUB/bin/erro-registra" vigia aviso "Troca de conta interrompida acertada para a conta $CONTA_ORQ pelo processo aberto"
       "$HUB/bin/notificar" "Troca acertada" "Orquestrador confirmado na conta $CONTA_ORQ" >/dev/null 2>&1 || true
     elif [ "${ORQ_VIVO:-0}" = 1 ]; then
       AGUARDA_PEND=1
+      np=$(( $(cat "$PEND_CONT" 2>/dev/null || echo 0) + 1 )); echo "$np" > "$PEND_CONT"
+      if [ "$np" -eq "${ORQ_PENDENTE_AVISO_RODADAS:-3}" ]; then
+        "$HUB/bin/erro-registra" vigia aviso "Troca de conta pendente sem confirmação no painel (pode estar pedindo /login); rode orq-conta <1|2> --emergencia"
+        "$HUB/bin/notificar" "Troca pendente" "Orquestrador sem confirmação no painel (confira /login); rode orq-conta <1|2> --emergencia" >/dev/null 2>&1 || true
+      fi
     else
-      rm -f "$PEND_ORQ"
+      rm -f "$PEND_ORQ" "$PEND_CONT"
       CONTA_ORQ="$(orq_conta_atual)"
     fi
-  elif [ ! -f "$(orq_conta_arquivo)" ] && { [ "${ORQ_FONTE:-}" = processo ] || [ "${ORQ_FONTE:-}" = snapshot_painel ]; }; then
-    orq_conta_gravar "$CONTA_ORQ"
+  else
+    rm -f "$PEND_CONT"
+    if { [ "${ORQ_FONTE:-}" = processo ] || [ "${ORQ_FONTE:-}" = snapshot_painel ]; } && { [ ! -f "$(orq_conta_arquivo)" ] || [ "$(orq_conta_atual)" != "$CONTA_ORQ" ]; }; then
+      orq_conta_gravar "$CONTA_ORQ"
+    fi
   fi
   if [ -z "$AGUARDA_PEND" ]; then
     DIR_CONTA_ORQ=""; [ "$CONTA_ORQ" = 2 ] && DIR_CONTA_ORQ="$HOME/.claude-conta2"
@@ -85,6 +106,8 @@ if [ -z "$TROCA_ATIVA" ] && tmux has-session -t orq 2>/dev/null; then
       ab=" '$ab_txt'"
     fi
     relanca orq orquestrador "claude --model opus --append-system-prompt-file $HUB/prompts/orquestrador.md --autocompact 300000 -n orquestrador$ab" orquestrador "$DIR_CONTA_ORQ"
+  else
+    tmux set-option -t orq status-left "#[fg=colour16,bg=colour208,bold] ORQUESTRADOR · troca pendente #[default] " 2>/dev/null || true
   fi
 fi
 relanca "$EXEC" claude "claude --append-system-prompt-file $HUB/prompts/executor.md --autocompact 300000 -n executor" executor
