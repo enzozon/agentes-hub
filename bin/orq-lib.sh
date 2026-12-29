@@ -71,7 +71,9 @@ orq_conta_arquivo() { echo "$HOME/.config/agentes-hub/conta-orquestrador"; }
 orq_conta_atual() { # única leitura da conta escolhida para o orquestrador (1 ou 2; ausente ou inválido = 1)
   local arq v=""
   arq="$(orq_conta_arquivo)"
-  [ -f "$arq" ] && [ ! -d "$arq" ] && v="$(cat "$arq" 2>/dev/null || true)" || true
+  if [ -f "$arq" ] && [ ! -d "$arq" ]; then
+    v="$(cat "$arq" 2>/dev/null || true)"
+  fi
   [ "$v" = 2 ] && echo 2 || echo 1
 }
 orq_conta_gravar() { # orq_conta_gravar <1|2> — gravação atômica da conta escolhida
@@ -83,7 +85,8 @@ orq_conta_gravar() { # orq_conta_gravar <1|2> — gravação atômica da conta e
   mv -f "$tmp" "$dir/conta-orquestrador"
 }
 orq_conta_config_dir() { # orq_conta_config_dir [1|2] — pasta da conta (~/.claude ou ~/.claude-conta2)
-  local c="${1:-$(orq_conta_atual)}"
+  local c
+  c="${1:-$(orq_conta_atual)}"
   [ "$c" = 2 ] && echo "$HOME/.claude-conta2" || echo "$HOME/.claude"
 }
 orq_memoria_conta1() { # orq_memoria_conta1 <dir-projeto> — caminho do MEMORY.md do projeto na conta 1

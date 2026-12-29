@@ -18,6 +18,19 @@ Você digita **só na janela do Orquestrador** (esquerda). A janela `crm-dev` (d
 | `tmux-claude2` | Acrescenta só o painel claude2 à `crm-dev` já aberta, sem mexer nos outros. Repetir não duplica. Desfazer: feche só esse painel (`tmux kill-pane`) |
 | `tmux kill-session -t orq; tmux kill-session -t crm-dev` | Fecha tudo |
 
+## Trocar a conta do Orquestrador (conta 1 ⇄ conta 2)
+| Situação | Comando (terminal Ubuntu) |
+|---|---|
+| Ver a conta atual | `orq-conta` |
+| Ida para a conta 2 (`~/.claude-conta2`) | `orq-conta 2` |
+| Volta para a conta 1 (`~/.claude`) | `orq-conta 1` |
+| Emergência (orquestrador atual já sem cota ou sem resposta) | `orq-conta 2 --emergencia` · `orq-conta 1 --emergencia` |
+| Seguir se a leitura de cota do destino estiver velha ou ausente | acrescentar `--aceitar-cota-velha` |
+
+- Com o orquestrador vivo, `orq-conta` pede para salvar, valida as travas do `orq-revezar`, fecha o processo antigo e só então abre conversa nova na outra conta (sem `--resume` da conta anterior), mandando reler `.orq/`, recriar os lembretes de `.orq/crons.md` e ler o `MEMORY.md` da conta 1. No modo `--emergencia`, usa a última cópia de `.orq/fila-copias/` e avisa o que pode faltar.
+- Recusa se o destino estiver sem login ou sem cota (5 h ou semana), ou se houver publicação, migração ou gravação em curso. Se a nova sessão não abrir na conta certa, volta à conta e à escolha anteriores.
+- A escolha fica guardada em `~/.config/agentes-hub/conta-orquestrador` (vale no `dev`, no `agentes-vigia` e ao reiniciar o notebook), e a reserva de 80% das 5 h passa a proteger o executor que divide a conta com o orquestrador (`claude` na conta 1, `claude2` na conta 2).
+
 ## Falando com o Orquestrador (em português, no terminal dele)
 | Você diz | Ele faz |
 |---|---|
@@ -63,13 +76,13 @@ Você digita **só na janela do Orquestrador** (esquerda). A janela `crm-dev` (d
 
 ## Limite de cota e fallback
 - Quem detecta: o `agentes-vigia` (a cada 1 min, mesmo sem ninguém num `orq-wait`) e o `orq-wait` (a cada ~30 s). Mensagem de cota esgotada (Claude Code, Codex, agy/Gemini) → grava `.orq/limites.json` com a hora de volta (de "Resets in 3h8m", "resets at 5pm", "try again at 2:06 PM"; sem hora na mensagem: +60 min), evento `limite` e linha no daily log do DevVault (seção *Limites dos provedores (orq)*).
-- Os dois chamam o mesmo código: `bin/orq_limite.py repassa <id> --de <agente> [--autor a]`. A tarefa passa ao próximo agente **livre** (sem cota bloqueada e sem outra tarefa em andamento; ordem codex → agy → agy2 → claude2 → claude; o claude não entra a partir de 80% das 5 h da conta 1; nunca para quem implementou, se houver `autor:` no pedido ou `.orq/tarefas/<id>.autor`). Pedido com `agentes:`, `critica:` ou `commit:` no cabeçalho segue essas regras também no repasse. O pedido ganha a seção *Continuação (repasse automático)* ("o agente X parou sem cota; confira `git status`/`git log` e termine"), o painel do antigo recebe Escape + `/clear`, evento `fallback` e `notificar`.
+- Os dois chamam o mesmo código: `bin/orq_limite.py repassa <id> --de <agente> [--autor a]`. A tarefa passa ao próximo agente **livre** (sem cota bloqueada e sem outra tarefa em andamento; ordem codex → agy → agy2 → claude2 → claude; o executor que divide a conta com o orquestrador não entra a partir de 80% das 5 h; nunca para quem implementou, se houver `autor:` no pedido ou `.orq/tarefas/<id>.autor`). Pedido com `agentes:`, `critica:` ou `commit:` no cabeçalho segue essas regras também no repasse. O pedido ganha a seção *Continuação (repasse automático)* ("o agente X parou sem cota; confira `git status`/`git log` e termine"), o painel do antigo recebe Escape + `/clear`, evento `fallback` e `notificar`.
 - Antes de passar a outro, o painel do dono é conferido. Se ele voltou a trabalhar (limite passageiro), a tarefa continua com ele e o limite é apagado. Se não dá para saber (captura falhou, pedido de permissão ou tela sem a mensagem de limite), ninguém mais recebe: sai um aviso só, e a tarefa espera o painel esclarecer ou a cota dele voltar.
 - No máximo 2 repasses por tarefa. No terceiro ela para (`.orq/tarefas/<id>.repasse-limite`), sai evento, aviso do Windows e Telegram, e o `orq-wait` termina com 125. Para seguir, **pare antes o agente antigo** (Escape e `/clear` no painel dele), porque ele pode retomar sozinho quando a cota voltar. Depois reenvie com `orq-task <agente> <id>`, que zera a conta e, neste caso, aceita trocar de agente mesmo se o envio foi do vigia.
 - Lock por tarefa (`.orq/tarefas/<id>.envio.lock`): vigia e `orq-wait` juntos repassam uma vez só; quem chega depois vê o `.agente` já trocado e não faz nada (código 3).
 - Ninguém livre: evento, aviso do Windows e a tarefa fica em `.orq/tarefas/<id>.aguardando` (epoch da menor volta). Vigia/`orq-wait` tentam de novo a cada verificação, sem repetir avisos: o primeiro agente permitido que ficar livre recebe, mesmo antes dessa hora. Se a cota do próprio agente voltou, ele tem preferência e recebe com `--manter-contexto`.
 - Painel (`agents-dash`): agente bloqueado aparece como "sem cota até HH:MM" (não "trabalhando"); a tarefa dele, como "aguardando cota" ou "repassada → Y".
-- **Contas do Claude:** `claude` divide a cota com o orquestrador (conta 1); `claude2` usa só a conta 2 (`~/.claude-conta2`). O bloqueio de um não bloqueia o outro.
+- **Contas do Claude:** na conta 1 (`~/.claude`) o `claude` divide a cota com o orquestrador; na conta 2 (`~/.claude-conta2`, após `orq-conta 2`) quem divide é o `claude2`. O bloqueio de uma conta não bloqueia a outra.
 - Antes de enviar a codex ou claude2, o `orq-task` confere a janela de 5 h: aceita qualquer nível até 100%; em 100%, recusa e diz a hora da volta.
 - `orq-task` recusa (código 3) agente sem cota. Consultas: `bin/orq_limite.py livre [--excluir a,b]` · `bin/orq_limite.py status <agente>`.
 
@@ -125,10 +138,10 @@ Contexto, worktree, arquivos, critério de pronto...
 
 **Ordem e escolha:**
 - Sai primeiro o pedido com data de alteração mais antiga. Para mandar um para o fim, `touch .orq/tarefas/<id>.md`.
-- Preferido sem cota: vai à primeira reserva livre, a não ser que a cota volte em até 15 minutos. Codex e claude2 recebem qualquer nível até 100% das 5 h; o claude, até 80% (item abaixo), e a semana dele pode ir até 100%.
+- Preferido sem cota: vai à primeira reserva livre, a não ser que a cota volte em até 15 minutos. Codex e o executor da outra conta do Claude recebem qualquer nível até 100% das 5 h; o executor que divide a conta com o orquestrador (`claude` na conta 1 ou `claude2` na conta 2) recebe até 80% (item abaixo), e a semana dele pode ir até 100%.
 - Entre as reservas livres, vai a que tem mais cota sobrando até o seu limite; no empate, a de janela mais perto de zerar. Quem não tem leitura de cota (agy, agy2) fica depois, na ordem da lista. O preferido livre e com cota continua na frente.
 - Preferido ocupado ou com o painel indisponível: a reserva pega, se não tiver tarefa própria pronta para sair.
-- O claude para de receber a partir de 80% das 5 h da conta 1. Com a conta 1 esgotada, codex e claude2 continuam.
+- O executor da conta ativa do orquestrador para de receber a partir de 80% das 5 h. Com uma conta esgotada, codex e o executor da outra conta continuam.
 - No máximo 4 executores, e nada novo com menos de 1,5 GB disponível (`ORQ_MEM_MIN_GB`).
 - Envio sem confirmação conta como entregue e nunca vai a outro agente.
 - O vigia não aprova permissão, não mescla e não publica.
