@@ -286,10 +286,11 @@ esac""")
     for _ in range(2):  # só na segunda verificação seguida
         assert not (tmp_path / "teclas").exists()
         subprocess.run([RAIZ / "bin/agentes-vigia"], cwd=tmp_path, env=env, check=True, capture_output=True)
+    limpa = "" if papel == "claude2" else "unset CLAUDE_CONFIG_DIR; "
     prefixo = f"CLAUDE_CONFIG_DIR={tmp_path}/.claude-conta2 " if papel == "claude2" else ""
     args = f"--append-system-prompt-file {RAIZ}/prompts/executor.md --autocompact 300000 -n {nome}"
     nova = f"{prefixo}claude {args}"
-    esperado = f"{prefixo}claude --resume {certo} {args} || {nova}" if com_conversa else nova
+    esperado = f"{limpa}{prefixo}claude --resume {certo} {args} || {nova}" if com_conversa else f"{limpa}{nova}"
     assert (tmp_path / "teclas").read_text().splitlines() == [esperado]
 
 

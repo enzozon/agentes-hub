@@ -29,6 +29,7 @@ Você digita **só na janela do Orquestrador** (esquerda). A janela `crm-dev` (d
 
 - Com o orquestrador vivo, `orq-conta` pede para salvar, valida as travas do `orq-revezar`, fecha o processo antigo e só então abre conversa nova na outra conta (sem `--resume` da conta anterior), mandando reler `.orq/`, recriar os lembretes de `.orq/crons.md` e ler o `MEMORY.md` da conta 1. No modo `--emergencia`, usa a última cópia de `.orq/fila-copias/` e avisa o que pode faltar.
 - Recusa se o destino estiver sem login ou sem cota (5 h ou semana), ou se houver publicação, migração ou gravação em curso. Se a nova sessão não abrir na conta certa, volta à conta e à escolha anteriores.
+- Rode `orq-conta <1|2>` (especialmente `--emergencia`) em outro terminal fora do painel do orquestrador: executado de dentro do painel `orq`, ele recusa a troca para não fechar o próprio processo no meio.
 - A escolha fica guardada em `~/.config/agentes-hub/conta-orquestrador` (vale no `dev`, no `agentes-vigia` e ao reiniciar o notebook), e a reserva de 80% das 5 h passa a proteger o executor que divide a conta com o orquestrador (`claude` na conta 1, `claude2` na conta 2).
 
 ## Falando com o Orquestrador (em português, no terminal dele)

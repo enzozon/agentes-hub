@@ -713,8 +713,8 @@ def avisa_telegram(orq: Path, msg: str) -> None:
     subprocess.run([str(BIN / "orq-revezar"), "avisa-telegram", msg], cwd=orq.resolve().parent, capture_output=True)
 
 
-def conta_orquestrador(home: Path | None = None) -> int:
-    """Conta escolhida para o orquestrador (1 ou 2), lida pela função única de bin/orq-lib.sh."""
+def conta_do_arquivo(home: Path | None = None) -> int:
+    """Conta escolhida e persistida em ~/.config/agentes-hub/conta-orquestrador (1 ou 2)."""
     casa = home or Path.home()
     r = subprocess.run(
         ["bash", "-c", f'. "{BIN}/orq-lib.sh" && orq_conta_atual'],
@@ -723,6 +723,129 @@ def conta_orquestrador(home: Path | None = None) -> int:
         text=True,
     )
     return 2 if r.returncode == 0 and r.stdout.strip() == "2" else 1
+
+
+def _conta_por_pasta(account_dir: str | None, casa: Path) -> int:
+    raw = str(account_dir or "").rstrip("/")
+    if not raw:
+        return 1
+    if raw.endswith("/.claude-conta2") or os.path.realpath(raw) == os.path.realpath(casa / ".claude-conta2"):
+        return 2
+    return 1
+
+
+def _painel_orquestrador_tmux(casa: Path) -> tuple[str, str, str] | None:
+    env = {**os.environ, "HOME": str(casa)}
+    for args in (
+        ["list-panes", "-s", "-t", "orq", "-F", "#{pane_id}\t#{@role}\t#{pane_current_command}\t#{pane_pid}"],
+        ["list-panes", "-a", "-F", "#{pane_id}\t#{@role}\t#{pane_current_command}\t#{pane_pid}"],
+    ):
+        try:
+            r = subprocess.run(["tmux", *args], env=env, capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if r.returncode != 0:
+            continue
+        for ln in r.stdout.splitlines():
+            partes = ln.split("\t")
+            if len(partes) == 4 and partes[1] == "orquestrador" and partes[0]:
+                return partes[0], partes[2], partes[3]
+    return None
+
+
+def _claude_pid_no_painel(cmd: str, pane_pid: str) -> int | None:
+    if not pane_pid.isdigit():
+        return None
+    try:
+        r = subprocess.run(["pgrep", "-P", pane_pid, "-x", "claude"], capture_output=True, text=True, timeout=5)
+        if r.returncode == 0:
+            for tok in r.stdout.split():
+                if tok.isdigit():
+                    return int(tok)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    if "claude" in cmd.lower():
+        return int(pane_pid)
+    return None
+
+
+def _snapshot_painel(casa: Path, pane_id: str, min_ts: float) -> dict | None:
+    snaps = casa / ".cache/agents-dash/claude"
+    if not snaps.is_dir():
+        return None
+    melhor: dict | None = None
+    melhor_ts = -1.0
+    for arq in snaps.glob("*.json"):
+        try:
+            d = json.loads(arq.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(d, dict) or d.get("tmux_pane") != pane_id:
+            continue
+        try:
+            ts = float(d.get("_written_at") or arq.stat().st_mtime)
+        except (OSError, TypeError, ValueError):
+            continue
+        if ts < min_ts:
+            continue
+        if ts > melhor_ts:
+            melhor = d
+            melhor_ts = ts
+    return melhor
+
+
+def _proc_inicio_epoch(pid: int) -> float | None:
+    try:
+        btime = next(
+            int(ln.split()[1])
+            for ln in Path("/proc/stat").read_text(encoding="utf-8").splitlines()
+            if ln.startswith("btime ")
+        )
+        stat_txt = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+        ticks = int(stat_txt[stat_txt.rfind(")") + 2 :].split()[19])
+        return btime + ticks / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError, StopIteration):
+        return None
+
+
+def estado_painel_orquestrador(
+    home: Path | None = None,
+    *,
+    aceitar_morto_sem_arquivo: bool = False,
+) -> tuple[int, bool, str]:
+    """Devolve (conta, vivo, fonte) dando prioridade ao processo aberto (_account_dir do painel)."""
+    casa = home or Path.home()
+    painel = _painel_orquestrador_tmux(casa)
+    vivo = False
+    if painel:
+        pane_id, cmd, pane_pid = painel
+        claude_pid = _claude_pid_no_painel(cmd, pane_pid)
+        vivo = claude_pid is not None
+        min_ts = 0.0
+        if claude_pid is not None:
+            inicio = _proc_inicio_epoch(claude_pid)
+            min_ts = (inicio - 0.5) if inicio is not None else 0.0
+            pend = casa / ".config/agentes-hub/troca-pendente"
+            if pend.is_file():
+                try:
+                    dp = json.loads(pend.read_text(encoding="utf-8"))
+                    if isinstance(dp, dict) and isinstance(dp.get("ts"), int | float):
+                        min_ts = max(min_ts, float(dp["ts"]))
+                except (OSError, ValueError):
+                    pass
+        snap = _snapshot_painel(casa, pane_id, min_ts if vivo else 0.0)
+        if snap and snap.get("_account_dir"):
+            conta_snap = _conta_por_pasta(str(snap["_account_dir"]), casa)
+            if vivo:
+                return conta_snap, True, "processo"
+            if aceitar_morto_sem_arquivo and not (casa / ".config/agentes-hub/conta-orquestrador").is_file():
+                return conta_snap, False, "snapshot_painel"
+    return conta_do_arquivo(casa), vivo, "arquivo"
+
+
+def conta_orquestrador(home: Path | None = None) -> int:
+    """Conta do orquestrador (1 ou 2): processo aberto pelo painel; sem processo, arquivo de escolha."""
+    return estado_painel_orquestrador(home)[0]
 
 
 def executor_do_orquestrador(conta: int | None = None) -> str:
@@ -819,6 +942,12 @@ def _main(argv: list[str]) -> int:
         return 0
     if cmd == "nivel" and len(argv) >= 2:
         print(nivel_do_pedido(Path(argv[1]).read_text(encoding="utf-8", errors="replace")))
+        return 0
+    if cmd == "conta-orq":
+        conta, vivo, fonte = estado_painel_orquestrador(
+            aceitar_morto_sem_arquivo="--aceitar-morto-sem-arquivo" in argv
+        )
+        print(f"{conta}\t{1 if vivo else 0}\t{fonte}")
         return 0
     if cmd == "publicado" and len(argv) >= 2:
         pedido = Path(argv[1])  # caminho do pedido sem extensão

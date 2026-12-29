@@ -24,7 +24,7 @@ if [ "${DEV_SEM_PULL:-0}" != 1 ]; then
   [ "$(git -C "$HUB" rev-parse HEAD 2>/dev/null)" != "$antes" ] && "$HUB/install.sh" >/dev/null 2>&1 && echo "dev: agentes-hub atualizado"
 fi
 mkdir -p "$HOME/.config/agentes-hub"; echo "$D" > "$HOME/.config/agentes-hub/ultimo-dev"   # o agentes-vigia recria a partir daqui
-TMUX_DEV_NOATTACH=1 "$HUB/bin/tmux-dev" "$EXEC" "$D"
+TMUX_DEV_NOATTACH=1 env -u CLAUDE_CONFIG_DIR "$HUB/bin/tmux-dev" "$EXEC" "$D"
 if tmux has-session -t "$ORQ" 2>/dev/null; then
   ATUAL="$(tmux show-option -qv -t "$ORQ" @dev_dir)"
   if [ -n "$ATUAL" ] && [ "$ATUAL" != "$D" ]; then
@@ -49,7 +49,13 @@ else
       sid="$(env -u CLAUDE_CONFIG_DIR "$HUB/bin/claude-ultima-sessao" orquestrador "$D" 2>/dev/null || true)"
     fi
   fi
-  cmd="claude"; [ "$CONTA" = 2 ] && cmd="CLAUDE_CONFIG_DIR=$CONTA_DIR claude"
+  limpa=""
+  cmd="claude"
+  if [ "$CONTA" = 2 ]; then
+    cmd="CLAUDE_CONFIG_DIR=$CONTA_DIR claude"
+  else
+    limpa="unset CLAUDE_CONFIG_DIR; "
+  fi
   args="--model opus --append-system-prompt-file $HUB/prompts/orquestrador.md --autocompact 300000 -n orquestrador"
   # prompt inicial no revezamento e nos projetos com ronda configurada
   ab=""
@@ -58,7 +64,7 @@ else
     [ "$CONTA" = 2 ] && ab_txt="$ab_txt Memória do projeto na conta 1: $(orq_memoria_conta1 "$D")."
     ab=" '$ab_txt'"
   fi
-  tmux send-keys -t "$po" "${sid:+$cmd --resume $sid $args$ab || }$cmd $args$ab" Enter
+  tmux send-keys -t "$po" "$limpa${sid:+$cmd --resume $sid $args$ab || }$cmd $args$ab" Enter
 fi
 [ "${DEV_SEM_JANELAS:-0}" = 1 ] && { echo "dev: sessões '$ORQ' e '$EXEC' prontas"; exit 0; }
 # chamado por timer (systemd), o PATH não tem os executáveis do Windows

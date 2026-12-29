@@ -16,6 +16,9 @@ Ordem da troca:
   4. Fecha o orquestrador antigo, confirma que saiu e SÓ DEPOIS abre o novo em conversa nova (sem --resume).
   5. Confirma que a nova sessão abriu na conta de destino e só então grava a escolha.
      Se não abrir, encerra a tentativa e volta à conta e à escolha anteriores.
+
+Nota: rode `orq-conta <1|2>` (especialmente `--emergencia`) fora do painel do orquestrador (`orq`);
+executado de dentro do painel `orq`, a troca é recusada porque fecharia o próprio processo.
 """
 from __future__ import annotations
 
@@ -30,7 +33,9 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
+from collections.abc import Callable
 from datetime import datetime
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
@@ -81,6 +86,12 @@ class ErroTroca(RuntimeError):
     pass
 
 
+class _FalhaAbertura(ErroTroca):
+    def __init__(self, motivo: str) -> None:
+        self.motivo = motivo
+        super().__init__(motivo)
+
+
 def _bash_lib(comando: str) -> subprocess.CompletedProcess[str]:
     env = {**os.environ, "HOME": str(Path.home())}
     return subprocess.run(
@@ -123,8 +134,38 @@ def travar_troca(ttl: int = 240) -> None:
         raise ErroTroca("outra troca de conta do orquestrador já está em andamento")
 
 
+def confere_posse_trava(ttl: int = 240) -> None:
+    r = _bash_lib(f"orq_troca_conta_dono {ttl} {os.getpid()}")
+    if r.returncode != 0:
+        raise ErroTroca("perdi a posse ou a validade da trava de troca do orquestrador")
+
+
 def destravar_troca() -> None:
     _bash_lib(f"orq_troca_conta_destravar {os.getpid()}")
+
+
+def _troca_pendente_arq() -> Path:
+    return Path.home() / ".config/agentes-hub/troca-pendente"
+
+
+def _gravar_troca_pendente(anterior: int, destino: int, pane: str | None) -> None:
+    arq = _troca_pendente_arq()
+    arq.parent.mkdir(parents=True, exist_ok=True)
+    dados = {
+        "pid": os.getpid(),
+        "anterior": anterior,
+        "destino": destino,
+        "painel": pane or "",
+        "ts": time.time(),
+    }
+    with tempfile.NamedTemporaryFile("w", dir=arq.parent, prefix=".troca-pendente.", delete=False, encoding="utf-8") as tmp:
+        json.dump(dados, tmp)
+        tmp_path = Path(tmp.name)
+    tmp_path.replace(arq)
+
+
+def _limpar_troca_pendente() -> None:
+    _troca_pendente_arq().unlink(missing_ok=True)
 
 
 def paineis_orquestrador() -> list[str]:
@@ -386,7 +427,13 @@ def confere_sem_operacao_critica() -> None:
         raise ErroTroca("sem sinal confiável de processos (nenhum processo legível em /proc)")
 
 
-def salvar_orquestrador_vivo(pane: str, proj: Path, destino: int, agora: datetime) -> tuple[str, str, dict]:
+def salvar_orquestrador_vivo(
+    pane: str,
+    proj: Path,
+    destino: int,
+    agora: datetime,
+    ao_enviar: Callable[[], None] | None = None,
+) -> tuple[str, str, dict]:
     """Pede salvamento ao orquestrador vivo, valida travas do orq-revezar e cria cópia em fila-copias."""
     orq = proj / ".orq"
     t_ini = revezar.tela(pane)
@@ -437,6 +484,8 @@ def salvar_orquestrador_vivo(pane: str, proj: Path, destino: int, agora: datetim
     erro = revezar.envia(pane, st["pedido"], exigir_parado=True)
     if erro:
         raise ErroTroca(f"não consegui enviar o pedido de salvamento ao painel ({erro})")
+    if ao_enviar is not None:
+        ao_enviar()
 
     prazo = time.monotonic() + float(os.environ.get("ORQ_CONTA_TIMEOUT_SALVAR", 180))
     passo = float(os.environ.get("ORQ_CONTA_POLL", 0.5))
@@ -444,7 +493,7 @@ def salvar_orquestrador_vivo(pane: str, proj: Path, destino: int, agora: datetim
     while time.monotonic() < prazo:
         time.sleep(passo)
         if time.monotonic() - ultima_renovacao >= 30:
-            travar_troca(240)
+            confere_posse_trava(240)
             ultima_renovacao = time.monotonic()
         t_loop = revezar.tela(pane)
         if orq_limite.detectar(t_loop, datetime.now().astimezone()) or orq_limite.menu_limite_aberto(t_loop):
@@ -557,49 +606,74 @@ def _filhos(pid: int) -> list[int]:
     return [int(x) for x in r.stdout.split() if x.isdigit()]
 
 
-def _mata_filhos_painel(pane: str) -> None:
-    info = (revezar.tmux("display-message", "-p", "-t", pane, "#{pane_pid}") or "").strip()
-    if not info.isdigit():
-        return
-    pane_pid = int(info)
-    alvos = _filhos(pane_pid)
-    for pid in alvos:
+def _encerra_painel(pane: str, *, matar_painel: bool, proj: Path | None = None) -> None:
+    """Encerra o shell antes (ou o Claude direto) sem deixar o shell relançar via `||`."""
+    info = (revezar.tmux("display-message", "-p", "-t", pane, "#{pane_pid}\t#{pane_current_command}") or "").strip()
+    pid_str, _, cmd = info.partition("\t")
+    pane_pid_int = int(pid_str) if pid_str.isdigit() else None
+    marcou_remain = False
+    if pane_pid_int is not None:
         try:
-            os.kill(pid, signal.SIGTERM)
+            proc_nome = Path(f"/proc/{pane_pid_int}/comm").read_text(encoding="utf-8", errors="replace").strip()
         except OSError:
-            pass
-    prazo = time.monotonic() + 2.5
-    while time.monotonic() < prazo:
-        vivos = [p for p in alvos if Path(f"/proc/{p}").exists()]
-        if not vivos and not revezar.claude_vivo(pane):
-            break
-        time.sleep(0.05)
-    for pid in _filhos(pane_pid) + [p for p in alvos if Path(f"/proc/{p}").exists()]:
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except OSError:
-            pass
+            proc_nome = Path(cmd).name
+        eh_shell = proc_nome in {"bash", "zsh", "sh", "dash", "fish"}
+        if eh_shell:
+            marcou_remain = revezar.tmux("set-option", "-p", "-t", pane, "remain-on-exit", "on") is not None
+            alvos = _filhos(pane_pid_int)
+            # Mata o shell antes do filho para que exit != 0 do Claude nunca dispare `|| claude ...`
+            try:
+                os.kill(pane_pid_int, signal.SIGKILL)
+            except OSError:
+                pass
+        else:
+            alvos = [pane_pid_int]
+        for pid in alvos:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+        prazo = time.monotonic() + 2.5
+        while time.monotonic() < prazo:
+            vivos = [p for p in alvos if Path(f"/proc/{p}").exists()]
+            if not vivos and (eh_shell or not revezar.claude_vivo(pane)):
+                break
+            time.sleep(0.05)
+        for pid in [p for p in alvos if Path(f"/proc/{p}").exists()]:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+    if matar_painel:
+        ok = revezar.tmux("kill-pane", "-t", pane) is not None
+    else:
+        ok = revezar.tmux("respawn-pane", "-k", "-t", pane, "-c", str(proj)) is not None
+        if marcou_remain:
+            revezar.tmux("set-option", "-p", "-u", "-t", pane, "remain-on-exit")
+
+    if not ok:
+        raise ErroTroca(f"falha ao limpar o painel {pane} do orquestrador")
 
 
 def fechar_antigo_e_preparar_painel(proj: Path) -> str:
     """Fecha todo Claude orquestrador ativo, garante zero rodando e devolve o pane_id limpo."""
-    for p in paineis_orquestrador():
-        _mata_filhos_painel(p)
-
     tem_orq = subprocess.run(["tmux", "has-session", "-t", "orq"], capture_output=True).returncode == 0
     if tem_orq:
         paineis = paineis_orquestrador()
         if paineis:
             po = paineis[0]
             for extra in paineis[1:]:
-                revezar.tmux("kill-pane", "-t", extra)
-            if revezar.tmux("respawn-pane", "-k", "-t", po, "-c", str(proj)) is None:
-                raise ErroTroca(f"falha ao limpar o painel {po} do orquestrador")
+                _encerra_painel(extra, matar_painel=True)
+            _encerra_painel(po, matar_painel=False, proj=proj)
         else:
             po = (revezar.tmux("display-message", "-p", "-t", "orq", "#{pane_id}") or "").strip()
-            if not po or revezar.tmux("respawn-pane", "-k", "-t", po, "-c", str(proj)) is None:
+            if not po:
                 raise ErroTroca("falha ao preparar o painel da sessão orq")
+            _encerra_painel(po, matar_painel=False, proj=proj)
     else:
+        for extra in paineis_orquestrador():
+            _encerra_painel(extra, matar_painel=True)
         exec_sess = os.environ.get("ORQ_SESSION", "crm-dev")
         env_limpo = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
         r = subprocess.run(
@@ -672,7 +746,10 @@ def gravar_abertura_nova_conta(
         f"3) Leia a memória do projeto da conta 1 em {mem1} (a memória automática do Claude é separada por conta)."
         + listas.bloco(orq)
     )
-    revezar.grava_instrucao(proj / revezar.ARQ_RETOMADA, texto)
+    try:
+        revezar.grava_instrucao(proj / revezar.ARQ_RETOMADA, texto)
+    except OSError as erro:
+        raise ErroTroca(f"falha ao gravar {revezar.ARQ_RETOMADA}: {erro}") from None
     return (
         f"Sessao nova apos revezamento na conta {destino}. "
         f"Leia {revezar.ARQ_RETOMADA}, .orq/FILA.md, .orq/estado.md, .orq/crons.md e {mem1}, "
@@ -710,10 +787,6 @@ def confirmar_abertura(po: str, destino: int, inicio: float, sid_anterior: str) 
         elif viu_vivo:
             return None, "o processo do Claude encerrou logo após abrir"
 
-        t = revezar.tela(po)
-        if TELA_LOGIN.search(t):
-            return None, "o Claude abriu pedindo login"
-
         if vivo and snaps.is_dir():
             for arq in snaps.glob("*.json"):
                 try:
@@ -740,6 +813,8 @@ def confirmar_abertura(po: str, destino: int, inicio: float, sid_anterior: str) 
 
     if not revezar.claude_vivo(po):
         return None, "o processo do Claude não permaneceu aberto no painel"
+    if TELA_LOGIN.search(revezar.tela(po)):
+        return None, "o Claude abriu pedindo login"
     return None, "sem confirmação da statusline na conta de destino dentro do prazo"
 
 
@@ -748,23 +823,15 @@ def restaurar_anterior(
     conta_ant: int,
     texto_escolha_ant: str | None,
     reabrir_sessao: bool,
-) -> None:
+) -> tuple[bool, str]:
     arq_conta = Path.home() / ".config/agentes-hub/conta-orquestrador"
     if texto_escolha_ant is None:
-        arq_conta.unlink(missing_ok=True)
+        if conta_ant == 1:
+            arq_conta.unlink(missing_ok=True)
+        else:
+            conta_gravar(conta_ant)
     else:
         conta_gravar(2 if texto_escolha_ant.strip() == "2" else 1)
-
-    po = fechar_antigo_e_preparar_painel(proj)
-    revezar.tmux(
-        "set-option",
-        "-t",
-        "orq",
-        "status-left",
-        f"#[fg=colour16,bg=colour208,bold] ORQUESTRADOR · conta {conta_ant} #[default] ",
-    )
-    if not reabrir_sessao:
-        return
 
     pasta_ant = conta_dir(conta_ant)
     env_ult = {**os.environ, "HOME": str(Path.home())}
@@ -790,52 +857,85 @@ def restaurar_anterior(
         cmd = f"{limpa_env}{pref}claude --resume {shlex.quote(sid_ant)} {args} || {pref}claude {args}"
     else:
         cmd = f"{limpa_env}{pref}claude {args}"
+
+    try:
+        po = fechar_antigo_e_preparar_painel(proj)
+    except (ErroTroca, OSError):
+        return False, cmd
+
+    revezar.tmux(
+        "set-option",
+        "-t",
+        "orq",
+        "status-left",
+        f"#[fg=colour16,bg=colour208,bold] ORQUESTRADOR · conta {conta_ant} #[default] ",
+    )
+    if not reabrir_sessao:
+        return True, cmd
+
     time.sleep(0.15)
-    revezar.tmux("send-keys", "-t", po, "-l", cmd)
-    revezar.tmux("send-keys", "-t", po, "Enter")
+    if revezar.tmux("send-keys", "-t", po, "-l", cmd) is None or revezar.tmux("send-keys", "-t", po, "Enter") is None:
+        return False, cmd
     prazo = time.monotonic() + 5.0
+    viu = False
     while time.monotonic() < prazo:
         if revezar.claude_vivo(po):
+            viu = True
             break
         time.sleep(0.1)
+    if not viu:
+        return False, cmd
+    time.sleep(0.3)
+    return revezar.claude_vivo(po), cmd
 
 
 def mostrar_atual() -> int:
+    conta_painel, vivo, fonte = orq_limite.estado_painel_orquestrador()
+    arq_conta = Path.home() / ".config/agentes-hub/conta-orquestrador"
+    if vivo and fonte == "processo":
+        if not arq_conta.is_file():
+            conta_gravar(conta_painel)
+        atual_arq = conta_atual()
+        extra = f" [aviso: escolha gravada era conta {atual_arq}]" if atual_arq != conta_painel else ""
+        print(f"conta {conta_painel} ({conta_dir(conta_painel)}){extra}")
+        return 0
     atual = conta_atual()
-    pasta = conta_dir(atual)
-    extra = ""
-    paineis = paineis_orquestrador()
-    if paineis:
-        snap = revezar.snapshot(paineis[0])
-        if snap:
-            acc = os.path.realpath(snap.get("_account_dir") or str(Path.home() / ".claude"))
-            if acc != os.path.realpath(pasta):
-                outra = 2 if acc.endswith(".claude-conta2") else 1
-                extra = f" [aviso: painel atual na conta {outra}]"
-    print(f"conta {atual} ({pasta}){extra}")
+    print(f"conta {atual} ({conta_dir(atual)})")
     return 0
 
 
 def trocar(destino: int, *, emergencia: bool, aceitar_cota_velha: bool, dir_explicito: str | None) -> int:
+    paineis = paineis_orquestrador()
+    pane_atual_env = os.environ.get("TMUX_PANE")
+    if pane_atual_env and pane_atual_env in paineis:
+        raise ErroTroca(
+            "não rode a troca de conta (nem --emergencia) de dentro do painel do orquestrador; rode em outro terminal"
+        )
+
     proj = descobrir_projeto(dir_explicito)
     orq = proj / ".orq"
     agora = datetime.now().astimezone()
 
     arq_conta = Path.home() / ".config/agentes-hub/conta-orquestrador"
     texto_escolha_ant = arq_conta.read_text(encoding="utf-8", errors="replace") if arq_conta.is_file() else None
-    anterior = conta_atual()
+    anterior, vivo_estado, fonte_estado = orq_limite.estado_painel_orquestrador()
 
-    paineis = paineis_orquestrador()
     pane = paineis[0] if paineis else None
-    vivo = bool(pane and revezar.claude_vivo(pane))
+    vivo = bool(pane and (vivo_estado or revezar.claude_vivo(pane)))
     if anterior == destino:
-        snap = revezar.snapshot(pane) if vivo and pane else None
-        mesma_no_painel = bool(
-            snap and os.path.realpath(snap.get("_account_dir") or str(Path.home() / ".claude")) == os.path.realpath(conta_dir(destino))
+        if not vivo:
+            raise ErroTroca(f"o orquestrador está fechado (a escolha já é a conta {destino}); abra com: dev {proj}")
+        if (fonte_estado == "processo" and not arq_conta.is_file()) or (arq_conta.is_file() and conta_atual() != destino):
+            conta_gravar(destino)
+        revezar.tmux(
+            "set-option",
+            "-t",
+            "orq",
+            "status-left",
+            f"#[fg=colour16,bg=colour208,bold] ORQUESTRADOR · conta {destino} #[default] ",
         )
-        if mesma_no_painel or not vivo:
-            print(f"orq-conta: o orquestrador já está na conta {destino} ({conta_dir(destino)})")
-            return 0
+        print(f"orq-conta: o orquestrador já está na conta {destino} ({conta_dir(destino)})")
+        return 0
 
     # 1. Conferir destino (login, cota 5 h e semana, frescor) antes de tocar em qualquer sessão
     confere_destino(destino, orq, aceitar_cota_velha, agora)
@@ -843,6 +943,18 @@ def trocar(destino: int, *, emergencia: bool, aceitar_cota_velha: bool, dir_expl
     confere_sem_operacao_critica()
 
     travar_troca(240)
+    em_restauracao = False
+    ant_hup = signal.getsignal(signal.SIGHUP)
+    ant_term = signal.getsignal(signal.SIGTERM)
+
+    def _trata_sinal(sig: int, _frame) -> None:
+        if em_restauracao:
+            return
+        nome_sig = signal.Signals(sig).name
+        raise ErroTroca(f"troca interrompida por {nome_sig}")
+
+    signal.signal(signal.SIGHUP, _trata_sinal)
+    signal.signal(signal.SIGTERM, _trata_sinal)
     try:
         revezar.CACHE.mkdir(parents=True, exist_ok=True)
         with (revezar.CACHE / "lock").open("w") as lk_rev:
@@ -860,82 +972,124 @@ def trocar(destino: int, *, emergencia: bool, aceitar_cota_velha: bool, dir_expl
             sid_anterior = ""
             transcrito_ant = "indisponível"
             vivos: dict = {}
+            pedido_enviado_pane: str | None = None
 
-            # 3. Salvar e conferir travas (ou modo de emergência explícito)
-            if emergencia:
-                copia_emergencia, faltas_emergencia, sid_anterior, transcrito_ant, vivos = preparar_emergencia(pane, proj)
-                print(
-                    f"orq-conta: modo de emergência — usando última cópia .orq/fila-copias/{copia_emergencia.name}",
-                    file=sys.stderr,
+            def marca_enviado() -> None:
+                nonlocal pedido_enviado_pane
+                pedido_enviado_pane = pane
+
+            try:
+                # 3. Salvar e conferir travas (ou modo de emergência explícito)
+                if emergencia:
+                    copia_emergencia, faltas_emergencia, sid_anterior, transcrito_ant, vivos = preparar_emergencia(pane, proj)
+                    print(
+                        f"orq-conta: modo de emergência — usando última cópia .orq/fila-copias/{copia_emergencia.name}",
+                        file=sys.stderr,
+                    )
+                    print("orq-conta: o que pode faltar desde a cópia: " + "; ".join(faltas_emergencia), file=sys.stderr)
+                elif vivo and pane:
+                    sid_anterior, transcrito_ant, vivos = salvar_orquestrador_vivo(
+                        pane, proj, destino, agora, ao_enviar=marca_enviado
+                    )
+                else:
+                    conteudo, motivo = revezar.valida(str(proj), orq, {}, {}, False)
+                    if motivo:
+                        raise ErroTroca(f"orquestrador fechado com travas pendentes ({motivo}); corrija ou use --emergencia")
+                    copias = hook.copia_tudo(orq)
+                    listas.copia(orq, copias["FILA.md"].stem[5:], hook.mascara)
+                    if conteudo is None:
+                        raise ErroTroca("falha ao validar .orq/")
+
+                # Reconfere sinais de publicação/migração/gravação, grava retomada e confere posse da trava antes de fechar
+                confere_sem_operacao_critica()
+                prompt_cli = gravar_abertura_nova_conta(
+                    proj, anterior, destino, transcrito_ant, copia_emergencia, faltas_emergencia
                 )
-                print("orq-conta: o que pode faltar desde a cópia: " + "; ".join(faltas_emergencia), file=sys.stderr)
-            elif vivo and pane:
-                sid_anterior, transcrito_ant, vivos = salvar_orquestrador_vivo(pane, proj, destino, agora)
-            else:
-                conteudo, motivo = revezar.valida(str(proj), orq, {}, {}, False)
-                if motivo:
-                    raise ErroTroca(f"orquestrador fechado com travas pendentes ({motivo}); corrija ou use --emergencia")
-                copias = hook.copia_tudo(orq)
-                listas.copia(orq, copias["FILA.md"].stem[5:], hook.mascara)
-                if conteudo is None:
-                    raise ErroTroca("falha ao validar .orq/")
+                confere_posse_trava(240)
+            except BaseException:
+                if pedido_enviado_pane:
+                    em_restauracao = True
+                    revezar.envia(pedido_enviado_pane, "troca cancelada, continue")
+                raise
 
-            # Reconfere sinais de publicação/migração/gravação imediatamente antes de fechar o antigo
-            confere_sem_operacao_critica()
+            # 4. Gravar troca pendente, fechar o antigo e SÓ DEPOIS abrir o novo
+            _gravar_troca_pendente(anterior, destino, pane)
+            try:
+                po = fechar_antigo_e_preparar_painel(proj)
+                for obsoleto in (
+                    revezar.CACHE / "retomada.json",
+                    revezar.CACHE / "manual.json",
+                    Path.home() / ".config/agentes-hub/caido-orquestrador",
+                ):
+                    obsoleto.unlink(missing_ok=True)
 
-            # 4. Fechar o antigo e SÓ DEPOIS abrir o novo
-            po = fechar_antigo_e_preparar_painel(proj)
-            for obsoleto in (
-                revezar.CACHE / "retomada.json",
-                revezar.CACHE / "manual.json",
-                Path.home() / ".config/agentes-hub/caido-orquestrador",
-            ):
-                obsoleto.unlink(missing_ok=True)
+                confere_posse_trava(240)
+                inicio = lancar_claude_novo(po, destino, prompt_cli)
 
-            prompt_cli = gravar_abertura_nova_conta(
-                proj, anterior, destino, transcrito_ant, copia_emergencia, faltas_emergencia
-            )
-            inicio = lancar_claude_novo(po, destino, prompt_cli)
+                # 5. Confirmar que abriu na conta certa; se não abriu, voltar à conta e escolha anteriores
+                snap_novo, motivo_falha = confirmar_abertura(po, destino, inicio, sid_anterior)
+                if snap_novo is None:
+                    raise _FalhaAbertura(motivo_falha)
 
-            # 5. Confirmar que abriu na conta certa; se não abriu, voltar à conta e escolha anteriores
-            snap_novo, motivo_falha = confirmar_abertura(po, destino, inicio, sid_anterior)
-            if snap_novo is None:
-                restaurar_anterior(proj, anterior, texto_escolha_ant, reabrir_sessao=vivo or bool(pane))
-                revezar.evento(
-                    str(proj),
-                    "conta",
-                    f"falha ao abrir orquestrador na conta {destino} ({motivo_falha}); voltou para a conta {anterior}",
+                # 6. Gravar a escolha de forma atômica e atualizar a barra
+                conta_gravar(destino)
+                revezar.tmux(
+                    "set-option",
+                    "-t",
+                    "orq",
+                    "status-left",
+                    f"#[fg=colour16,bg=colour208,bold] ORQUESTRADOR · conta {destino} #[default] ",
                 )
+                revezar.grava(
+                    revezar.CACHE / "ultima.json",
+                    {
+                        "sid": sid_anterior or "anterior",
+                        "nova": snap_novo.get("session_id", ""),
+                        "painel": po,
+                        "hora": time.time(),
+                        "cwd": str(proj),
+                        "transcrito": transcrito_ant,
+                        "ativos": vivos,
+                    },
+                )
+                _limpar_troca_pendente()
+            except BaseException as erro:
+                em_restauracao = True
+                reabrir = vivo or bool(pane)
+                abriu_ant, cmd_manual = restaurar_anterior(proj, anterior, texto_escolha_ant, reabrir_sessao=reabrir)
+                _limpar_troca_pendente()
+                motivo_txt = erro.motivo if isinstance(erro, _FalhaAbertura) else (str(erro) or type(erro).__name__)
+                try:
+                    if not reabrir or abriu_ant:
+                        revezar.evento(
+                            str(proj),
+                            "conta",
+                            f"falha ao abrir orquestrador na conta {destino} ({motivo_txt}); voltou para a conta {anterior}",
+                        )
+                    else:
+                        revezar.evento(
+                            str(proj),
+                            "conta",
+                            f"falha ao abrir na conta {destino} ({motivo_txt}) e na conta {anterior}; NENHUM orquestrador aberto",
+                        )
+                except Exception:
+                    pass
+                if not reabrir or abriu_ant:
+                    raise ErroTroca(
+                        f"a nova sessão na conta {destino} não abriu ({motivo_txt}); voltei para a conta {anterior}"
+                    ) from None
                 raise ErroTroca(
-                    f"a nova sessão na conta {destino} não abriu ({motivo_falha}); voltei para a conta {anterior}"
-                )
+                    f"a nova sessão na conta {destino} não abriu ({motivo_txt}) e a conta {anterior} também não abriu: "
+                    f"NENHUM orquestrador está aberto. Abra manualmente em {proj}: {cmd_manual}"
+                ) from None
 
-            # 6. Gravar a escolha de forma atômica e atualizar a barra
-            conta_gravar(destino)
-            revezar.tmux(
-                "set-option",
-                "-t",
-                "orq",
-                "status-left",
-                f"#[fg=colour16,bg=colour208,bold] ORQUESTRADOR · conta {destino} #[default] ",
-            )
-            revezar.grava(
-                revezar.CACHE / "ultima.json",
-                {
-                    "sid": sid_anterior or "anterior",
-                    "nova": snap_novo.get("session_id", ""),
-                    "painel": po,
-                    "hora": time.time(),
-                    "cwd": str(proj),
-                    "transcrito": transcrito_ant,
-                    "ativos": vivos,
-                },
-            )
             modo_txt = " (emergência)" if emergencia else ""
             revezar.evento(str(proj), "conta", f"orquestrador trocado da conta {anterior} para a conta {destino}{modo_txt}")
             print(f"orq-conta: orquestrador ativo na conta {destino} ({conta_dir(destino)}){modo_txt}")
             return 0
     finally:
+        signal.signal(signal.SIGHUP, ant_hup)
+        signal.signal(signal.SIGTERM, ant_term)
         destravar_troca()
 
 

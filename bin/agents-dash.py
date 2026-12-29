@@ -136,7 +136,10 @@ def bloco_agentes(pn: dict, por_nome: dict, orq: dict, cx: dict, raiz: Path) -> 
         cards.append(Text("cota ilegível (.orq/limites.json)", style="bold red3"))
     snap_orq = por_nome.get("orquestrador") or {}
     acc_orq = str(snap_orq.get("_account_dir") or "").rstrip("/")
-    n_conta_orq = 2 if acc_orq.endswith(".claude-conta2") else (1 if acc_orq else orq_limite.conta_orquestrador(HOME))
+    if pn.get("orquestrador"):
+        n_conta_orq = orq_limite.conta_orquestrador(HOME)
+    else:
+        n_conta_orq = 2 if acc_orq.endswith(".claude-conta2") else (1 if acc_orq else orq_limite.conta_orquestrador(HOME))
     for nome, papel, tecla, chave in ((f"ORQUESTRADOR (conta {n_conta_orq})", "orquestrador", "janela à esquerda", "orquestrador"),
                                       ("CLAUDE executor", "claude", "Alt+1", "executor"),
                                       ("CLAUDE2 executor (conta 2)", "claude2", "Alt+7", "executor2")):
@@ -403,8 +406,12 @@ def coleta(sessao: str, caches: dict) -> dict:
     raiz = Path(sh("git", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir").strip().removesuffix("/.git") or cwd)
     snaps = snapshots()
     por_nome: dict = {}
+    pane_orq = (pn.get("orquestrador") or {}).get("id")
     for s in snaps:
-        por_nome.setdefault(s.get("session_name") or "", s)
+        nome = s.get("session_name") or ""
+        if nome == "orquestrador" and pane_orq and s.get("tmux_pane") != pane_orq:
+            continue
+        por_nome.setdefault(nome, s)
     orq, cx, si = dados_orq(raiz), dados_codex(raiz), dados_sistema()
     c_prs = caches.setdefault("prs", Cache(60, lambda: gh_prs_painel(str(raiz))))
     prs = c_prs.get()
