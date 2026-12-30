@@ -52,6 +52,7 @@ class Estado:
     mem_gb: float = 99.0
     fora: set[str] = field(default_factory=set)  # painel que recusou o envio nesta rodada
     paineis: set[str] = field(default_factory=set)  # agentes com o painel aberto e rodando o agente
+    reserva_orq: str = "claude"  # executor que divide a conta com o orquestrador (claude ou claude2)
 
 
 @dataclass(frozen=True)
@@ -62,9 +63,10 @@ class Envio:
     motivo: str
 
 
-def teto(ag: str) -> int:
+def teto(ag: str, est: Estado | None = None) -> int:
     """% das 5 h em que o agente para de receber."""
-    return CLAUDE_MAX if ag == "claude" else 100
+    protegido = est.reserva_orq if est is not None else orq_limite.executor_do_orquestrador()
+    return CLAUDE_MAX if ag == protegido else 100
 
 
 def sem_cota(ag: str, est: Estado) -> datetime | None:
@@ -73,7 +75,7 @@ def sem_cota(ag: str, est: Estado) -> datetime | None:
     if volta and volta > est.agora:
         return volta
     uso, volta = est.uso.get(ag, (0, est.agora))
-    return volta if uso >= teto(ag) and volta > est.agora else None
+    return volta if uso >= teto(ag, est) and volta > est.agora else None
 
 
 def sobra(ag: str, est: Estado) -> tuple[float, datetime]:
@@ -82,7 +84,7 @@ def sobra(ag: str, est: Estado) -> tuple[float, datetime]:
         return 1, est.agora
     uso, volta = est.uso[ag]
     # janela vencida ainda não começou a contar: não há nada perto de se perder
-    return uso - teto(ag), volta if volta > est.agora else est.agora + timedelta(hours=5)
+    return uso - teto(ag, est), volta if volta > est.agora else est.agora + timedelta(hours=5)
 
 
 def impedimento(p: Pedido, est: Estado) -> str:
@@ -178,13 +180,12 @@ def paineis_prontos() -> set[str]:
 def medir(orq: Path, agora: datetime) -> Estado:
     """Cotas e memória: lidas uma vez por rodada."""
     voltas = {ag: v for ag, e in orq_limite._ler(orq).items() if (v := orq_limite._dt((e or {}).get("volta")))}
-    snaps = Path.home() / ".cache/agents-dash/claude"
     codex = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
     uso = {"codex": orq_limite.uso_codex_5h(codex, agora),
            "claude": orq_limite.uso_conta1(agora),
-           "claude2": orq_limite.uso_claude_5h(snaps, Path.home() / ".claude-conta2", agora)}
+           "claude2": orq_limite.uso_conta2(agora)}
     return Estado(agora, voltas=voltas, uso={ag: u for ag, u in uso.items() if u}, mem_gb=mem_disponivel_gb(),
-                  paineis=paineis_prontos())
+                  paineis=paineis_prontos(), reserva_orq=orq_limite.executor_do_orquestrador())
 
 
 def com_tarefas(base: Estado, t: Path, fora: set[str], meu: Envio | None = None) -> Estado:

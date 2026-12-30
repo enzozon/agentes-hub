@@ -286,7 +286,7 @@ def _checa_cota(agente: str, agora: datetime) -> int:
 RESERVAS = {"codex": ("codex", "claude2", "claude"), "claude": ("claude", "claude2", "codex"),
             "claude2": ("claude2", "claude", "codex")}  # só para `agentes:` com um nome
 CRITICOS = {"claude", "claude2", "codex"}
-CLAUDE_MAX = 80  # % das 5 h da conta 1: o resto fica para o orquestrador
+CLAUDE_MAX = 80  # % das 5 h da conta do orquestrador: o resto fica para o orquestrador
 MAX_REPASSES = 2
 NIVEIS = ("leve", "medio", "pesado")
 CHAVES = {"pronta", "agentes", "critica", "commit", "frente", "depende", "autor", "nivel"}
@@ -557,11 +557,11 @@ def _evento(orq: Path, para: str, tarefa: str, tipo: str, resumo: str, de: str =
 
 
 def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, situacao, interromper, notificar, *, herda_travas=False,
-             guardar_claude=False) -> tuple[int, str]:
+             guardar_claude: bool | str = False) -> tuple[int, str]:
     """Passa <ide> de `de` (sem cota) ao próximo agente livre. Lock por tarefa: orq-wait e vigia juntos
     repassam uma vez só. enviar(ag, ide, manter) -> bool | "sem-cota"; situacao(ag) -> situacao_painel; interromper(ag); notificar(msg).
     O dono pode ter voltado a trabalhar (429 passageiro): aí a tarefa continua com ele. Sem certeza, espera.
-    guardar_claude: a conta 1 está perto do fim, o claude não recebe tarefa de outro."""
+    guardar_claude: a conta do orquestrador está perto do fim; o executor dela (claude ou claude2) não recebe tarefa de outro."""
     t = orq / "tarefas"
     t.mkdir(parents=True, exist_ok=True)
     with (t / f"{ide}.envio.lock").open("a+", encoding="utf-8") as lk:
@@ -596,7 +596,8 @@ def repassar(orq: Path, ide: str, de: str, autor: str, agora: datetime, enviar, 
         estado = _ler(orq)
         pedido_lido = pedido_da_tarefa(t, ide)
         autores = pedido_lido.autor | {x.strip() for x in autor.split(",")}
-        exc = set(autores) | _ocupados(t, ide) | ({"claude"} - {de} if guardar_claude else set())
+        protegido = ("claude" if guardar_claude is True else guardar_claude) if guardar_claude else ""
+        exc = set(autores) | _ocupados(t, ide) | ({protegido} - {de} if protegido else set())
         ordem = (de, *(ag for ag in pedido_lido.candidatos() if ag != de))  # cota de volta: continua quem já estava nela
         if repasses >= MAX_REPASSES and proximo_livre(estado, agora, set(), (de,)) is None:
             limite.touch()
@@ -712,8 +713,160 @@ def avisa_telegram(orq: Path, msg: str) -> None:
     subprocess.run([str(BIN / "orq-revezar"), "avisa-telegram", msg], cwd=orq.resolve().parent, capture_output=True)
 
 
+def conta_do_arquivo(home: Path | None = None) -> int:
+    """Conta escolhida e persistida em ~/.config/agentes-hub/conta-orquestrador (1 ou 2)."""
+    casa = home or Path.home()
+    r = subprocess.run(
+        ["bash", "-c", f'. "{BIN}/orq-lib.sh" && orq_conta_atual'],
+        env={**os.environ, "HOME": str(casa)},
+        capture_output=True,
+        text=True,
+    )
+    return 2 if r.returncode == 0 and r.stdout.strip() == "2" else 1
+
+
+def _conta_por_pasta(account_dir: str | None, casa: Path) -> int:
+    raw = str(account_dir or "").rstrip("/")
+    if not raw:
+        return 1
+    if raw.endswith("/.claude-conta2") or os.path.realpath(raw) == os.path.realpath(casa / ".claude-conta2"):
+        return 2
+    return 1
+
+
+def _painel_orquestrador_tmux(casa: Path) -> tuple[str, str, str] | None:
+    env = {**os.environ, "HOME": str(casa)}
+    for args in (
+        ["list-panes", "-s", "-t", "orq", "-F", "#{pane_id}\t#{@role}\t#{pane_current_command}\t#{pane_pid}"],
+        ["list-panes", "-a", "-F", "#{pane_id}\t#{@role}\t#{pane_current_command}\t#{pane_pid}"],
+    ):
+        try:
+            r = subprocess.run(["tmux", *args], env=env, capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if r.returncode != 0:
+            continue
+        for ln in r.stdout.splitlines():
+            partes = ln.split("\t")
+            if len(partes) == 4 and partes[1] == "orquestrador" and partes[0]:
+                return partes[0], partes[2], partes[3]
+    return None
+
+
+def _claude_pid_no_painel(cmd: str, pane_pid: str) -> int | None:
+    if not pane_pid.isdigit():
+        return None
+    try:
+        r = subprocess.run(["pgrep", "-P", pane_pid, "-x", "claude"], capture_output=True, text=True, timeout=5)
+        if r.returncode == 0:
+            for tok in r.stdout.split():
+                if tok.isdigit():
+                    return int(tok)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    if "claude" in cmd.lower():
+        return int(pane_pid)
+    return None
+
+
+def _snapshot_painel(casa: Path, pane_id: str, min_ts: float) -> dict | None:
+    snaps = casa / ".cache/agents-dash/claude"
+    if not snaps.is_dir():
+        return None
+    melhor: dict | None = None
+    melhor_ts = -1.0
+    for arq in snaps.glob("*.json"):
+        try:
+            d = json.loads(arq.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(d, dict) or d.get("tmux_pane") != pane_id:
+            continue
+        try:
+            ts = float(d.get("_written_at") or arq.stat().st_mtime)
+        except (OSError, TypeError, ValueError):
+            continue
+        if ts < min_ts:
+            continue
+        if ts > melhor_ts:
+            melhor = d
+            melhor_ts = ts
+    return melhor
+
+
+def _proc_inicio_epoch(pid: int) -> float | None:
+    try:
+        btime = next(
+            int(ln.split()[1])
+            for ln in Path("/proc/stat").read_text(encoding="utf-8").splitlines()
+            if ln.startswith("btime ")
+        )
+        stat_txt = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+        ticks = int(stat_txt[stat_txt.rfind(")") + 2 :].split()[19])
+        return btime + ticks / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError, StopIteration):
+        return None
+
+
+def estado_painel_orquestrador(
+    home: Path | None = None,
+    *,
+    aceitar_morto_sem_arquivo: bool = False,
+) -> tuple[int, bool, str]:
+    """Devolve (conta, vivo, fonte) dando prioridade ao processo aberto (_account_dir do painel)."""
+    casa = home or Path.home()
+    painel = _painel_orquestrador_tmux(casa)
+    vivo = False
+    if painel:
+        pane_id, cmd, pane_pid = painel
+        claude_pid = _claude_pid_no_painel(cmd, pane_pid)
+        vivo = claude_pid is not None
+        min_ts = 0.0
+        if claude_pid is not None:
+            inicio = _proc_inicio_epoch(claude_pid)
+            min_ts = (inicio - 0.5) if inicio is not None else 0.0
+            pend = casa / ".config/agentes-hub/troca-pendente"
+            if pend.is_file():
+                try:
+                    dp = json.loads(pend.read_text(encoding="utf-8"))
+                    if isinstance(dp, dict) and isinstance(dp.get("ts"), int | float):
+                        min_ts = max(min_ts, float(dp["ts"]))
+                except (OSError, ValueError):
+                    pass
+        snap = _snapshot_painel(casa, pane_id, min_ts if vivo else 0.0)
+        if snap and snap.get("_account_dir"):
+            conta_snap = _conta_por_pasta(str(snap["_account_dir"]), casa)
+            if vivo:
+                return conta_snap, True, "processo"
+            if aceitar_morto_sem_arquivo and not (casa / ".config/agentes-hub/conta-orquestrador").is_file():
+                return conta_snap, False, "snapshot_painel"
+    return conta_do_arquivo(casa), vivo, "arquivo"
+
+
+def conta_orquestrador(home: Path | None = None) -> int:
+    """Conta do orquestrador (1 ou 2): processo aberto pelo painel; sem processo, arquivo de escolha."""
+    return estado_painel_orquestrador(home)[0]
+
+
+def executor_do_orquestrador(conta: int | None = None) -> str:
+    """Executor que divide a conta com o orquestrador: claude (conta 1) ou claude2 (conta 2)."""
+    c = conta if conta is not None else conta_orquestrador()
+    return "claude2" if c == 2 else "claude"
+
+
 def uso_conta1(agora: datetime) -> tuple[float, datetime] | None:
     return uso_claude_5h(Path.home() / ".cache/agents-dash/claude", Path.home() / ".claude", agora)
+
+
+def uso_conta2(agora: datetime) -> tuple[float, datetime] | None:
+    return uso_claude_5h(Path.home() / ".cache/agents-dash/claude", Path.home() / ".claude-conta2", agora)
+
+
+def guardar_executor_orquestrador(agora: datetime) -> str | bool:
+    """Devolve o executor ('claude' ou 'claude2') a proteger acima de CLAUDE_MAX, ou False."""
+    conta = conta_orquestrador()
+    uso = uso_conta2(agora) if conta == 2 else uso_conta1(agora)
+    return executor_do_orquestrador(conta) if (uso or (0,))[0] >= CLAUDE_MAX else False
 
 
 def _repassar_cli(orq: Path, argv: list[str], agora: datetime) -> int:
@@ -760,7 +913,7 @@ def _repassar_cli(orq: Path, argv: list[str], agora: datetime) -> int:
         print(f"id inválido '{argv[1]}'", file=sys.stderr)
         return 2
     cod, saida = repassar(orq, argv[1], opt("--de"), opt("--autor"), agora, enviar, situacao, interromper, notificar, herda_travas=True,
-                          guardar_claude=(uso_conta1(agora) or (0,))[0] >= CLAUDE_MAX)
+                          guardar_claude=guardar_executor_orquestrador(agora))
     if avisos and (cod == 4 or (cod == 0 and saida != opt("--de"))):
         avisa_telegram(orq, avisos[-1])
     if saida:
@@ -789,6 +942,12 @@ def _main(argv: list[str]) -> int:
         return 0
     if cmd == "nivel" and len(argv) >= 2:
         print(nivel_do_pedido(Path(argv[1]).read_text(encoding="utf-8", errors="replace")))
+        return 0
+    if cmd == "conta-orq":
+        conta, vivo, fonte = estado_painel_orquestrador(
+            aceitar_morto_sem_arquivo="--aceitar-morto-sem-arquivo" in argv
+        )
+        print(f"{conta}\t{1 if vivo else 0}\t{fonte}")
         return 0
     if cmd == "publicado" and len(argv) >= 2:
         pedido = Path(argv[1])  # caminho do pedido sem extensão

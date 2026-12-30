@@ -4,7 +4,7 @@
 set -euo pipefail
 HUB="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"
-unset TMUX
+unset TMUX TMUX_PANE
 export TMUX_TMPDIR="$T"
 trap 'tmux kill-server 2>/dev/null || true; rm -rf "$T"' EXIT
 fail() { echo "FALHOU: $*" >&2; exit 1; }
