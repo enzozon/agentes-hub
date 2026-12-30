@@ -22,6 +22,13 @@ from conftest import RAIZ, agents_dash, render_texto
 AGORA = datetime(2026, 12, 29, 11, 0).astimezone()
 
 
+@pytest.fixture(autouse=True)
+def _encerra_claudes_falsos(tmp_path):
+    """No CI, o `claude` falso que sobra vira filho do PID 1 e engana os testes do orq-revezar."""
+    yield
+    subprocess.run(["pkill", "-KILL", "-f", f"{tmp_path}/"], check=False)
+
+
 def _bash_lib(home: Path, cmd: str) -> subprocess.CompletedProcess[str]:
     env = {**os.environ, "HOME": str(home), "PATH": "/usr/bin:/bin"}
     for k in ("CLAUDE_CONFIG_DIR", "TMUX", "TMUX_PANE", "ORQ_SESSION"):
