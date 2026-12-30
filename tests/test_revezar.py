@@ -16,7 +16,7 @@ case "$1" in
   list-panes)
     if [[ "$2" == -a ]]; then printf '%%1\\torquestrador\\n'; else echo dia; fi ;;
   display-message)
-    echo "${FAKE_COMANDO:-claude} ${FAKE_PID:-1}" ;;
+    echo "${FAKE_COMANDO:-claude} ${FAKE_PID:-999999999}" ;;
   capture-pane) cat "$FAKE_TELA"; if [ -f "$FAKE_TELA.2" ]; then cp "$FAKE_TELA.2" "$FAKE_TELA"; rm "$FAKE_TELA.2"; fi ;;
   send-keys) shift; printf '%s\\n' "$*" >> "$FAKE_LOG"
     case "$*" in
