@@ -191,3 +191,121 @@ orq_troca_conta_destravar() { # orq_troca_conta_destravar [pid_dono=$$]
     fi
   ) 9>>"$dir/.troca-conta.mutex"
 }
+_orq_agora_ms() { # relógio em ms para esperas curtas sem depender de locale
+  local t="${EPOCHREALTIME:-}" s us
+  if [[ "$t" == *[.,]* ]]; then
+    s="${t%%[.,]*}"; us="${t#*[.,]}000000"
+    echo $(( 10#$s * 1000 + 10#${us:0:3} ))
+  else
+    echo $(( ${EPOCHSECONDS:-$(date +%s)} * 1000 ))
+  fi
+}
+_orq_proc_vivo_mesmo() { # <pid> <inicio> -> 0 se vivo (não-zumbi) com o mesmo starttime; 1 caso contrário
+  local pid="$1" ini="$2" info="" estado="" atual=""
+  [[ "$pid" =~ ^[0-9]+$ ]] && [ -n "$ini" ] || return 1
+  [ -r "/proc/$pid/stat" ] && kill -0 "$pid" 2>/dev/null || return 1
+  info="$(sed 's/^.*)//' "/proc/$pid/stat" 2>/dev/null | awk '{print $1, $20}' || true)"
+  estado="${info%% *}"
+  atual="${info#* }"
+  [ "$estado" = "$info" ] && atual=""
+  [ -n "$estado" ] && [ "$estado" != Z ] && [ "$estado" != X ] || return 1
+  [ -n "$atual" ] && [ "$atual" = "$ini" ]
+}
+orq_garantir_claude_encerrado() { # [pid:inicio ...] — garante saída do Claude antigo (memória + troca-pendente) antes de reabrir
+  local pend arg pid ini item prazo_ms confirma_ms ainda_vivo
+  local -a pares=() vivos=() restantes=()
+  local -A visto=()
+  for arg in "$@"; do
+    pid="${arg%%:*}"
+    ini="${arg#*:}"
+    if [[ "$pid" =~ ^[0-9]+$ ]] && [ -n "$ini" ] && [ "$ini" != "$arg" ] && [ -z "${visto[$pid:$ini]:-}" ]; then
+      visto["$pid:$ini"]=1
+      pares+=("$pid:$ini")
+    fi
+  done
+  pend="$(orq_troca_pendente_arq)"
+  if [ -f "$pend" ] && [ ! -d "$pend" ]; then
+    while IFS=' ' read -r pid ini; do
+      if [[ "$pid" =~ ^[0-9]+$ ]] && [ -n "$ini" ] && [ -z "${visto[$pid:$ini]:-}" ]; then
+        visto["$pid:$ini"]=1
+        pares+=("$pid:$ini")
+      fi
+    done < <(python3 -I -c '
+import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    sys.exit(0)
+if not isinstance(d, dict):
+    sys.exit(0)
+for item in d.get("claude_antigos") or []:
+    if isinstance(item, dict):
+        p, i = item.get("pid"), item.get("inicio")
+        if isinstance(p, int) and not isinstance(p, bool) and p > 0 and i is not None and str(i).isdigit():
+            print(f"{p} {i}")
+' "$pend" 2>/dev/null || true)
+  fi
+  for item in "${pares[@]+"${pares[@]}"}"; do
+    pid="${item%%:*}"; ini="${item#*:}"
+    if _orq_proc_vivo_mesmo "$pid" "$ini"; then
+      vivos+=("$item")
+    fi
+  done
+  [ "${#vivos[@]}" -gt 0 ] || return 0
+
+  for item in "${vivos[@]}"; do
+    pid="${item%%:*}"
+    kill -TERM "$pid" 2>/dev/null || true
+  done
+
+  prazo_ms=$(( $(_orq_agora_ms) + ${ORQ_CLAUDE_SAIR_TIMEOUT_MS:-2500} ))
+  while [ "$(_orq_agora_ms)" -lt "$prazo_ms" ]; do
+    ainda_vivo=""
+    for item in "${vivos[@]}"; do
+      pid="${item%%:*}"; ini="${item#*:}"
+      if _orq_proc_vivo_mesmo "$pid" "$ini"; then
+        ainda_vivo=1
+        break
+      fi
+    done
+    [ -n "$ainda_vivo" ] || return 0
+    sleep 0.05
+  done
+
+  restantes=()
+  for item in "${vivos[@]}"; do
+    pid="${item%%:*}"; ini="${item#*:}"
+    if _orq_proc_vivo_mesmo "$pid" "$ini"; then
+      kill -KILL "$pid" 2>/dev/null || true
+      restantes+=("$item")
+    fi
+  done
+  [ "${#restantes[@]}" -gt 0 ] || return 0
+
+  confirma_ms=$(( $(_orq_agora_ms) + ${ORQ_CLAUDE_KILL_CONFIRMA_MS:-1000} ))
+  while [ "$(_orq_agora_ms)" -lt "$confirma_ms" ]; do
+    ainda_vivo=""
+    for item in "${restantes[@]}"; do
+      pid="${item%%:*}"; ini="${item#*:}"
+      if _orq_proc_vivo_mesmo "$pid" "$ini"; then
+        ainda_vivo=1
+        break
+      fi
+    done
+    [ -n "$ainda_vivo" ] || return 0
+    sleep 0.05
+  done
+
+  local -a presos=()
+  for item in "${restantes[@]}"; do
+    pid="${item%%:*}"; ini="${item#*:}"
+    if _orq_proc_vivo_mesmo "$pid" "$ini"; then
+      presos+=("$pid")
+    fi
+  done
+  if [ "${#presos[@]}" -gt 0 ]; then
+    echo "orq: processo antigo do orquestrador (pid ${presos[*]}) não encerrou após SIGKILL; não abri outro" >&2
+    return 1
+  fi
+  return 0
+}

@@ -1642,3 +1642,311 @@ def test_tmux_dev_envia_unset_claude_config_dir_com_servidor_sujo(tmp_path):
     finally:
         _fecha_tmux(bin_, env)
 
+
+# ---------------------------------------------------------------- regressão t145d (achados 1, 2 e 3)
+
+
+def _orqs_vivos_no_proc(bin_: Path) -> list[int]:
+    alvo = str(bin_ / "claude").encode()
+    pids: list[int] = []
+    for cmd_arq in Path("/proc").glob("[0-9]*/cmdline"):
+        try:
+            partes = cmd_arq.read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if len(partes) > 2 and partes[1] == alvo and b"orquestrador" in b" ".join(partes):
+            pids.append(int(cmd_arq.parent.name))
+    return pids
+
+
+def _prepara_claude_lento(bin_: Path, modo: str) -> None:
+    f = bin_ / "claude"
+    txt = f.read_text()
+    if modo == "2s":
+        txt = txt.replace("limpa() {", 'limpa() {\n  trap "" TERM HUP INT\n  touch "$TESTE_DIR/fechando"\n  sleep 2')
+    elif modo == "6s":
+        txt = txt.replace("limpa() {", 'limpa() {\n  trap "" TERM HUP INT\n  touch "$TESTE_DIR/fechando"\n  sleep 6')
+    elif modo == "ignora_sigterm":
+        txt = txt.replace("trap limpa TERM INT HUP", 'trap "" TERM HUP\ntrap limpa INT')
+        txt = txt.rstrip() + "\nwhile true; do sleep 0.2; done\n"
+    else:
+        raise ValueError(modo)
+    f.write_text(txt)
+
+
+def _espera_pane_morto(bin_: Path, env: dict[str, str], timeout_s: float = 10.0) -> None:
+    prazo = time.monotonic() + timeout_s
+    while time.monotonic() < prazo:
+        out = subprocess.run(
+            [str(bin_ / "tmux"), "display-message", "-p", "-t", "orq", "#{pane_dead}"],
+            env=env,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        if out == "1":
+            return
+        time.sleep(0.02)
+    raise AssertionError("painel orq não ficou morto dentro do prazo")
+
+
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
+@pytest.mark.parametrize("modo", ["2s", "6s", "ignora_sigterm"])
+def test_interrupcao_por_sinal_durante_fechamento_espera_ou_mata_claude_antigo(tmp_path, sig, modo):
+    home, proj, bin_, teste_dir, _, env = _ambiente_troca(tmp_path)
+    try:
+        _prepara_claude_lento(bin_, modo)
+        _abre_dev_inicial(proj, teste_dir, env)
+        q = subprocess.Popen(
+            [str(RAIZ / "bin/orq-conta"), "2"],
+            cwd=proj,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        _espera_pane_morto(bin_, env)
+        time.sleep(0.1)
+        q.send_signal(sig)
+
+        max_vivos = 0
+        while q.poll() is None:
+            max_vivos = max(max_vivos, len(_orqs_vivos_no_proc(bin_)))
+            time.sleep(0.03)
+        _, err = q.communicate(timeout=20)
+        max_vivos = max(max_vivos, len(_orqs_vivos_no_proc(bin_)))
+
+        assert q.returncode != 0
+        assert "Traceback" not in err
+        assert "voltei para a conta 1" in err
+        assert max_vivos <= 1, f"dois orquestradores vivos ao mesmo tempo ({max_vivos})"
+        assert not (teste_dir / "sobreposicao.log").exists()
+        assert len(_orqs_vivos_no_proc(bin_)) == 1
+        assert (teste_dir / "orq-ativo-pid").exists()
+        assert _chamadas_orq(teste_dir)[-1].startswith(f"{home}/.claude\t")
+    finally:
+        _fecha_tmux(bin_, env)
+
+
+@pytest.mark.parametrize("consumidor", ["dev", "vigia", "orq_conta_2"])
+@pytest.mark.parametrize("modo", ["2s", "6s", "ignora_sigterm"])
+def test_sigkill_durante_fechamento_dev_vigia_e_novo_orq_conta_esperam_claude_antigo(tmp_path, consumidor, modo):
+    home, proj, bin_, teste_dir, _, env = _ambiente_troca(tmp_path)
+    try:
+        _prepara_claude_lento(bin_, modo)
+        _abre_dev_inicial(proj, teste_dir, env)
+        q = subprocess.Popen(
+            [str(RAIZ / "bin/orq-conta"), "2"],
+            cwd=proj,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        _espera_pane_morto(bin_, env)
+        time.sleep(0.1)
+        q.kill()
+        q.wait(timeout=10)
+
+        max_vivos = 0
+        if consumidor == "dev":
+            proc = subprocess.Popen([str(RAIZ / "bin/dev"), str(proj)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            while proc.poll() is None:
+                max_vivos = max(max_vivos, len(_orqs_vivos_no_proc(bin_)))
+                time.sleep(0.03)
+            out, err = proc.communicate(timeout=20)
+            assert proc.returncode == 0, out + err
+        elif consumidor == "vigia":
+            for _ in range(2):
+                proc = subprocess.Popen([str(RAIZ / "bin/agentes-vigia")], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                while proc.poll() is None:
+                    max_vivos = max(max_vivos, len(_orqs_vivos_no_proc(bin_)))
+                    time.sleep(0.03)
+                out, err = proc.communicate(timeout=20)
+                assert proc.returncode == 0, out + err
+        else:
+            proc = subprocess.Popen(
+                [str(RAIZ / "bin/orq-conta"), "2"],
+                cwd=proj,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            while proc.poll() is None:
+                max_vivos = max(max_vivos, len(_orqs_vivos_no_proc(bin_)))
+                time.sleep(0.03)
+            out, err = proc.communicate(timeout=20)
+            assert proc.returncode == 0, out + err
+
+        for _ in range(40):
+            vivos = _orqs_vivos_no_proc(bin_)
+            max_vivos = max(max_vivos, len(vivos))
+            if len(vivos) == 1 and (teste_dir / "orq-ativo-pid").exists():
+                break
+            time.sleep(0.1)
+
+        assert max_vivos <= 1, f"dois orquestradores vivos ao mesmo tempo ({max_vivos})"
+        assert not (teste_dir / "sobreposicao.log").exists()
+        assert len(_orqs_vivos_no_proc(bin_)) == 1
+        assert (teste_dir / "orq-ativo-pid").exists()
+        esperado_dir = f"{home}/.claude-conta2\t" if consumidor == "orq_conta_2" else f"{home}/.claude\t"
+        assert _chamadas_orq(teste_dir)[-1].startswith(esperado_dir)
+    finally:
+        _fecha_tmux(bin_, env)
+
+
+def test_segundo_sigint_nao_interrompe_volta_e_informa_o_que_ficou_aberto(tmp_path):
+    # 1) Dois Ctrl-C (via grupo de processo) durante a volta não interrompem a restauração
+    home, proj, bin_, teste_dir, _, env = _ambiente_troca(tmp_path)
+    try:
+        _prepara_claude_lento(bin_, "2s")
+        f = bin_ / "claude"
+        f.write_text(
+            f.read_text().replace("# Grava snapshot real", '[ "$NOME_CONTA" = conta2 ] && sleep 2\n# Grava snapshot real')
+        )
+        _abre_dev_inicial(proj, teste_dir, env)
+        q = subprocess.Popen(
+            [str(RAIZ / "bin/orq-conta"), "2"],
+            cwd=proj,
+            env={**env, "ORQ_CONTA_TIMEOUT_ABRIR": "10"},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        _espera_pane_morto(bin_, env)
+        time.sleep(0.1)
+        os.killpg(q.pid, signal.SIGINT)
+        time.sleep(0.2)
+        if q.poll() is None:
+            os.killpg(q.pid, signal.SIGINT)
+        _, err = q.communicate(timeout=20)
+        assert q.returncode == 1
+        assert "Traceback" not in err
+        assert "voltei para a conta 1" in err
+        assert not (home / ".config/agentes-hub/troca-conta.lock").exists()
+        assert not (home / ".config/agentes-hub/troca-pendente").exists()
+        assert len(_orqs_vivos_no_proc(bin_)) == 1
+        assert _chamadas_orq(teste_dir)[-1].startswith(f"{home}/.claude\t")
+    finally:
+        _fecha_tmux(bin_, env)
+
+    # 2) Dois Ctrl-C ainda antes de fechar avisam que o orquestrador segue na conta anterior
+    home2, proj2, bin2, teste_dir2, _, env2 = _ambiente_troca(tmp_path / "antes")
+    try:
+        f2 = bin2 / "claude"
+        f2.write_text(
+            f2.read_text().replace(
+                'cod="${linha##*Código }"',
+                'sleep 1.5\n    cod="${linha##*Código }"',
+            )
+        )
+        _abre_dev_inicial(proj2, teste_dir2, env2)
+        q2 = subprocess.Popen(
+            [str(RAIZ / "bin/orq-conta"), "2"],
+            cwd=proj2,
+            env=env2,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        for _ in range(100):
+            if (teste_dir2 / "stdin-conta1.log").exists():
+                break
+            time.sleep(0.05)
+        os.killpg(q2.pid, signal.SIGINT)
+        time.sleep(0.05)
+        if q2.poll() is None:
+            os.killpg(q2.pid, signal.SIGINT)
+        _, err2 = q2.communicate(timeout=15)
+        assert q2.returncode == 1
+        assert "Traceback" not in err2
+        assert "orquestrador segue na conta 1" in err2
+        assert len(_orqs_vivos_no_proc(bin2)) == 1
+    finally:
+        _fecha_tmux(bin2, env2)
+
+
+def test_orq_garantir_claude_encerrado_ignora_pid_reutilizado_e_bloqueia_se_nao_sair(tmp_path):
+    home, proj, bin_, teste_dir, _, env = _ambiente_troca(tmp_path)
+    vitima = subprocess.Popen(["sleep", "30"])
+    teimoso = subprocess.Popen(["bash", "-c", 'trap "" TERM; while true; do sleep 0.2; done'])
+    try:
+        pend = home / ".config/agentes-hub/troca-pendente"
+        # 1) PID reutilizado (starttime diferente) não é morto e não atrasa
+        pend.write_text(json.dumps({"anterior": 1, "destino": 2, "claude_antigos": [{"pid": vitima.pid, "inicio": "999999999"}]}))
+        r_reuso = subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", f'. "{RAIZ}/bin/orq-lib.sh"; orq_garantir_claude_encerrado'],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        assert r_reuso.returncode == 0
+        assert vitima.poll() is None
+
+        # 2) Processo que não sai nem após SIGKILL: função única, dev, agentes-vigia e orq-conta avisam e NÃO abrem outro
+        _abre_dev_inicial(proj, teste_dir, env)
+        pane_id = subprocess.run(
+            [str(bin_ / "tmux"), "display-message", "-p", "-t", "orq", "#{pane_id}"],
+            env=env, capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        pane_pid = subprocess.run(
+            [str(bin_ / "tmux"), "display-message", "-p", "-t", "orq", "#{pane_pid}"],
+            env=env, capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        subprocess.run([str(bin_ / "tmux"), "set-option", "-p", "-t", pane_id, "remain-on-exit", "on"], env=env, check=True)
+        subprocess.run(["pkill", "-KILL", "-P", pane_pid], check=False)
+        os.kill(int(pane_pid), signal.SIGKILL)
+        _espera_pane_morto(bin_, env)
+        (teste_dir / "orq-ativo-pid").unlink(missing_ok=True)
+        n_antes = len(_chamadas_orq(teste_dir))
+
+        stat_txt = Path(f"/proc/{teimoso.pid}/stat").read_text(encoding="utf-8", errors="replace")
+        ini_teimoso = stat_txt[stat_txt.rfind(")") + 2 :].split()[19]
+        pend.write_text(json.dumps({"anterior": 1, "destino": 2, "claude_antigos": [{"pid": teimoso.pid, "inicio": ini_teimoso}]}))
+        (home / ".config/agentes-hub/caido-orquestrador").write_text("1\n")
+
+        bash_env = tmp_path / "ignora-kill.sh"
+        bash_env.write_text(
+            f"""kill() {{
+  if [ "${{1:-}}" = "-KILL" ] && [ "${{2:-}}" = "{teimoso.pid}" ]; then
+    return 0
+  fi
+  builtin kill "$@"
+}}
+"""
+        )
+        env_teimoso = {
+            **env,
+            "BASH_ENV": str(bash_env),
+            "ORQ_CLAUDE_SAIR_TIMEOUT_MS": "200",
+            "ORQ_CLAUDE_KILL_CONFIRMA_MS": "200",
+        }
+
+        r_lib = subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", f'. "{RAIZ}/bin/orq-lib.sh"; orq_garantir_claude_encerrado'],
+            env=env_teimoso, capture_output=True, text=True, timeout=5,
+        )
+        assert r_lib.returncode != 0 and "não encerrou" in r_lib.stderr
+
+        r_dev = subprocess.run([str(RAIZ / "bin/dev"), str(proj)], env=env_teimoso, capture_output=True, text=True, timeout=10)
+        assert r_dev.returncode != 0 and "não encerrou" in r_dev.stderr
+        assert len(_chamadas_orq(teste_dir)) == n_antes
+
+        r_vigia = subprocess.run([str(RAIZ / "bin/agentes-vigia")], env=env_teimoso, capture_output=True, text=True, timeout=10)
+        assert r_vigia.returncode == 0
+        assert len(_chamadas_orq(teste_dir)) == n_antes
+        assert "não encerrou" in (home / ".local/state/agentes-hub/erros.jsonl").read_text()
+
+        r_conta = _roda_orq_conta(env_teimoso, "2", cwd=proj)
+        assert r_conta.returncode != 0 and "não encerrou" in r_conta.stderr
+        assert len(_chamadas_orq(teste_dir)) == n_antes
+    finally:
+        for p in (vitima, teimoso):
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+        _fecha_tmux(bin_, env)
+

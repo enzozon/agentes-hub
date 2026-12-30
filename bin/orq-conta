@@ -159,18 +159,143 @@ def _ler_troca_pendente() -> dict | None:
         return {}
 
 
-def _gravar_troca_pendente(anterior: int, destino: int, pane: str | None) -> None:
+def _proc_inicio_ticks(pid: int) -> str | None:
+    try:
+        stat_txt = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+        return stat_txt[stat_txt.rfind(")") + 2 :].split()[19]
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _carregar_claudes_pendente(pend: dict | None) -> list[dict]:
+    if not isinstance(pend, dict):
+        return []
+    out: list[dict] = []
+    vistos: set[tuple[int, str]] = set()
+    for item in pend.get("claude_antigos") or []:
+        if not isinstance(item, dict):
+            continue
+        pid = item.get("pid")
+        ini = item.get("inicio")
+        if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 and ini is not None and str(ini).isdigit():
+            ini_s = str(ini)
+            if (pid, ini_s) not in vistos:
+                vistos.add((pid, ini_s))
+                out.append({"pid": pid, "inicio": ini_s})
+    return out
+
+
+def _adicionar_claudes_em_memoria(pids: list[int], claudes_em_memoria: list[dict] | None) -> list[dict]:
+    novos: list[dict] = []
+    vistos = {
+        (c["pid"], str(c["inicio"]))
+        for c in (claudes_em_memoria or [])
+        if isinstance(c.get("pid"), int) and c.get("inicio")
+    }
+    for pid in pids:
+        ini = _proc_inicio_ticks(pid)
+        if not ini or (pid, ini) in vistos:
+            continue
+        vistos.add((pid, ini))
+        item = {"pid": pid, "inicio": ini}
+        novos.append(item)
+        if claudes_em_memoria is not None:
+            claudes_em_memoria.append(item)
+    return novos
+
+
+def _coletar_claudes_em_paineis(claudes_em_memoria: list[dict]) -> None:
+    for p in paineis_orquestrador():
+        info = (revezar.tmux("display-message", "-p", "-t", p, "#{pane_pid}\t#{pane_current_command}\t#{pane_dead}") or "").strip()
+        partes = info.split("\t")
+        pid_str = partes[0] if len(partes) > 0 else ""
+        cmd = partes[1] if len(partes) > 1 else ""
+        pane_morto = (partes[2] if len(partes) > 2 else "") == "1"
+        if pane_morto or not pid_str.isdigit():
+            continue
+        pane_pid_int = int(pid_str)
+        try:
+            proc_nome = Path(f"/proc/{pane_pid_int}/comm").read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            proc_nome = Path(cmd).name
+        eh_shell = proc_nome in {"bash", "zsh", "sh", "dash", "fish"}
+        alvos = _filhos(pane_pid_int) if eh_shell else [pane_pid_int]
+        _adicionar_claudes_em_memoria(alvos, claudes_em_memoria)
+
+
+def _registrar_claudes_pendentes(pids: list[int], claudes_em_memoria: list[dict] | None) -> None:
+    novos = _adicionar_claudes_em_memoria(pids, claudes_em_memoria)
+    if not novos:
+        return
+    arq = _troca_pendente_arq()
+    if not arq.is_file():
+        return
+    try:
+        dados = json.loads(arq.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(dados, dict):
+        return
+    lista = _carregar_claudes_pendente(dados)
+    existentes = {(x["pid"], x["inicio"]) for x in lista}
+    mudou = False
+    for item in novos:
+        if (item["pid"], item["inicio"]) not in existentes:
+            lista.append(item)
+            existentes.add((item["pid"], item["inicio"]))
+            mudou = True
+    if not mudou:
+        return
+    dados["claude_antigos"] = lista
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile("w", dir=arq.parent, prefix=".troca-pendente.", delete=False, encoding="utf-8") as tmp:
+            tmp_path = Path(tmp.name)
+            json.dump(dados, tmp)
+        tmp_path.replace(arq)
+    except OSError:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+
+def _garantir_claudes_encerrados(claudes_em_memoria: list[dict] | None = None) -> None:
+    args = [
+        f"{item['pid']}:{item['inicio']}"
+        for item in (claudes_em_memoria or [])
+        if isinstance(item.get("pid"), int) and item.get("inicio")
+    ]
+    cmd = "orq_garantir_claude_encerrado" + (
+        (" " + " ".join(shlex.quote(a) for a in args)) if args else ""
+    )
+    r = _bash_lib(cmd)
+    if r.returncode != 0:
+        msg = r.stderr.strip() or "processo antigo do orquestrador não encerrou; não abri outro"
+        raise ErroTroca(msg)
+
+
+def _gravar_troca_pendente(
+    anterior: int,
+    destino: int,
+    pane: str | None,
+    claudes_em_memoria: list[dict] | None = None,
+) -> None:
     arq = _troca_pendente_arq()
     tmp_path: Path | None = None
     try:
         arq.parent.mkdir(parents=True, exist_ok=True)
-        dados = {
+        dados: dict = {
             "pid": os.getpid(),
             "anterior": anterior,
             "destino": destino,
             "painel": pane or "",
             "ts": time.time(),
         }
+        if claudes_em_memoria:
+            dados["claude_antigos"] = [
+                {"pid": c["pid"], "inicio": str(c["inicio"])}
+                for c in claudes_em_memoria
+                if isinstance(c.get("pid"), int) and c.get("inicio")
+            ]
         with tempfile.NamedTemporaryFile("w", dir=arq.parent, prefix=".troca-pendente.", delete=False, encoding="utf-8") as tmp:
             tmp_path = Path(tmp.name)
             json.dump(dados, tmp)
@@ -623,7 +748,13 @@ def _filhos(pid: int) -> list[int]:
     return [int(x) for x in r.stdout.split() if x.isdigit()]
 
 
-def _encerra_painel(pane: str, *, matar_painel: bool, proj: Path | None = None) -> None:
+def _encerra_painel(
+    pane: str,
+    *,
+    matar_painel: bool,
+    proj: Path | None = None,
+    claudes_em_memoria: list[dict] | None = None,
+) -> None:
     """Encerra o shell antes (ou o Claude direto) sem deixar o shell relançar via `||`."""
     info = (revezar.tmux("display-message", "-p", "-t", pane, "#{pane_pid}\t#{pane_current_command}\t#{pane_dead}") or "").strip()
     partes = info.split("\t")
@@ -638,32 +769,23 @@ def _encerra_painel(pane: str, *, matar_painel: bool, proj: Path | None = None) 
         except OSError:
             proc_nome = Path(cmd).name
         eh_shell = proc_nome in {"bash", "zsh", "sh", "dash", "fish"}
+        alvos = _filhos(pane_pid_int) if eh_shell else [pane_pid_int]
+        # Guarda PID e hora de início em memória e em troca-pendente ANTES de matar o shell
+        _registrar_claudes_pendentes(alvos, claudes_em_memoria)
         if eh_shell:
             marcou_remain = revezar.tmux("set-option", "-p", "-t", pane, "remain-on-exit", "on") is not None
-            alvos = _filhos(pane_pid_int)
             # Mata o shell antes do filho para que exit != 0 do Claude nunca dispare `|| claude ...`
             try:
                 os.kill(pane_pid_int, signal.SIGKILL)
             except OSError:
                 pass
-        else:
-            alvos = [pane_pid_int]
         for pid in alvos:
             try:
                 os.kill(pid, signal.SIGTERM)
             except OSError:
                 pass
-        prazo = time.monotonic() + 2.5
-        while time.monotonic() < prazo:
-            vivos = [p for p in alvos if Path(f"/proc/{p}").exists()]
-            if not vivos and (eh_shell or not revezar.claude_vivo(pane)):
-                break
-            time.sleep(0.05)
-        for pid in [p for p in alvos if Path(f"/proc/{p}").exists()]:
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except OSError:
-                pass
+
+    _garantir_claudes_encerrados(claudes_em_memoria)
 
     if matar_painel:
         ok = revezar.tmux("kill-pane", "-t", pane) is not None
@@ -676,7 +798,7 @@ def _encerra_painel(pane: str, *, matar_painel: bool, proj: Path | None = None) 
         raise ErroTroca(f"falha ao limpar o painel {pane} do orquestrador")
 
 
-def fechar_antigo_e_preparar_painel(proj: Path) -> str:
+def fechar_antigo_e_preparar_painel(proj: Path, claudes_em_memoria: list[dict] | None = None) -> str:
     """Fecha todo Claude orquestrador ativo, garante zero rodando e devolve o pane_id limpo."""
     tem_orq = subprocess.run(["tmux", "has-session", "-t", "orq"], capture_output=True).returncode == 0
     if tem_orq:
@@ -684,16 +806,17 @@ def fechar_antigo_e_preparar_painel(proj: Path) -> str:
         if paineis:
             po = paineis[0]
             for extra in paineis[1:]:
-                _encerra_painel(extra, matar_painel=True)
-            _encerra_painel(po, matar_painel=False, proj=proj)
+                _encerra_painel(extra, matar_painel=True, claudes_em_memoria=claudes_em_memoria)
+            _encerra_painel(po, matar_painel=False, proj=proj, claudes_em_memoria=claudes_em_memoria)
         else:
             po = (revezar.tmux("display-message", "-p", "-t", "orq", "#{pane_id}") or "").strip()
             if not po:
                 raise ErroTroca("falha ao preparar o painel da sessão orq")
-            _encerra_painel(po, matar_painel=False, proj=proj)
+            _encerra_painel(po, matar_painel=False, proj=proj, claudes_em_memoria=claudes_em_memoria)
     else:
         for extra in paineis_orquestrador():
-            _encerra_painel(extra, matar_painel=True)
+            _encerra_painel(extra, matar_painel=True, claudes_em_memoria=claudes_em_memoria)
+        _garantir_claudes_encerrados(claudes_em_memoria)
         exec_sess = os.environ.get("ORQ_SESSION", "crm-dev")
         env_limpo = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
         r = subprocess.run(
@@ -843,7 +966,8 @@ def restaurar_anterior(
     conta_ant: int,
     texto_escolha_ant: str | None,
     reabrir_sessao: bool,
-) -> tuple[bool, str, str | None]:
+    claudes_em_memoria: list[dict] | None = None,
+) -> tuple[bool, str, str | None, str | None]:
     pasta_ant = conta_dir(conta_ant)
     env_ult = {**os.environ, "HOME": str(Path.home())}
     if conta_ant == 2:
@@ -881,9 +1005,9 @@ def restaurar_anterior(
         return None
 
     try:
-        po = fechar_antigo_e_preparar_painel(proj)
-    except (ErroTroca, OSError):
-        return False, cmd, _gravar_escolha_volta()
+        po = fechar_antigo_e_preparar_painel(proj, claudes_em_memoria=claudes_em_memoria)
+    except (ErroTroca, OSError) as erro_fechar:
+        return False, cmd, _gravar_escolha_volta(), (str(erro_fechar) or type(erro_fechar).__name__)
 
     revezar.tmux(
         "set-option",
@@ -893,11 +1017,11 @@ def restaurar_anterior(
         f"#[fg=colour16,bg=colour208,bold] ORQUESTRADOR · conta {conta_ant} #[default] ",
     )
     if not reabrir_sessao:
-        return True, cmd, _gravar_escolha_volta()
+        return True, cmd, _gravar_escolha_volta(), None
 
     time.sleep(0.15)
     if revezar.tmux("send-keys", "-t", po, "-l", cmd) is None or revezar.tmux("send-keys", "-t", po, "Enter") is None:
-        return False, cmd, _gravar_escolha_volta()
+        return False, cmd, _gravar_escolha_volta(), None
     prazo = time.monotonic() + 5.0
     viu = False
     while time.monotonic() < prazo:
@@ -906,9 +1030,9 @@ def restaurar_anterior(
             break
         time.sleep(0.1)
     if not viu:
-        return False, cmd, _gravar_escolha_volta()
+        return False, cmd, _gravar_escolha_volta(), None
     time.sleep(0.3)
-    return revezar.claude_vivo(po), cmd, _gravar_escolha_volta()
+    return revezar.claude_vivo(po), cmd, _gravar_escolha_volta(), None
 
 
 def mostrar_atual() -> int:
@@ -979,28 +1103,40 @@ def trocar(destino: int, *, emergencia: bool, aceitar_cota_velha: bool, dir_expl
 
     travar_troca(240)
     em_restauracao = False
+    interrompido_sinal = False
     ant_hup = signal.getsignal(signal.SIGHUP)
     ant_term = signal.getsignal(signal.SIGTERM)
+    ant_int = signal.getsignal(signal.SIGINT)
+    claudes_em_memoria = _carregar_claudes_pendente(pend)
 
     def _trata_sinal(sig: int, _frame) -> None:
+        nonlocal interrompido_sinal
         if em_restauracao:
             return
+        interrompido_sinal = True
         nome_sig = signal.Signals(sig).name
         raise ErroTroca(f"troca interrompida por {nome_sig}")
 
-    signal.signal(signal.SIGHUP, _trata_sinal)
-    signal.signal(signal.SIGTERM, _trata_sinal)
     try:
+        signal.signal(signal.SIGHUP, _trata_sinal)
+        signal.signal(signal.SIGTERM, _trata_sinal)
+        signal.signal(signal.SIGINT, _trata_sinal)
         revezar.CACHE.mkdir(parents=True, exist_ok=True)
         with (revezar.CACHE / "lock").open("w") as lk_rev:
-            for _ in range(30):
-                try:
-                    fcntl.flock(lk_rev, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    time.sleep(0.2)
-            else:
-                raise ErroTroca("outra rodada do orq-revezar está segurando a trava")
+            try:
+                for _ in range(30):
+                    try:
+                        fcntl.flock(lk_rev, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        time.sleep(0.2)
+                else:
+                    raise ErroTroca("outra rodada do orq-revezar está segurando a trava")
+            except ErroTroca as erro_lock:
+                if str(erro_lock).startswith("troca interrompida por "):
+                    estado_txt = f"orquestrador segue na conta {anterior}" if vivo else "orquestrador segue fechado"
+                    raise ErroTroca(f"{erro_lock}; {estado_txt}") from None
+                raise
 
             copia_emergencia: Path | None = None
             faltas_emergencia: list[str] = []
@@ -1041,10 +1177,17 @@ def trocar(destino: int, *, emergencia: bool, aceitar_cota_velha: bool, dir_expl
                     proj, anterior, destino, transcrito_ant, copia_emergencia, faltas_emergencia
                 )
                 confere_posse_trava(240)
-                _gravar_troca_pendente(anterior, destino, pane)
+                _coletar_claudes_em_paineis(claudes_em_memoria)
+                _gravar_troca_pendente(anterior, destino, pane, claudes_em_memoria)
             except BaseException as erro:
+                estado_txt = ""
+                if isinstance(erro, ErroTroca) and str(erro).startswith("troca interrompida por "):
+                    em_restauracao = True
+                    signal.signal(signal.SIGINT, signal.SIG_IGN)
+                    estado_txt = f"orquestrador segue na conta {anterior}" if vivo else "orquestrador segue fechado"
                 if pedido_enviado_pane:
                     em_restauracao = True
+                    signal.signal(signal.SIGINT, signal.SIG_IGN)
                     aviso_erro = revezar.envia(pedido_enviado_pane, "troca cancelada, continue")
                     if aviso_erro:
                         msg_aviso = (
@@ -1052,13 +1195,16 @@ def trocar(destino: int, *, emergencia: bool, aceitar_cota_velha: bool, dir_expl
                             "avise o orquestrador manualmente para continuar"
                         )
                         if isinstance(erro, ErroTroca):
-                            raise ErroTroca(f"{erro}; {msg_aviso}") from None
+                            sufixo = f"{estado_txt}; {msg_aviso}" if estado_txt else msg_aviso
+                            raise ErroTroca(f"{erro}; {sufixo}") from None
                         print(f"orq-conta: {msg_aviso}", file=sys.stderr)
+                if estado_txt:
+                    raise ErroTroca(f"{erro}; {estado_txt}") from None
                 raise
 
             # 4. Fechar o antigo e SÓ DEPOIS abrir o novo
             try:
-                po = fechar_antigo_e_preparar_painel(proj)
+                po = fechar_antigo_e_preparar_painel(proj, claudes_em_memoria=claudes_em_memoria)
                 for obsoleto in (
                     revezar.CACHE / "retomada.json",
                     revezar.CACHE / "manual.json",
@@ -1098,15 +1244,21 @@ def trocar(destino: int, *, emergencia: bool, aceitar_cota_velha: bool, dir_expl
                 _limpar_troca_pendente()
             except BaseException as erro:
                 em_restauracao = True
+                signal.signal(signal.SIGINT, signal.SIG_IGN)
                 reabrir = vivo or bool(pane)
-                abriu_ant, cmd_manual, erro_gravar = restaurar_anterior(
-                    proj, anterior, texto_escolha_ant, reabrir_sessao=reabrir
+                abriu_ant, cmd_manual, erro_gravar, erro_fechar = restaurar_anterior(
+                    proj,
+                    anterior,
+                    texto_escolha_ant,
+                    reabrir_sessao=reabrir,
+                    claudes_em_memoria=claudes_em_memoria,
                 )
-                try:
-                    _limpar_troca_pendente()
-                except OSError as erro_pend:
-                    aviso_pend = str(erro_pend) or type(erro_pend).__name__
-                    erro_gravar = f"{erro_gravar}; {aviso_pend}" if erro_gravar else aviso_pend
+                if erro_fechar is None:
+                    try:
+                        _limpar_troca_pendente()
+                    except OSError as erro_pend:
+                        aviso_pend = str(erro_pend) or type(erro_pend).__name__
+                        erro_gravar = f"{erro_gravar}; {aviso_pend}" if erro_gravar else aviso_pend
                 motivo_txt = erro.motivo if isinstance(erro, _FalhaAbertura) else (str(erro) or type(erro).__name__)
                 aviso_grav = f" [aviso: não consegui atualizar arquivo da conta: {erro_gravar}]" if erro_gravar else ""
                 try:
@@ -1115,6 +1267,12 @@ def trocar(destino: int, *, emergencia: bool, aceitar_cota_velha: bool, dir_expl
                             str(proj),
                             "conta",
                             f"falha ao abrir orquestrador na conta {destino} ({motivo_txt}); voltou para a conta {anterior}",
+                        )
+                    elif erro_fechar is not None:
+                        revezar.evento(
+                            str(proj),
+                            "conta",
+                            f"falha ao abrir na conta {destino} ({motivo_txt}); não abri a conta {anterior} ({erro_fechar})",
                         )
                     else:
                         revezar.evento(
@@ -1128,6 +1286,11 @@ def trocar(destino: int, *, emergencia: bool, aceitar_cota_velha: bool, dir_expl
                     raise ErroTroca(
                         f"a nova sessão na conta {destino} não abriu ({motivo_txt}); voltei para a conta {anterior}{aviso_grav}"
                     ) from None
+                if erro_fechar is not None:
+                    raise ErroTroca(
+                        f"a nova sessão na conta {destino} não abriu ({motivo_txt}) e não abri a conta {anterior}: "
+                        f"{erro_fechar}{aviso_grav}"
+                    ) from None
                 raise ErroTroca(
                     f"a nova sessão na conta {destino} não abriu ({motivo_txt}) e a conta {anterior} também não abriu: "
                     f"NENHUM orquestrador está aberto. Abra manualmente em {proj}: {cmd_manual}{aviso_grav}"
@@ -1140,6 +1303,8 @@ def trocar(destino: int, *, emergencia: bool, aceitar_cota_velha: bool, dir_expl
     finally:
         signal.signal(signal.SIGHUP, ant_hup)
         signal.signal(signal.SIGTERM, ant_term)
+        if not interrompido_sinal or __name__ != "__main__":
+            signal.signal(signal.SIGINT, ant_int)
         destravar_troca()
 
 

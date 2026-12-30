@@ -67,6 +67,9 @@ if tmux has-session -t "$ORQ" 2>/dev/null; then
     if orq_troca_conta_ativa; then
       echo "dev: troca de conta do orquestrador em andamento; aguarde terminar" >&2; exit 1
     fi
+    if ! orq_garantir_claude_encerrado; then
+      echo "dev: processo antigo do orquestrador não encerrou; não abri outro" >&2; exit 1
+    fi
     rm -f "$HOME/.config/agentes-hub/caido-orquestrador" "$(orq_troca_pendente_arq)" "$HOME/.config/agentes-hub/troca-pendente-rodadas"
     tmux respawn-pane -k -t "$po" -c "$D"
     tmux set-option -p -u -t "$po" remain-on-exit 2>/dev/null || true
@@ -77,6 +80,10 @@ else
   if orq_troca_conta_ativa; then
     echo "dev: troca de conta do orquestrador em andamento; aguarde terminar" >&2; exit 1
   fi
+  if ! orq_garantir_claude_encerrado; then
+    echo "dev: processo antigo do orquestrador não encerrou; não abri outro" >&2; exit 1
+  fi
+  rm -f "$(orq_troca_pendente_arq)" "$HOME/.config/agentes-hub/troca-pendente-rodadas"
   po=$(env -u CLAUDE_CONFIG_DIR tmux new-session -d -s "$ORQ" -n orquestrador -c "$D" -x 160 -y 50 -P -F '#{pane_id}' -e "ORQ_SESSION=$EXEC")
   lanca_orquestrador "$po"
 fi
