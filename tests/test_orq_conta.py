@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import re
+import runpy
 import signal
 import subprocess
 import time
@@ -1950,3 +1951,7 @@ def test_orq_garantir_claude_encerrado_ignora_pid_reutilizado_e_bloqueia_se_nao_
                 p.wait()
         _fecha_tmux(bin_, env)
 
+
+def test_claude_antigos_que_nao_e_lista_e_ignorado():
+    carrega = runpy.run_path(str(RAIZ / "bin/orq-conta"))["_carregar_claudes_pendente"]
+    assert carrega({"claude_antigos": 5}) == []

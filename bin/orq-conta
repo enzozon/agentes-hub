@@ -172,7 +172,8 @@ def _carregar_claudes_pendente(pend: dict | None) -> list[dict]:
         return []
     out: list[dict] = []
     vistos: set[tuple[int, str]] = set()
-    for item in pend.get("claude_antigos") or []:
+    lista = pend.get("claude_antigos")
+    for item in lista if isinstance(lista, list) else []:
         if not isinstance(item, dict):
             continue
         pid = item.get("pid")
